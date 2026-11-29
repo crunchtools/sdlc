@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- A `version` dispatch whose `chore/release-X.Y.Z` branch is missing, or whose
+  version is not X.Y.Z, now fails in `check` before any gate runs, with the
+  message `write` used to print half an hour later (#299, a2013).
+
 ## [0.20.0] - 2026-11-28
 
 ### Added

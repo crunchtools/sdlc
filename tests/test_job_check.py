@@ -86,7 +86,8 @@ class FakeTools(Tools):
         self.runs_status = 200  # what listing the merged PR head's Actions runs answers
         self.pr_base = BASE_SHA  # the pull request's base.sha, in the event
         self.before: str | None = None  # a push's `before`, in the event
-        self.inputs: dict[str, str] | None = None  # a dispatch's inputs, in the event
+        self.inputs: dict[str, Any] | None = None  # a dispatch's inputs, in the event
+        self.branches = {"chore/release-1.2.3": 200}  # a ref lookup's status; others are 404
         self.head_repo = ""  # a pull request's head repo, in the event
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
@@ -193,10 +194,13 @@ class FakeTools(Tools):
             return Response(self.runs_status, json.dumps(listed).encode())
         if method == "GET" and path.endswith("/actions/runs/9/jobs"):
             return Response(200, json.dumps({"jobs": self.jobs}).encode())
-        return self.write(method, path)
+        return self.rest(method, path)
 
-    def write(self, method: str, path: str) -> Response:
-        """A POST or PUT: the SARIF upload answers `upload_status`, the rest succeed."""
+    def rest(self, method: str, path: str) -> Response:
+        """A ref lookup answers `branches`; the SARIF upload `upload_status`; the rest succeed."""
+        if method == "GET" and "/git/ref/heads/" in path:
+            status = self.branches.get(path.partition("/git/ref/heads/")[2], 404)
+            return Response(status, b'{"object": {"sha": "c"}}' if status == 200 else b"")
         if method == "POST" and path.endswith("/code-scanning/sarifs"):
             return Response(self.upload_status, self.upload_body)
         return Response(204 if method == "PUT" else 201, b"")
@@ -627,6 +631,53 @@ def test_a_bare_default_branch_dispatch_plans_pages_and_no_other_does() -> None:
     assert plan["pages"] is False
     _, plan = go("workflow_dispatch", FakeTools(), files=IMAGE)
     assert plan["pages"] is False  # no [tool.sdlc.pages]: no site to publish
+
+
+def test_a_version_dispatch_with_its_branch_gates() -> None:
+    t = FakeTools()
+    t.inputs = {"version": "1.2.3"}
+    rc, _ = go("workflow_dispatch", t)
+    assert rc == 0 and gated(t)
+
+
+def test_a_version_dispatch_without_its_branch_is_refused_before_any_gate() -> None:
+    """#299: `write` said this after half an hour of `check`; now nothing runs first."""
+    t = FakeTools()
+    t.inputs = {"version": "6.33.0"}
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, plan = go("workflow_dispatch", t)
+    assert rc == 1 and not t.launched and plan["release"] is None
+    assert "has no branch chore/release-6.33.0: prepare the release there first" in out.getvalue()
+
+
+def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> None:
+    for version in ("1.2", "1.2.3-rc1", "01.2.3"):
+        t = FakeTools()
+        t.inputs = {"version": version}
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc, _ = go("workflow_dispatch", t)
+        assert rc == 1 and not t.launched, version
+
+
+def test_a_rollback_or_bootstrap_dispatch_is_not_asked_for_a_branch() -> None:
+    for inputs in (
+        {"version": "9.9.9", "digest": DIGEST_A},
+        {"version": "9.9.9", "bootstrap": True},
+    ):
+        t = FakeTools()
+        t.inputs = inputs
+        rc, _ = go("workflow_dispatch", t)
+        assert rc == 0 and gated(t), inputs
+        assert not any("/git/ref/heads/" in c[1] for c in t.calls), inputs
+
+
+def test_a_branch_lookup_the_api_refuses_cannot_run() -> None:
+    t = FakeTools()
+    t.inputs = {"version": "1.2.3"}
+    t.branches = {"chore/release-1.2.3": 500}
+    assert "answered 500" in refusal("workflow_dispatch", t)
+    assert not t.launched
 
 
 def launched(t: FakeTools) -> list[str]:
