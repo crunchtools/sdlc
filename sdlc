@@ -576,13 +576,23 @@ def sdlc_config() -> dict:
         set(cfg)
         - set(COMMANDS)
         # `images` is the image job's [[tool.sdlc.images]]: sdlc_jobs checks it.
-        - {"project", "stacks", "skip-stacks", "image", "images", "publish", "repo-kinds"}
+        # `version-files` is the release commit's, read by sdlc_jobs/_bump.py.
+        - {
+            "project",
+            "stacks",
+            "skip-stacks",
+            "image",
+            "images",
+            "publish",
+            "repo-kinds",
+            "version-files",
+        }
     )
     if stray:
         cannot(
             f"[tool.sdlc] has {', '.join(stray)}; the only keys are "
             f"[tool.sdlc.commit], [tool.sdlc.push], [tool.sdlc.ci], `project`, "
-            f"`stacks`, `skip-stacks`, `image`, `publish` and `repo-kinds`"
+            f"`stacks`, `skip-stacks`, `image`, `publish`, `repo-kinds` and `version-files`"
         )
     if "publish" in cfg and cfg["publish"] not in PUBLISH_TARGETS:
         cannot(f'[tool.sdlc] publish must be "pypi", not {cfg["publish"]!r}')

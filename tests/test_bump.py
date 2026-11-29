@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import sys
+import tomllib
 
 from fake_github import check, finish
+from sdlc_root import ROOT
 
 from sdlc_jobs._bump import ReleaseError, bump_lock, frozen_additions, message, release_edits
 
@@ -333,6 +335,37 @@ check(
     frozen_additions(_log(), FROZEN_NEW, {"6.33.0"}) == {"6.33.0": ["- one (#1)", "- fix (#979)"]},
 )
 check("frozen: identical texts", frozen_additions(FROZEN_NEW, FROZEN_NEW, {"6.33.0"}) == {})
+
+# sdlc's own tree: its version-files are the locations a release moves by hand
+# (0.21.0's commit), and only the version lines change in each.
+own = {
+    path: (ROOT / path).read_text()
+    for path in ("pyproject.toml", "uv.lock", "Containerfile", "IMAGE_TAG")
+}
+own["CHANGELOG.md"] = LOG
+current = tomllib.loads(own["pyproject.toml"])["project"]["version"]
+major, minor, _ = current.split(".")
+following = f"{major}.{int(minor) + 1}.0"
+own_edits = release_edits(own.get, following, TODAY)
+check(
+    "own tree: every version location moves",
+    set(own_edits) == {"pyproject.toml", "uv.lock", "Containerfile", "IMAGE_TAG", "CHANGELOG.md"},
+    sorted(own_edits),
+)
+check("own tree: IMAGE_TAG", own_edits["IMAGE_TAG"] == f"{following}\n", own_edits["IMAGE_TAG"])
+changed = [
+    new
+    for was, new in zip(
+        own["Containerfile"].splitlines(), own_edits["Containerfile"].splitlines(), strict=True
+    )
+    if was != new
+]
+check(
+    "own tree: the Containerfile's two LABELs and nothing else",
+    changed
+    == [f'LABEL version="{following}"', f'LABEL org.opencontainers.image.version="{following}"'],
+    changed,
+)
 
 if __name__ == "__main__":
     sys.exit(finish())
