@@ -52,6 +52,7 @@ from sdlc_jobs._core import (
     CANNOT_RUN,
     CLEAN,
     FOUND,
+    ITEM,
     SEMVER,
     SOCKET,
     Image,
@@ -201,16 +202,22 @@ def release_refused(
     which is this checkout, so the same `_bump.release_edits` runs on it here and
     its refusal is the dispatch's. A rollback (with a digest) and the bootstrap
     open no release pull request, so neither is asked. Either way, a CHANGELOG
-    entry added to a released section since the newest tag is refused first.
+    entry added to a released section since the newest tag is refused first, and
+    so is an `item` that is not a work-item id (aN).
     """
     inputs = event.get("inputs") or {}
     version = str(inputs.get("version") or "").strip()
     if not version or str(inputs.get("digest") or "").strip() or inputs.get("bootstrap"):
         return False
     repo = env.get("GITHUB_REPOSITORY", "")
-    if not SEMVER.fullmatch(version):
-        print(f"::error::not X.Y.Z: {version}", flush=True)
-        return True
+    item = str(inputs.get("item") or "").strip()
+    for ok, why in (
+        (SEMVER.fullmatch(version), f"not X.Y.Z: {version}"),
+        (not item or ITEM.fullmatch(item), f"item is not aN: {item}"),
+    ):
+        if not ok:
+            print(f"::error::{why}", flush=True)
+            return True
     if since_release_refrozen(tools, env, root):
         return True
     source = f"chore/release-{version}"

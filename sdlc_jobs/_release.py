@@ -28,6 +28,7 @@ from typing import Any
 from sdlc_jobs import _bump
 from sdlc_jobs import _tools as tools
 from sdlc_jobs._bump import bump_lock
+from sdlc_jobs._core import ITEM
 from sdlc_jobs._github import APP_LOGIN, APP_SLUG, Api, ApiError
 from sdlc_jobs._tools import Site
 
@@ -82,8 +83,14 @@ def _error(message: str) -> int:
     return 1
 
 
-def open_release_pr(
-    api: Api, repo: str, version: str, default_branch: str, today: str | None = None
+def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date tests fix
+    api: Api,
+    repo: str,
+    version: str,
+    default_branch: str,
+    today: str | None = None,
+    *,
+    item: str | None = None,
 ) -> int:
     """Open the release PR from `ashigaru/release-X.Y.Z`, as the App.
 
@@ -95,10 +102,14 @@ def open_release_pr(
     branch already there and moves it; a PR already open from it is left
     alone. Either way the branch then gets uv.lock's root package at the
     version, the one version string a hand-prepared branch tends to miss.
-    `today` is the CHANGELOG heading's date, UTC's by default.
+    `today` is the CHANGELOG heading's date, UTC's by default. `item`, a
+    work-item id (aN), ends the PR's title as "(aN)" and its body as an
+    `Ashigaru-Item:` trailer, so the PR is filed under the work it ships.
     """
     if not _VERSION.fullmatch(version):
         return _error(f"not X.Y.Z: {version}")
+    if item is not None and not ITEM.fullmatch(item):
+        return _error(f"item is not aN: {item}")
     source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
     try:
         sha = api.request("GET", f"/repos/{repo}/git/ref/heads/{source}")["object"]["sha"]
@@ -114,7 +125,7 @@ def open_release_pr(
     stale = _lock_to(api, repo, branch, sha, version)
     if stale:
         return _error(f"{repo} {source}: {stale}")
-    return _open_pr(api, repo, version, default_branch, f"{source} at {sha[:7]}")
+    return _open_pr(api, repo, default_branch, _release_pr(version, f"{source} at {sha[:7]}", item))
 
 
 def release_commit(
@@ -162,28 +173,30 @@ def release_commit(
     return str(commit["sha"])
 
 
-def _open_pr(api: Api, repo: str, version: str, default_branch: str, origin: str) -> int:
-    """Open the release PR from `ashigaru/release-X.Y.Z`, unless one is already open."""
-    branch = f"{_BRANCH}{version}"
+def _release_pr(version: str, origin: str, item: str | None) -> dict[str, str]:
+    """The release PR's title, head and body; an item ends the title and the body."""
+    body = (
+        f"Release {version}, from {origin}. On merge, the `write` job of "
+        f"ci.yml verifies the merge, tags v{version} and publishes the GitHub Release."
+    )
+    title = f"chore: release {version}"
+    if item:
+        title, body = f"{title} ({item})", f"{body}\n\nAshigaru-Item: {item}"
+    return {"title": title, "head": f"{_BRANCH}{version}", "body": body}
+
+
+def _open_pr(api: Api, repo: str, default_branch: str, pull: dict[str, str]) -> int:
+    """Open `pull` from its `ashigaru/release-X.Y.Z` head, unless one is already open there.
+
+    A PR already open keeps the title it has: the item is said when the PR is made.
+    """
+    branch = pull["head"]
     owner = repo.split("/", 1)[0]
     open_prs = api.request("GET", f"/repos/{repo}/pulls?head={owner}:{branch}&state=open") or []
     if open_prs:
         print(f"already open: {open_prs[0].get('html_url', open_prs[0].get('number'))}")
         return 0
-    body = (
-        f"Release {version}, from {origin}. On merge, the `write` job of "
-        f"ci.yml verifies the merge, tags v{version} and publishes the GitHub Release."
-    )
-    made = api.request(
-        "POST",
-        f"/repos/{repo}/pulls",
-        {
-            "title": f"chore: release {version}",
-            "head": branch,
-            "base": default_branch,
-            "body": body,
-        },
-    )
+    made = api.request("POST", f"/repos/{repo}/pulls", {**pull, "base": default_branch})
     print(f"opened: {(made or {}).get('html_url', branch)}")
     return 0
 

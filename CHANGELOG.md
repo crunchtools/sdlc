@@ -6,6 +6,16 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- A release dispatch takes an optional `item` input, a work-item id (`aN`), in
+  the fleet `ci.yml` and sdlc's own. The App titles the release PR
+  `chore: release X.Y.Z (aN)` and ends its body with `Ashigaru-Item: aN`, so
+  the PR is filed under the work it ships instead of arriving untitled. The id
+  is plain text, never looked up. `check` refuses an `item` that is not `aN`
+  before any gate runs, and `write` refuses it again. Copy the new `ci.yml`
+  line into each repo for the input to exist there.
+
 ## [0.22.0] - 2026-11-29
 
 ### Fixed

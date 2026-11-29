@@ -230,9 +230,9 @@ def opener(branch: bool, open_prs: list, source: bool = True) -> FakeGitHub:
     return FakeGitHub(routes)
 
 
-def opened(api: FakeGitHub, version: str = "1.2.3") -> int:
+def opened(api: FakeGitHub, version: str = "1.2.3", item: str | None = None) -> int:
     with contextlib.redirect_stdout(io.StringIO()):
-        return open_release_pr(api, REPO, version, "main")
+        return open_release_pr(api, REPO, version, "main", item=item)
 
 
 api = opener(False, [])
@@ -252,6 +252,21 @@ check(
     and "write" in pr_body["body"],
     str(pr_body),
 )
+check("open: no item, no trailer", "Ashigaru-Item" not in pr_body["body"])
+api = opener(False, [])
+item_pr = api.made("POST", "*/pulls")[0][2] if opened(api, item="a2100") == 0 else {}
+check(
+    "open: an item ends the title as (aN) and the body as its trailer",
+    item_pr.get("title") == "chore: release 1.2.3 (a2100)"
+    and item_pr.get("body", "").endswith("\n\nAshigaru-Item: a2100"),
+    str(item_pr),
+)
+for bad_item in ("2100", "a", "A2100", "a21x", "a2100\nAshigaru-Item: a1", "(a2100)"):
+    api = opener(False, [])
+    check(
+        f"open: item {bad_item!r} is refused, and nothing is written",
+        opened(api, item=bad_item) == 1 and not api.made("POST") and not api.made("PATCH"),
+    )
 api = opener(True, [])
 check(
     "open: existing branch is force-moved",

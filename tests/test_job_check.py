@@ -694,6 +694,21 @@ def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> N
         assert rc == 1 and not t.launched, version
 
 
+def test_a_version_dispatch_whose_item_is_not_an_id_is_refused_before_any_gate() -> None:
+    for item in ("2100", "A2100", "a2100 x", "(a2100)"):
+        t = FakeTools()
+        t.inputs = {"version": "1.2.3", "item": item}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, _ = go("workflow_dispatch", t)
+        assert rc == 1 and not t.launched, item
+        assert f"::error::item is not aN: {item.strip()}" in out.getvalue(), out.getvalue()
+    t = FakeTools()
+    t.inputs = {"version": "1.2.3", "item": "a2100"}
+    rc, _ = go("workflow_dispatch", t)
+    assert rc == 0 and gated(t)
+
+
 def test_a_rollback_or_bootstrap_dispatch_is_not_asked_for_a_branch() -> None:
     for inputs in (
         {"version": "9.9.9", "digest": DIGEST_A},

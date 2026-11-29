@@ -55,6 +55,8 @@ nHVNg0KnBqqs/x+WThX8zEKaGmiZ2SM5336mPfJKZl68/lXBnoWlU0E9Tg==
 """
 
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+# A release dispatch's optional `item`: a work-item id (aN) its PR carries as text.
+ITEM = re.compile(r"a[0-9]+")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BUILD_ARG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\x00-\x1f]*")
 BUILD_VAR = re.compile(
