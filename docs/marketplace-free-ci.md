@@ -431,7 +431,13 @@ the new ruleset like any converted repo.
    to one, on a pull request against its base and on a dispatch against the
    newest tag, and names the fix, which is to move it to `## [Unreleased]`
    (a2017). Only the diff is read, and an entry reworded in place is not an
-   addition.
+   addition. A pull request's version strings must agree, or `check` fails it:
+   the version the tree states (as above) is the CHANGELOG's newest
+   `## [X.Y.Z]` once there is one, a literal `__version__` in
+   `src/*/__init__.py` or `*/__init__.py` says the same, and each
+   `version-files` entry carries it. A pyproject.toml at `"0"` beside a released
+   CHANGELOG, or a stale `__version__`, used to wait for `write` to refuse the
+   release.
 2. **Publish.** The push to the default branch that merges that PR carries the
    release.
 

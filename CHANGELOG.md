@@ -16,6 +16,17 @@ All notable changes to this project are documented here, following
   before any gate runs, and `write` refuses it again. Copy the new `ci.yml`
   line into each repo for the input to exist there.
 
+### Changed
+
+- `check` fails a pull request whose version strings disagree: the version the
+  tree states (pyproject.toml, the hatch version file or package.json) against
+  the CHANGELOG's newest `## [X.Y.Z]`, a literal `__version__` in
+  `src/*/__init__.py` or `*/__init__.py`, and each `[tool.sdlc] version-files`
+  entry. A pyproject.toml at `"0"` beside a released CHANGELOG, or a stale
+  `__version__`, merged and waited for the release, where `write` refused it
+  with an `::error::` nobody was watching. A version dispatch on a tree at
+  `"0"` is now refused with the reason instead of exiting 2 on a `ValueError`.
+
 ## [0.22.0] - 2026-11-29
 
 ### Fixed

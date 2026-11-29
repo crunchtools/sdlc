@@ -11,6 +11,12 @@ returns.
 `frozen_additions` is the other rule a CHANGELOG keeps: a released section is
 frozen, so an entry a change adds under one belongs in Unreleased. A rebase or
 merge that moves it there says nothing (trentina's #979 under 6.33.0).
+
+`disagreements` is the third: the version the tree states, the CHANGELOG's
+newest release, a package's `__version__` and each listed version file say the
+same version. `check` asks it of every pull request, so a pyproject.toml left at
+"0" or a stale `__version__` fails there and not at release time, where `write`
+refused it with an `::error::` nobody was watching.
 """
 
 from __future__ import annotations
@@ -36,6 +42,13 @@ _SECTION = re.compile(
 # Every `## [X]` heading's version and the body under it, up to the next `## `.
 _SECTIONS = re.compile(r"^## \[(?P<version>[^\]]+)\][^\n]*$(?P<body>.*?)(?=^## |\Z)", re.M | re.S)
 _ENTRY = re.compile(r"^[ \t]*[-*+][ \t]+\S.*$", re.MULTILINE)
+# The newest released heading: the first `## [X.Y.Z]`, which Unreleased never matches.
+_RELEASED = re.compile(r"^## \[(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\]", re.MULTILINE)
+# A package's literal `__version__`; one computed at import time states nothing here.
+_DUNDER = re.compile(r"""^__version__\s*(?::\s*str\s*)?=\s*["'](?P<version>[^"']*)["']""", re.M)
+# Where a package's `__version__` lives, as the constitution's R2 looks, and a
+# package at the top of the tree.
+PACKAGE_INITS = ("src/*/__init__.py", "*/__init__.py")
 _LEADING_BLANKS = re.compile(r"\A\n(?:[ \t]*\n)*")
 # package.json that is not JSON, or not an object. A named tuple, not PEP 758's
 # bare list, which ruff's formatter writes and Gourmand's parser cannot read.
@@ -131,21 +144,25 @@ def _project_edit(text: str, old: str, version: str) -> str:
     )
 
 
-def _current(read: Callable[[str], str | None], version: str) -> tuple[str, dict[str, str]]:
-    """The version the tree states and the edit that moves it, as {path: new text}."""
+def stated_version(read: Callable[[str], str | None]) -> tuple[str, str]:
+    """(where, version): the file the tree states its version in, and what it says.
+
+    pyproject.toml's `[project].version`, as written, "0" included; else a hatch
+    version file holding X.Y.Z; else, with no `[project]`, package.json's. Raises
+    ReleaseError when the tree states none.
+    """
     doc = _parse(read, "pyproject.toml")
     if doc is not None and isinstance(doc.get("project"), dict):
         project = doc["project"]
         stated = project.get("version")
         if isinstance(stated, str):
-            lines = read("pyproject.toml") or ""
-            return stated, {"pyproject.toml": _project_edit(lines, stated, version)}
+            return "pyproject.toml", stated
         dynamic = project.get("dynamic")
         path = _hatch_path(doc)
         if isinstance(dynamic, list) and "version" in dynamic and path is not None:
-            held = read(path) or ""
-            if SEMVER.fullmatch(held.strip()):
-                return held.strip(), {path: version + held[len(held.rstrip()) :]}
+            held = (read(path) or "").strip()
+            if SEMVER.fullmatch(held):
+                return path, held
         raise ReleaseError("the tree states no version")
     text = read("package.json")
     if text is None:
@@ -156,6 +173,19 @@ def _current(read: Callable[[str], str | None], version: str) -> tuple[str, dict
         raise ReleaseError(f"package.json does not parse: {err}") from err
     if not isinstance(found, str):
         raise ReleaseError("the tree states no version")
+    return "package.json", found
+
+
+def _current(read: Callable[[str], str | None], version: str) -> tuple[str, dict[str, str]]:
+    """The version the tree states and the edit that moves it, as {path: new text}."""
+    path, found = stated_version(read)
+    if not SEMVER.fullmatch(found):
+        raise ReleaseError(f"{path} states {found!r}, not X.Y.Z")
+    text = read(path) or ""
+    if path == "pyproject.toml":
+        return found, {path: _project_edit(text, found, version)}
+    if path != "package.json":
+        return found, {path: version + text[len(text.rstrip()) :]}
     line = re.compile(rf'("version"\s*:\s*"){re.escape(found)}"')
     edited = line.sub(lambda m: f'{m.group(1)}{version}"', text, count=1)
     try:
@@ -255,6 +285,46 @@ def release_edits(read: Callable[[str], str | None], version: str, today: str) -
     if rolled != log:
         edits[_CHANGELOG] = rolled
     return edits
+
+
+def disagreements(read: Callable[[str], str | None], packages: Iterable[str]) -> list[str]:
+    """Each place the tree's version strings disagree, one sentence each; [] when they agree.
+
+    The version the tree states (`stated_version`) must be the CHANGELOG's newest
+    `## [X.Y.Z]`, once it has one: a pyproject.toml at "0" beside a released
+    CHANGELOG is the release `write` refused. Each of `packages` (paths, read
+    through `read`) that sets a literal `__version__` must say the same, and each
+    file `[tool.sdlc] version-files` lists must carry it. A tree that states no
+    version, or a CHANGELOG with no release yet, has nothing to agree with.
+    """
+    try:
+        where, stated = stated_version(read)
+    except ReleaseError:
+        return []
+    found = []
+    released = _RELEASED.search(read(_CHANGELOG) or "")
+    if released and stated != released["version"]:
+        found.append(
+            f"{where} says {stated!r}, and {_CHANGELOG}'s newest release is "
+            f"{released['version']}: they move together, in the release commit"
+        )
+    for path in packages:
+        dunder = _DUNDER.search(read(path) or "")
+        if dunder and dunder["version"] != stated:
+            found.append(f"{path} says __version__ {dunder['version']!r}, {where} says {stated!r}")
+    if not SEMVER.fullmatch(stated):
+        return found
+    try:
+        listed = _version_files(read)
+    except ReleaseError as err:
+        return [*found, str(err)]
+    token = _token(stated)
+    for path in listed:
+        held = read(path)
+        if held is None or not token.search(held):
+            what = "does not exist" if held is None else f"does not carry {stated}"
+            found.append(f"{path}, in [tool.sdlc] version-files, {what}, as {where} does")
+    return found
 
 
 def message(version: str, paths: Iterable[str]) -> str:

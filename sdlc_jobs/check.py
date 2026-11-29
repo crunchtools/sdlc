@@ -182,8 +182,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
             "this pull request",
         )
     )
+    drifted = event_name == "pull_request" and version_refused(root)
     rc = max(gates(tools, env, root, skip=skip, base=base), review(tools, env, root))
-    if frozen:
+    if frozen or drifted:
         rc = max(rc, FOUND)
     if default_push:
         rescan(tools, env, root, repo)
@@ -299,6 +300,28 @@ def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> 
         cannot(f"v{newest} resolved to {tip!r}, not a commit sha")
     found = refrozen(tools, env, root, tip, tags)
     return frozen_refusal(found, f"the default branch since v{newest}")
+
+
+def version_refused(root: Path) -> bool:
+    """Whether this tree's version strings disagree (`_bump.disagreements`), one error each.
+
+    A pull request's question, so the mismatch fails where it is made: a
+    pyproject.toml at "0" or a stale `__version__` used to merge and wait for
+    the release, where `write` refused it with an `::error::` nobody watched.
+    """
+    packages = sorted(
+        str(p.relative_to(root))
+        for pattern in _bump.PACKAGE_INITS
+        for p in root.glob(pattern)
+        if p.is_file()
+    )
+    try:
+        found = _bump.disagreements(partial(tree_text, root), packages)
+    except _bump.ReleaseError as err:
+        found = [str(err)]
+    for why in found:
+        print(f"::error::version: {why}", flush=True)
+    return bool(found)
 
 
 def tree_text(root: Path, path: str) -> str | None:

@@ -763,6 +763,45 @@ def test_a_pull_request_may_add_to_unreleased_or_an_untagged_section() -> None:
         assert rc == 0 and "::error" not in out, out
 
 
+DRIFT = {
+    "pyproject.toml": '[project]\nname = "demo"\nversion = "0"\n',
+    "CHANGELOG.md": RELEASED,
+}
+
+
+def test_a_pull_request_whose_versions_disagree_is_refused() -> None:
+    """A pyproject.toml at "0" beside a released CHANGELOG, and a stale __version__."""
+    stale = {
+        **DRIFT,
+        "pyproject.toml": DRIFT["pyproject.toml"].replace('"0"', '"1.2.3"'),
+        "src/demo/__init__.py": '__version__ = "1.2.2"\n',
+    }
+    for files, why in (
+        (DRIFT, "pyproject.toml says '0', and CHANGELOG.md's newest release is 1.2.3"),
+        (stale, "src/demo/__init__.py says __version__ '1.2.2', pyproject.toml says '1.2.3'"),
+    ):
+        t = FakeTools()
+        t.tags = ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, _ = go("pull_request", t, files=files, ref="refs/pull/1/merge")
+        assert rc == 1 and gated(t), out.getvalue()
+        assert f"::error::version: {why}" in out.getvalue(), out.getvalue()
+
+
+def test_versions_are_a_pull_request_question() -> None:
+    agreed = {**DRIFT, "pyproject.toml": DRIFT["pyproject.toml"].replace('"0"', '"1.2.3"')}
+    t = FakeTools()
+    t.tags = ""
+    rc, _ = go("pull_request", t, files=agreed, ref="refs/pull/1/merge")
+    assert rc == 0
+    t = FakeTools()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("push", t, files=DRIFT, ref="refs/heads/topic")
+    assert rc == 0 and "::error::version" not in out.getvalue()
+
+
 def test_a_pull_request_with_no_base_changelog_or_no_tag_is_not_compared() -> None:
     t = FakeTools()
     t.base_log = ""
