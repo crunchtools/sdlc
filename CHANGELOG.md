@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-29
+
 ### Fixed
 
 - `[tool.sdlc] version-files` is accepted by every gate. 0.21.0 added the key
