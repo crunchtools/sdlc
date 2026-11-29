@@ -640,15 +640,40 @@ def test_a_version_dispatch_with_its_branch_gates() -> None:
     assert rc == 0 and gated(t)
 
 
-def test_a_version_dispatch_without_its_branch_is_refused_before_any_gate() -> None:
-    """#299: `write` said this after half an hour of `check`; now nothing runs first."""
+RELEASABLE = {
+    "pyproject.toml": '[project]\nname = "demo"\nversion = "6.32.0"\n',
+    "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- a thing\n\n"
+    "## [6.32.0] - 2026-11-26\n",
+}
+
+
+def test_a_version_dispatch_without_its_branch_gates_when_write_can_make_the_commit() -> None:
+    """#299: with no chore/release-X.Y.Z, `write` makes the release commit itself."""
     t = FakeTools()
     t.inputs = {"version": "6.33.0"}
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        rc, plan = go("workflow_dispatch", t)
-    assert rc == 1 and not t.launched and plan["release"] is None
-    assert "has no branch chore/release-6.33.0: prepare the release there first" in out.getvalue()
+        rc, _ = go("workflow_dispatch", t, files=RELEASABLE)
+    assert rc == 0 and gated(t)
+    assert "write will make the release commit" in out.getvalue()
+
+
+def test_a_version_dispatch_write_could_not_release_is_refused_before_any_gate() -> None:
+    """#299: `write` said this after half an hour of `check`; now nothing runs first."""
+    empty = {**RELEASABLE, "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [6.32.0]\n"}
+    for files, why in (
+        ({}, "the tree states no version"),
+        (empty, "nothing under ## [Unreleased] to release"),
+        (RELEASABLE, "6.31.0 is older than 6.32.0"),
+    ):
+        t = FakeTools()
+        t.inputs = {"version": "6.31.0" if "older" in why else "6.33.0"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, plan = go("workflow_dispatch", t, files=files)
+        assert rc == 1 and not t.launched and plan["release"] is None, why
+        assert "has no branch chore/release-6.3" in out.getvalue(), out.getvalue()
+        assert f"and no release commit: {why}" in out.getvalue(), out.getvalue()
 
 
 def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> None:

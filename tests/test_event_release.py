@@ -261,8 +261,99 @@ check(
 )
 api = opener(True, [{"number": 9, "html_url": "https://x/pull/9"}])
 check("open: already open opens nothing", opened(api) == 0 and not api.made("POST", "*/pulls"))
-api = opener(False, [], source=False)
-check("open: missing branch refused", opened(api) == 1 and not api.made("POST"))
+
+
+# open_release_pr without chore/release-X.Y.Z: the App makes the release commit (#299)
+HEAD, MADE = "e" * 40, "f" * 40
+TREE_FILES = {
+    "pyproject.toml": '[project]\nname = "demo"\nversion = "1.2.2"\n',
+    "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- a thing\n",
+}
+
+
+def b64(text: str) -> dict:
+    return {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64", "sha": "x"}
+
+
+def made_here(files: dict) -> FakeGitHub:
+    api = opener(False, [], source=False)
+    api.routes[("GET", f"/repos/{REPO}/git/ref/heads/main")] = {"object": {"sha": HEAD}}
+    for path, text in files.items():
+        api.routes[("GET", f"/repos/{REPO}/contents/{path}")] = b64(text)
+    api.routes[("GET", f"/repos/{REPO}/git/commits/{HEAD}")] = {"tree": {"sha": "t" * 40}}
+    api.routes[("POST", f"/repos/{REPO}/git/trees")] = {"sha": "n" * 40}
+    api.routes[("POST", f"/repos/{REPO}/git/commits")] = {"sha": MADE}
+    return api
+
+
+def made_opened(api: FakeGitHub) -> int:
+    with contextlib.redirect_stdout(io.StringIO()):
+        return open_release_pr(api, REPO, "1.2.3", "main", today="2026-11-28")
+
+
+api = made_here(TREE_FILES)
+check("open: no branch, the App makes the release commit", made_opened(api) == 0)
+reads = [c[1] for c in api.made("GET", "*/contents/*")]
+check(
+    "made: every file is read once, at the default branch's head; uv.lock then at the commit",
+    len(reads) == len(set(reads)) == 4
+    and all(r.endswith(f"?ref={HEAD}") for r in reads[:-1])
+    and reads[-1] == f"/repos/{REPO}/contents/uv.lock?ref={MADE}",
+    str(reads),
+)
+tree = api.made("POST", "*/git/trees")[0][2]
+check(
+    "made: one tree on the head's, with the version and the CHANGELOG moved",
+    tree["base_tree"] == "t" * 40
+    and {e["path"]: e["content"] for e in tree["tree"]}
+    == {
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-11-28\n\n"
+        "### Fixed\n\n- a thing\n",
+        "pyproject.toml": '[project]\nname = "demo"\nversion = "1.2.3"\n',
+    }
+    and all(e["mode"] == "100644" and e["type"] == "blob" for e in tree["tree"]),
+    str(tree),
+)
+commit = api.made("POST", "*/git/commits")[0][2]
+check(
+    "made: one commit, on the head",
+    commit["parents"] == [HEAD]
+    and commit["tree"] == "n" * 40
+    and commit["message"].startswith("chore(release): 1.2.3\n"),
+    str(commit),
+)
+check(
+    "made: ashigaru/release-X.Y.Z points at it, and the PR says where it came from",
+    api.made("POST", "*/git/refs")[0][2]
+    == {"ref": "refs/heads/ashigaru/release-1.2.3", "sha": MADE}
+    and "the release commit write made on main (no chore/release-1.2.3) at fffffff"
+    in api.made("POST", "*/pulls")[0][2]["body"],
+)
+for label, files in (
+    ("no CHANGELOG", {"pyproject.toml": TREE_FILES["pyproject.toml"]}),
+    ("an empty Unreleased", {**TREE_FILES, "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.2]\n"}),
+    (
+        "already released",
+        {
+            "pyproject.toml": TREE_FILES["pyproject.toml"].replace("1.2.2", "1.2.3"),
+            "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3] - 2026-11-27\n",
+        },
+    ),
+):
+    api = made_here(files)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = open_release_pr(api, REPO, "1.2.3", "main", today="2026-11-28")
+    check(
+        f"made: {label} is refused, and nothing is written",
+        code == 1
+        and not api.made("POST")
+        and "has no branch chore/release-1.2.3, and no release commit" in out.getvalue(),
+        out.getvalue(),
+    )
+api = made_here(TREE_FILES)
+api.routes[("GET", f"/repos/{REPO}/contents/CHANGELOG.md")] = {"content": "", "encoding": "none"}
+check("made: a file the API does not return whole is refused", made_opened(api) == 1)
 check(
     "open: bad version refused",
     opened(opener(False, []), "1.2") == 1 and opened(opener(False, []), "1.2.3-rc1") == 1,

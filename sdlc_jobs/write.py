@@ -342,7 +342,7 @@ class Job:
     # -- releases and the audit --------------------------------------------------------------
 
     def release_pr(self, event: Mapping[str, Any]) -> int:
-        """A `version` dispatch: open ashigaru/release-X.Y.Z from chore/release-X.Y.Z."""
+        """A `version` dispatch: open ashigaru/release-X.Y.Z, from chore/release-X.Y.Z or made."""
         version = self.env.get("VERSION", "").strip()
         if not version:
             print("write: a dispatch without a version opens nothing")
