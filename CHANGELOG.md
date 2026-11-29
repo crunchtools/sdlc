@@ -6,6 +6,25 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- A `version` dispatch needs no `chore/release-X.Y.Z` branch: `write` makes the
+  release commit itself on the default branch's head and opens
+  `ashigaru/release-X.Y.Z` from it (#299, a2013). The CHANGELOG's Unreleased
+  section becomes `## [X.Y.Z] - <date>`, and the version moves in
+  pyproject.toml (or the hatch version file, or package.json), uv.lock's root
+  package, and each file a repo lists in `[tool.sdlc] version-files` (trentina:
+  `server.json`, `src/trentina/__init__.py`). A hand-made branch still wins.
+  `check`'s refusal for a missing branch becomes a dry run of the same commit
+  on its checkout, so a tree it cannot be made on still fails in seconds.
+
+### Changed
+
+- A `version` dispatch `write` would refuse now fails in `check` before any
+  gate runs, not half an hour later in `write` (#299, a2013): a version that
+  is not X.Y.Z, or no `chore/release-X.Y.Z` and a tree the release commit
+  cannot be made on.
+
 ## [0.20.0] - 2026-11-28
 
 ### Added

@@ -41,10 +41,12 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import pages
+from sdlc_jobs import _bump, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -77,6 +79,7 @@ from sdlc_jobs._tools import git_env, safe_directory
 SDLC = "sdlc"  # this image's own in-image half, found on PATH
 ACCEPTED = 202
 FORBIDDEN = 403
+NOT_FOUND = 404
 WEEKLY = "17 6 * * 1"
 POLL = "47 */6 * * *"
 # The events ci.yml's `check` job runs on (its `if:`); anything else is not this job's.
@@ -151,6 +154,8 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     made = make_plan(tools, env, root, default_push, cron)
     made["pages"] = pages_plan(tools, env, root, now=default_push or bare, cron=cron)
     set_output(env, "result", fit(made))
+    if event_name == "workflow_dispatch" and release_refused(tools, env, event, root):
+        return FOUND
 
     if event_name == "schedule":
         # The weekly run rescans what is already on the default branch: new queries
@@ -171,6 +176,53 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     if default_push:
         rescan(tools, env, root, repo)
     return rc
+
+
+def release_refused(
+    tools: Tools, env: Mapping[str, str], event: Mapping[str, Any], root: Path
+) -> bool:
+    """Whether a `version` dispatch is one `write` would refuse, said before any gate runs.
+
+    `write` opens the release pull request only after `check`, `image` and `boot`
+    have passed: half an hour to learn that it cannot (#299). The same refusal
+    here takes seconds. A hand-made `chore/release-X.Y.Z` is `write`'s to copy.
+    Without one, `write` makes the release commit on the default branch's head,
+    which is this checkout, so the same `_bump.release_edits` runs on it here and
+    its refusal is the dispatch's. A rollback (with a digest) and the bootstrap
+    open no release pull request, so neither is asked.
+    """
+    inputs = event.get("inputs") or {}
+    version = str(inputs.get("version") or "").strip()
+    if not version or str(inputs.get("digest") or "").strip() or inputs.get("bootstrap"):
+        return False
+    repo = env.get("GITHUB_REPOSITORY", "")
+    if not SEMVER.fullmatch(version):
+        print(f"::error::not X.Y.Z: {version}", flush=True)
+        return True
+    source = f"chore/release-{version}"
+    resp = call(tools, env, "GET", f"/repos/{repo}/git/ref/heads/{source}")
+    if resp.status == OK:
+        return False
+    if resp.status != NOT_FOUND:
+        cannot(f"GET the branch {source} answered {resp.status}: {resp.body[:300]!r}")
+    try:
+        _bump.release_edits(partial(tree_text, root), version, datetime.now(UTC).date().isoformat())
+    except _bump.ReleaseError as err:
+        print(f"::error::{repo} has no branch {source}, and no release commit: {err}")
+        return True
+    print(f"{repo}: no branch {source}; write will make the release commit", flush=True)
+    return False
+
+
+def tree_text(root: Path, path: str) -> str | None:
+    """`path`'s text in the checkout, or None when it is not a file there."""
+    found = root / path
+    if not found.is_file():
+        return None
+    try:
+        return found.read_text(encoding="utf-8")
+    except UnicodeDecodeError as err:
+        raise _bump.ReleaseError(f"{path} is not UTF-8 text: {err}") from err
 
 
 def rescan(tools: Tools, env: Mapping[str, str], root: Path, repo: str) -> None:

@@ -1,0 +1,261 @@
+"""The release commit `write` makes without a chore/release-X.Y.Z branch (crunchtools/sdlc#299).
+
+`release_edits` works out the new text of every file a release moves: the
+version in pyproject.toml, package.json or a hatch version file, the files a
+repo lists under `[tool.sdlc] version-files`, uv.lock's root package, and the
+CHANGELOG's Unreleased section rolled into the new version. `check` runs the
+same function on its checkout to refuse a dispatch in seconds. It only
+computes text: the caller reads the files, through `read`, and commits what it
+returns.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from collections.abc import Callable, Iterable
+from pathlib import PurePosixPath
+from typing import Any
+
+from sdlc_jobs._core import SEMVER
+
+# How uv.lock records the package it locks from the checkout itself.
+_ROOT_SOURCES = ({"editable": "."}, {"virtual": "."})
+_CHANGELOG = "CHANGELOG.md"
+_UNRELEASED = "## [Unreleased]"
+# The Unreleased heading and its section, up to the next `## ` heading or the end.
+_SECTION = re.compile(
+    r"^(?P<head>## \[Unreleased\][ \t]*)$(?P<body>.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL
+)
+_LEADING_BLANKS = re.compile(r"\A\n(?:[ \t]*\n)*")
+# package.json that is not JSON, or not an object. A named tuple, not PEP 758's
+# bare list, which ruff's formatter writes and Gourmand's parser cannot read.
+_NOT_JSON_OBJECT = (ValueError, AttributeError)
+
+
+class ReleaseError(ValueError):
+    """A release commit that cannot be made; the message is the refusal."""
+
+
+def _lock_root(text: str) -> dict[str, Any] | None:
+    """The package uv.lock locks from the checkout itself, or None; ValueError for two."""
+    found = tomllib.loads(text).get("package") or []
+    roots = [p for p in found if isinstance(p, dict) and p.get("source") in _ROOT_SOURCES]
+    if len(roots) > 1:
+        raise ValueError(f"{len(roots)} packages are locked from the checkout")
+    return roots[0] if roots else None
+
+
+def bump_lock(text: str, version: str) -> str | None:
+    """uv.lock with its root package at `version`; None when it is already there or has no root.
+
+    The root is the package uv locks from the checkout, `source = { editable = "." }`
+    or `{ virtual = "." }`, found by that and never by name: gatehouse's distribution
+    is gatehouse-crunchtools. A root with `dynamic = ["version"]` is locked with no
+    version line (ashigaru), so it has nothing to move. Raises ValueError for a lock
+    that cannot be edited safely.
+    """
+    root = _lock_root(text)
+    if root is None or root.get("version") in {None, version}:
+        return None
+    name, old = (re.escape(str(root.get(key))) for key in ("name", "version"))
+    entry = re.compile(
+        rf'^(\[\[package\]\]\nname = "{name}"\nversion = "){old}'
+        rf'("\nsource = \{{ (?:editable|virtual) = "\." \}}\n)',
+        re.MULTILINE,
+    )
+    bumped, count = entry.subn(rf"\g<1>{version}\g<2>", text)
+    if count != 1:
+        raise ValueError(f"the entry for {root.get('name')!r} is not laid out as uv writes it")
+    return bumped
+
+
+def _triple(version: str) -> tuple[int, int, int]:
+    a, b, c = version.split(".")
+    return int(a), int(b), int(c)
+
+
+def _safe_path(path: object) -> str | None:
+    """`path` as a repo-relative POSIX path, or None when it is not one."""
+    if not isinstance(path, str) or not path or "\\" in path:
+        return None
+    pure = PurePosixPath(path)
+    if pure.is_absolute() or ".." in pure.parts or not pure.parts:
+        return None
+    return "/".join(pure.parts)
+
+
+def _parse(read: Callable[[str], str | None], name: str) -> dict[str, Any] | None:
+    """`name` parsed as TOML, or None when there is no such file."""
+    text = read(name)
+    if text is None:
+        return None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise ReleaseError(f"{name} does not parse: {err}") from err
+
+
+def _hatch_path(doc: dict[str, Any]) -> str | None:
+    """`[tool.hatch.version].path`, when it is a safe repo-relative path."""
+    tool = doc.get("tool")
+    hatch = tool.get("hatch") if isinstance(tool, dict) else None
+    table = hatch.get("version") if isinstance(hatch, dict) else None
+    return _safe_path(table.get("path")) if isinstance(table, dict) else None
+
+
+def _project_edit(text: str, old: str, version: str) -> str:
+    """pyproject.toml with `version = "OLD"` in the [project] table moved to `version`."""
+    header = re.search(r"^\[project\][ \t]*(?:#.*)?$", text, re.MULTILINE)
+    if header is None:
+        raise ReleaseError("pyproject.toml has no [project] table laid out as written")
+    nxt = re.compile(r"^\[", re.MULTILINE).search(text, header.end())
+    end = nxt.start() if nxt else len(text)
+    line = re.compile(rf'^version = "{re.escape(old)}"\s*$', re.MULTILINE)
+    found = line.search(text, header.end(), end)
+    if found is None:
+        raise ReleaseError(f'pyproject.toml has no `version = "{old}"` line in [project]')
+    return (
+        text[: found.start()]
+        + text[found.start() : found.end()].replace(old, version)
+        + text[found.end() :]
+    )
+
+
+def _current(read: Callable[[str], str | None], version: str) -> tuple[str, dict[str, str]]:
+    """The version the tree states and the edit that moves it, as {path: new text}."""
+    doc = _parse(read, "pyproject.toml")
+    if doc is not None and isinstance(doc.get("project"), dict):
+        project = doc["project"]
+        stated = project.get("version")
+        if isinstance(stated, str):
+            lines = read("pyproject.toml") or ""
+            return stated, {"pyproject.toml": _project_edit(lines, stated, version)}
+        dynamic = project.get("dynamic")
+        path = _hatch_path(doc)
+        if isinstance(dynamic, list) and "version" in dynamic and path is not None:
+            held = read(path) or ""
+            if SEMVER.fullmatch(held.strip()):
+                return held.strip(), {path: version + held[len(held.rstrip()) :]}
+        raise ReleaseError("the tree states no version")
+    text = read("package.json")
+    if text is None:
+        raise ReleaseError("the tree states no version")
+    try:
+        found = json.loads(text).get("version")
+    except _NOT_JSON_OBJECT as err:
+        raise ReleaseError(f"package.json does not parse: {err}") from err
+    if not isinstance(found, str):
+        raise ReleaseError("the tree states no version")
+    line = re.compile(rf'("version"\s*:\s*"){re.escape(found)}"')
+    edited = line.sub(lambda m: f'{m.group(1)}{version}"', text, count=1)
+    try:
+        landed = json.loads(edited).get("version")
+    except _NOT_JSON_OBJECT:
+        landed = None
+    if landed != version:
+        raise ReleaseError('package.json has no top-level `"version": "OLD"` line to edit')
+    return found, {"package.json": edited}
+
+
+def _version_files(read: Callable[[str], str | None]) -> list[str]:
+    """`[tool.sdlc] version-files`, read as `tool_sdlc` reads the table; each a safe path."""
+    doc = _parse(read, "pyproject.toml")
+    if doc is None:
+        doc = _parse(read, "sdlc.toml") or {}
+    table: object = (
+        (doc.get("tool") or {}).get("sdlc") if isinstance(doc.get("tool"), dict) else None
+    )
+    listed = table.get("version-files", []) if isinstance(table, dict) else []
+    if not isinstance(listed, list):
+        raise ReleaseError("version-files is not a list")
+    paths = [_safe_path(entry) for entry in listed]
+    for entry, path in zip(listed, paths, strict=True):
+        if path is None:
+            raise ReleaseError(f"version-files names {entry!r}, not a repo-relative path")
+    return [p for p in paths if p is not None]
+
+
+def _token(old: str) -> re.Pattern[str]:
+    """`old` as a whole version, not inside a longer one; a lone `v` may lead it."""
+    return re.compile(
+        r"(?:(?<![0-9A-Za-z.])|(?<=(?<![0-9A-Za-z])v))"
+        + re.escape(old)
+        + r"(?![0-9A-Za-z]|\.[0-9])"
+    )
+
+
+def _changelog(text: str, version: str, today: str) -> str:
+    """CHANGELOG text with Unreleased rolled into `version`; unchanged when it has that heading."""
+    heading = f"## [{version}]"
+    if re.search(rf"^{re.escape(heading)}( |$)", text, re.MULTILINE):
+        return text
+    found = _SECTION.search(text)
+    if found is None:
+        raise ReleaseError(f"{_CHANGELOG} has no {_UNRELEASED} heading")
+    if not found["body"].strip():
+        raise ReleaseError(f"nothing under {_UNRELEASED} to release")
+    body = _LEADING_BLANKS.sub("", found["body"])
+    return f"{text[: found.end('head')]}\n\n{heading} - {today}\n\n{body}{text[found.end() :]}"
+
+
+def _moved(
+    read: Callable[[str], str | None], listed: list[str], old: str, version: str
+) -> dict[str, str]:
+    """The listed version files and uv.lock with `old` moved to `version`."""
+    token, edits = _token(old), {}
+    for path in listed:
+        held = read(path)
+        if held is None:
+            raise ReleaseError(f"{path} is listed in version-files but does not exist")
+        moved, count = token.subn(version, held)
+        if not count:
+            raise ReleaseError(f"{path} does not carry {old}")
+        edits[path] = moved
+    lock = read("uv.lock")
+    if lock is not None:
+        try:
+            bumped = bump_lock(lock, version)
+        except (ValueError, KeyError) as err:
+            raise ReleaseError(f"uv.lock cannot be brought to {version}: {err}") from err
+        if bumped is not None:
+            edits["uv.lock"] = bumped
+    return edits
+
+
+def release_edits(read: Callable[[str], str | None], version: str, today: str) -> dict[str, str]:
+    """The new text of every file the release of `version` changes, by repo-relative path.
+
+    `read(path)` is a file's text at the commit, or None when there is none. A
+    file that would not change is left out. Raises ReleaseError for each reason
+    the commit cannot be made.
+    """
+    if not SEMVER.fullmatch(version):
+        raise ReleaseError(f"not X.Y.Z: {version}")
+    old, moves = _current(read, version)
+    edits = moves if old != version else {}
+    if _triple(version) < _triple(old):
+        raise ReleaseError(f"{version} is older than {old}")
+    listed = _version_files(read)
+    if old != version:
+        edits |= _moved(read, listed, old, version)
+    log = read(_CHANGELOG)
+    if log is None:
+        raise ReleaseError(f"no {_CHANGELOG}")
+    rolled = _changelog(log, version, today)
+    if rolled != log:
+        edits[_CHANGELOG] = rolled
+    return edits
+
+
+def message(version: str, paths: Iterable[str]) -> str:
+    """The release commit's message: its subject, then one sentence on what moved."""
+    moved = sorted(p for p in paths if p != _CHANGELOG)
+    if not moved:
+        return f"chore(release): {version}\n\nRoll Unreleased into {version}.\n"
+    names = moved[0] if len(moved) == 1 else f"{', '.join(moved[:-1])} and {moved[-1]}"
+    return (
+        f"chore(release): {version}\n\n"
+        f"Roll Unreleased into {version} and move the version strings in {names}.\n"
+    )

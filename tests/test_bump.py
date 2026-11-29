@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""The release commit's file contents: which files move, to what, and each refusal.
+
+`release_edits` only computes text, so each case hands it a dict of files and
+reads back the edits. The shapes are the real ones: trentina (pyproject,
+uv.lock, a server.json with two versions, a module with unrelated X.Y.Z strings),
+ashigaru (a hatch VERSION file) and a Node repo (package.json).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from fake_github import check, finish
+
+from sdlc_jobs._bump import ReleaseError, bump_lock, message, release_edits
+
+TODAY = "2026-11-28"
+TWICE = 2
+LOCK = (
+    'version = 1\n\n[[package]]\nname = "trentina"\nversion = "6.32.0"\n'
+    'source = { editable = "." }\n\n[[package]]\nname = "other"\nversion = "6.32.0"\n'
+    'source = { registry = "https://pypi.org/simple" }\n'
+)
+PYPROJECT = (
+    '[project]\nname = "trentina"\nversion = "6.32.0"\n\n[tool.sdlc]\n'
+    'version-files = ["server.json", "src/trentina/__init__.py"]\n\n'
+    '[tool.other]\nversion = "6.32.0"\n'
+)
+SERVER = (
+    '{\n  "version": "6.32.0",\n  "packages": [{"version": "6.32.0"}],\n  "ip": "127.0.0.1"\n}\n'
+)
+INIT = '# bound to 127.0.0.1, see 1.2.3 and 0.1.0\n__version__ = "6.32.0"\n'
+LOG = (
+    "# Changelog\n\nIntro text.\n\n## [Unreleased]\n\n### Security\n\n- fix\n\n"
+    "## [6.32.0] - 2026-11-01\n\n- old\n"
+)
+
+
+def trentina() -> dict[str, str]:
+    return {
+        "pyproject.toml": PYPROJECT,
+        "uv.lock": LOCK,
+        "server.json": SERVER,
+        "src/trentina/__init__.py": INIT,
+        "CHANGELOG.md": LOG,
+    }
+
+
+def edits(files: dict[str, str], version: str = "6.33.0") -> dict[str, str]:
+    return release_edits(files.get, version, TODAY)
+
+
+def refusal(files: dict[str, str], version: str = "6.33.0") -> str | None:
+    try:
+        release_edits(files.get, version, TODAY)
+    except ReleaseError as err:
+        return str(err)
+    return None
+
+
+got = edits(trentina())
+check(
+    "trentina: exactly the five files move",
+    sorted(got)
+    == ["CHANGELOG.md", "pyproject.toml", "server.json", "src/trentina/__init__.py", "uv.lock"],
+    str(sorted(got)),
+)
+check(
+    "trentina: pyproject moves [project] only",
+    got["pyproject.toml"] == PYPROJECT.replace('version = "6.32.0"', 'version = "6.33.0"', 1),
+)
+check("trentina: both server.json versions move", got["server.json"].count("6.33.0") == TWICE)
+check(
+    "trentina: __init__ keeps its other version strings",
+    got["src/trentina/__init__.py"]
+    == '# bound to 127.0.0.1, see 1.2.3 and 0.1.0\n__version__ = "6.33.0"\n',
+)
+check(
+    "trentina: uv.lock moves the root only",
+    got["uv.lock"].count("6.33.0") == 1 and got["uv.lock"].count("6.32.0") == 1,
+)
+check(
+    "trentina: CHANGELOG gains the heading under Unreleased",
+    got["CHANGELOG.md"]
+    == LOG.replace("## [Unreleased]\n\n", "## [Unreleased]\n\n## [6.33.0] - 2026-11-28\n\n"),
+    got["CHANGELOG.md"],
+)
+
+hatch = {
+    "pyproject.toml": (
+        '[project]\nname = "ashigaru"\ndynamic = ["version"]\n\n'
+        '[tool.hatch.version]\npath = "src/ashigaru/VERSION"\n'
+    ),
+    "src/ashigaru/VERSION": "1.4.0\n",
+    "uv.lock": 'version = 1\n\n[[package]]\nname = "ashigaru"\nsource = { editable = "." }\n',
+    "CHANGELOG.md": "## [Unreleased]\n\n- x\n",
+}
+got = edits(hatch, "1.5.0")
+check(
+    "hatch: the VERSION file moves with its newline, uv.lock does not",
+    got["src/ashigaru/VERSION"] == "1.5.0\n"
+    and sorted(got) == ["CHANGELOG.md", "src/ashigaru/VERSION"],
+    str(sorted(got)),
+)
+got = edits({**hatch, "src/ashigaru/VERSION": "1.4.0"}, "1.5.0")
+check("hatch: no trailing newline stays none", got["src/ashigaru/VERSION"] == "1.5.0")
+check(
+    "hatch: an unsafe path states no version",
+    refusal({**hatch, "pyproject.toml": hatch["pyproject.toml"].replace("src/ashigaru", "../x")})
+    == "the tree states no version",
+)
+
+node = {
+    "package.json": '{\n  "name": "n",\n  "version": "2.0.0",\n  "x": {"version": "2.0.0"}\n}\n',
+    "pyproject.toml": "[tool.sdlc]\nversion-files = []\n",
+    "CHANGELOG.md": "## [Unreleased]\n\n- x\n",
+}
+got = edits(node, "2.1.0")
+check(
+    "package.json: the first version moves, formatting kept",
+    got["package.json"]
+    == node["package.json"].replace('"version": "2.0.0"', '"version": "2.1.0"', 1),
+    got["package.json"],
+)
+check(
+    "package.json: a nested version before the top-level one is refused",
+    refusal({**node, "package.json": '{"a": {"version": "2.0.0"}, "version": "2.0.0"}'}, "2.1.0")
+    is not None,
+)
+check(
+    "package.json: unparsable is refused",
+    "package.json does not parse" in (refusal({**node, "package.json": "{"}, "2.1.0") or ""),
+)
+
+same = edits(trentina(), "6.32.0")
+check("same version: only the CHANGELOG, which has the heading already", same == {})
+same = edits(
+    {**trentina(), "CHANGELOG.md": LOG.replace("## [6.32.0] - 2026-11-01\n", "")}, "6.32.0"
+)
+check("same version: only the CHANGELOG moves", sorted(same) == ["CHANGELOG.md"], str(sorted(same)))
+
+heading = LOG.replace("## [Unreleased]\n\n", "## [Unreleased]\n\n## [6.33.0]\n\n")
+check(
+    "CHANGELOG with the heading is left alone",
+    "CHANGELOG.md" not in edits({**trentina(), "CHANGELOG.md": heading}),
+)
+check(
+    "CHANGELOG: a longer version is not the heading",
+    "CHANGELOG.md" in edits({**trentina(), "CHANGELOG.md": LOG.replace("6.32.0", "6.33.01")}),
+)
+tight = "## [Unreleased]  \n- a\n"
+check(
+    "CHANGELOG: no trailing newline and tight text survive",
+    edits({**node, "CHANGELOG.md": tight.rstrip("\n")}, "2.1.0")["CHANGELOG.md"]
+    == "## [Unreleased]  \n\n## [2.1.0] - 2026-11-28\n\n- a",
+)
+
+check("refuse: bad version", refusal(trentina(), "06.33.0") == "not X.Y.Z: 06.33.0")
+check("refuse: older version", refusal(trentina(), "6.31.9") == "6.31.9 is older than 6.32.0")
+check("refuse: no version", refusal({"CHANGELOG.md": LOG}) == "the tree states no version")
+check(
+    "refuse: pyproject without a version",
+    refusal({"pyproject.toml": '[project]\nname = "x"\n', "CHANGELOG.md": LOG})
+    == "the tree states no version",
+)
+check(
+    "refuse: unparsable pyproject",
+    "pyproject.toml does not parse" in (refusal({"pyproject.toml": "[project"}) or ""),
+)
+check(
+    "refuse: empty Unreleased",
+    refusal({**trentina(), "CHANGELOG.md": "## [Unreleased]\n\n\n## [6.32.0]\n- a\n"})
+    == "nothing under ## [Unreleased] to release",
+)
+check(
+    "refuse: no Unreleased heading",
+    refusal({**trentina(), "CHANGELOG.md": "## [6.32.0]\n"})
+    == "CHANGELOG.md has no ## [Unreleased] heading",
+)
+check(
+    "refuse: no CHANGELOG",
+    refusal({k: v for k, v in trentina().items() if k != "CHANGELOG.md"}) == "no CHANGELOG.md",
+)
+check(
+    "refuse: a listed file is missing",
+    "server.json" in (refusal({k: v for k, v in trentina().items() if k != "server.json"}) or ""),
+)
+check(
+    "refuse: a listed file lacks the old version",
+    refusal({**trentina(), "server.json": '{"version": "1.0.0"}'})
+    == "server.json does not carry 6.32.0",
+)
+for bad in ('"/etc/passwd"', '"../x"', '"a\\\\b"', "3"):
+    files = trentina()
+    files["pyproject.toml"] = PYPROJECT.replace(
+        '["server.json", "src/trentina/__init__.py"]', f"[{bad}]"
+    )
+    check(
+        f"refuse: unsafe version-files entry {bad}",
+        "not a repo-relative path" in (refusal(files) or ""),
+    )
+check(
+    "refuse: version-files not a list",
+    "not a list"
+    in (
+        refusal(
+            {
+                **trentina(),
+                "pyproject.toml": PYPROJECT.replace(
+                    '["server.json", "src/trentina/__init__.py"]', '"x"'
+                ),
+            }
+        )
+        or ""
+    ),
+)
+check(
+    "refuse: a lock that cannot be edited",
+    "uv.lock cannot be brought to 6.33.0"
+    in (refusal({**trentina(), "uv.lock": "not = [toml"}) or ""),
+)
+check(
+    "sdlc.toml carries version-files when there is no pyproject",
+    edits(
+        {
+            "package.json": '{"version": "1.0.0"}',
+            "sdlc.toml": '[tool.sdlc]\nversion-files = ["v.txt"]\n',
+            "v.txt": "v1.0.0",
+            "CHANGELOG.md": "## [Unreleased]\n- a\n",
+        },
+        "1.1.0",
+    )["v.txt"]
+    == "v1.1.0",
+)
+
+# Whole tokens only: 6.32.0 is the version, 16.32.0 and 6.32.01 and 6.32.0.1 are not.
+body = '16.32.0 6.32.01 6.32.0.1 1.6.32.0 x6.32.0 "6.32.0" v6.32.0 6.32.0, 6.32.0.\n'
+files = {**trentina(), "server.json": body}
+files["pyproject.toml"] = PYPROJECT.replace(
+    '["server.json", "src/trentina/__init__.py"]', '["server.json"]'
+)
+check(
+    "tokens: only whole versions move",
+    edits(files)["server.json"]
+    == '16.32.0 6.32.01 6.32.0.1 1.6.32.0 x6.32.0 "6.33.0" v6.33.0 6.33.0, 6.33.0.\n',
+    edits(files)["server.json"],
+)
+check(
+    "tokens: the real server.json is valid JSON after",
+    json.loads(got_json := edits(trentina())["server.json"])["version"] == "6.33.0",
+    got_json,
+)
+
+check("lock: bump_lock is the one _release uses", bump_lock(LOCK, "6.32.0") is None)
+
+check(
+    "message: three files, sorted, CHANGELOG left out",
+    message("6.33.0", ["uv.lock", "CHANGELOG.md", "pyproject.toml", "server.json"])
+    == "chore(release): 6.33.0\n\nRoll Unreleased into 6.33.0 and move the version strings in "
+    "pyproject.toml, server.json and uv.lock.\n",
+)
+check(
+    "message: one file",
+    message("1.0.0", ["a", "CHANGELOG.md"])
+    == "chore(release): 1.0.0\n\nRoll Unreleased into 1.0.0 and move the version strings in a.\n",
+)
+check(
+    "message: two files",
+    message("1.0.0", ["b", "a"]).endswith("in a and b.\n"),
+)
+check(
+    "message: only the CHANGELOG",
+    message("1.0.0", ["CHANGELOG.md"]) == "chore(release): 1.0.0\n\nRoll Unreleased into 1.0.0.\n",
+)
+
+if __name__ == "__main__":
+    sys.exit(finish())

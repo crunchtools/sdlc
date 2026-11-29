@@ -15,15 +15,19 @@ and `CannotRunError` for anything that stopped the job from judging.
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import re
 import tempfile
 import tomllib
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from sdlc_jobs import _bump
 from sdlc_jobs import _tools as tools
+from sdlc_jobs._bump import bump_lock
 from sdlc_jobs._github import APP_LOGIN, APP_SLUG, Api, ApiError
 from sdlc_jobs._tools import Site
 
@@ -33,8 +37,6 @@ _NOT_FOUND = 404
 # A pyproject.toml that is there but cannot be read as one. A named tuple, not
 # PEP 758's bare list, which Gourmand's parser cannot read.
 _UNREADABLE = (KeyError, ValueError, UnicodeDecodeError)
-# How uv.lock records the package it locks from the checkout itself.
-_ROOT_SOURCES = ({"editable": "."}, {"virtual": "."})
 # The directory holding the `sdlc_jobs` package, handed to the audit child so it
 # imports the vendored `_audit_alert` without relying on the interpreter's path.
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -80,14 +82,20 @@ def _error(message: str) -> int:
     return 1
 
 
-def open_release_pr(api: Api, repo: str, version: str, default_branch: str) -> int:
-    """Copy `chore/release-X.Y.Z` to `ashigaru/release-X.Y.Z` and open its PR, as the App.
+def open_release_pr(
+    api: Api, repo: str, version: str, default_branch: str, today: str | None = None
+) -> int:
+    """Open the release PR from `ashigaru/release-X.Y.Z`, as the App.
 
     Ashigaru tags only a pull request the App wrote, so the App copies the
-    prepared branch rather than a person opening the PR. A rerun finds the
-    branch already there and moves it to the prepared commit; a PR already open
-    from it is left alone. Either way the copy then gets uv.lock's root package
-    at the version, the one version string a hand-prepared branch tends to miss.
+    prepared branch rather than a person opening the PR. A hand-made
+    `chore/release-X.Y.Z` wins when there is one (a release that needs a
+    hand-written note). Without one, the App makes the release commit itself on
+    the default branch's head (`_bump.release_edits`, #299). A rerun finds the
+    branch already there and moves it; a PR already open from it is left
+    alone. Either way the branch then gets uv.lock's root package at the
+    version, the one version string a hand-prepared branch tends to miss.
+    `today` is the CHANGELOG heading's date, UTC's by default.
     """
     if not _VERSION.fullmatch(version):
         return _error(f"not X.Y.Z: {version}")
@@ -97,24 +105,73 @@ def open_release_pr(api: Api, repo: str, version: str, default_branch: str) -> i
     except ApiError as err:
         if err.status != _NOT_FOUND:
             raise
-        return _error(f"{repo} has no branch {source}: prepare the release there first")
+        try:
+            sha = release_commit(api, repo, version, default_branch, today)
+        except _bump.ReleaseError as err:
+            return _error(f"{repo} has no branch {source}, and no release commit: {err}")
+        source = f"the release commit write made on {default_branch} (no {source})"
     _point(api, repo, branch, sha)
     stale = _lock_to(api, repo, branch, sha, version)
     if stale:
         return _error(f"{repo} {source}: {stale}")
-    return _open_pr(api, repo, sha, version, default_branch)
+    return _open_pr(api, repo, version, default_branch, f"{source} at {sha[:7]}")
 
 
-def _open_pr(api: Api, repo: str, sha: str, version: str, default_branch: str) -> int:
+def release_commit(
+    api: Api, repo: str, version: str, default_branch: str, today: str | None = None
+) -> str:
+    """Commit the release of `version` on the default branch's head and return its sha.
+
+    The edits are `_bump.release_edits` on the files at that head, written as
+    one tree and one commit through the git data API, so GitHub signs it as the
+    App's. Nothing moves a branch here: the caller points `ashigaru/release-X.Y.Z`
+    at the commit. Raises `_bump.ReleaseError` when the commit cannot be made.
+    """
+    head = api.request("GET", f"/repos/{repo}/git/ref/heads/{default_branch}")["object"]["sha"]
+
+    @functools.cache
+    def read(path: str) -> str | None:
+        """`path`'s text at the head, or None; refused for one the API does not return whole."""
+        got = _file_at(api, repo, path, head)
+        if got is None:
+            return None
+        if not isinstance(got, dict) or got.get("encoding") != "base64":
+            raise _bump.ReleaseError(f"{path} is not a file the contents API returns whole")
+        try:
+            return base64.b64decode(got["content"]).decode()
+        except _UNREADABLE as err:
+            raise _bump.ReleaseError(f"{path} is not UTF-8 text: {err}") from err
+
+    edits = _bump.release_edits(read, version, today or datetime.now(UTC).date().isoformat())
+    if not edits:
+        raise _bump.ReleaseError(f"{default_branch} at {head[:7]} already is {version}")
+    base = api.request("GET", f"/repos/{repo}/git/commits/{head}")["tree"]["sha"]
+    blobs = [
+        {"path": path, "mode": "100644", "type": "blob", "content": text}
+        for path, text in sorted(edits.items())
+    ]
+    tree = api.request("POST", f"/repos/{repo}/git/trees", {"base_tree": base, "tree": blobs})
+    commit = api.request(
+        "POST",
+        f"/repos/{repo}/git/commits",
+        {"message": _bump.message(version, edits), "tree": tree["sha"], "parents": [head]},
+    )
+    print(
+        f"release commit: {commit['sha'][:7]} on {default_branch} at {head[:7]}, {len(edits)} files"
+    )
+    return str(commit["sha"])
+
+
+def _open_pr(api: Api, repo: str, version: str, default_branch: str, origin: str) -> int:
     """Open the release PR from `ashigaru/release-X.Y.Z`, unless one is already open."""
-    source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
+    branch = f"{_BRANCH}{version}"
     owner = repo.split("/", 1)[0]
     open_prs = api.request("GET", f"/repos/{repo}/pulls?head={owner}:{branch}&state=open") or []
     if open_prs:
         print(f"already open: {open_prs[0].get('html_url', open_prs[0].get('number'))}")
         return 0
     body = (
-        f"Release {version}, from {source} at {sha[:7]}. On merge, the `write` job of "
+        f"Release {version}, from {origin}. On merge, the `write` job of "
         f"ci.yml verifies the merge, tags v{version} and publishes the GitHub Release."
     )
     made = api.request(
@@ -141,39 +198,6 @@ def _point(api: Api, repo: str, branch: str, sha: str) -> None:
         api.request("POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
     else:
         api.request("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", {"sha": sha, "force": True})
-
-
-def _lock_root(text: str) -> dict[str, Any] | None:
-    """The package uv.lock locks from the checkout itself, or None; ValueError for two."""
-    found = tomllib.loads(text).get("package") or []
-    roots = [p for p in found if isinstance(p, dict) and p.get("source") in _ROOT_SOURCES]
-    if len(roots) > 1:
-        raise ValueError(f"{len(roots)} packages are locked from the checkout")
-    return roots[0] if roots else None
-
-
-def bump_lock(text: str, version: str) -> str | None:
-    """uv.lock with its root package at `version`; None when it is already there or has no root.
-
-    The root is the package uv locks from the checkout, `source = { editable = "." }`
-    or `{ virtual = "." }`, found by that and never by name: gatehouse's distribution
-    is gatehouse-crunchtools. A root with `dynamic = ["version"]` is locked with no
-    version line (ashigaru), so it has nothing to move. Raises ValueError for a lock
-    that cannot be edited safely.
-    """
-    root = _lock_root(text)
-    if root is None or root.get("version") in {None, version}:
-        return None
-    name, old = (re.escape(str(root.get(key))) for key in ("name", "version"))
-    entry = re.compile(
-        rf'^(\[\[package\]\]\nname = "{name}"\nversion = "){old}'
-        rf'("\nsource = \{{ (?:editable|virtual) = "\." \}}\n)',
-        re.MULTILINE,
-    )
-    bumped, count = entry.subn(rf"\g<1>{version}\g<2>", text)
-    if count != 1:
-        raise ValueError(f"the entry for {root.get('name')!r} is not laid out as uv writes it")
-    return bumped
 
 
 def _file_at(api: Api, repo: str, path: str, sha: str) -> dict[str, Any] | None:

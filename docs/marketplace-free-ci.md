@@ -415,9 +415,18 @@ the new ruleset like any converted repo.
 ## Releases run from the merge, and every job checks what it needs
 
 1. **Open.** `workflow_dispatch` with `version` makes `write` open
-   `ashigaru/release-X.Y.Z` from `chore/release-X.Y.Z`, with one commit of its
-   own when uv.lock's root package (`source = { editable = "." }` or
-   `{ virtual = "." }`) is not yet at the version (#187).
+   `ashigaru/release-X.Y.Z`. With no `chore/release-X.Y.Z` branch, the App
+   makes the release commit itself on the default branch's head (#299): the
+   CHANGELOG's `## [Unreleased]` rolled into `## [X.Y.Z] - <date>` under an
+   empty Unreleased, the version in pyproject.toml (or the hatch version file,
+   or package.json), uv.lock's root package, and every file listed in
+   `[tool.sdlc] version-files`, where each whole-token occurrence of the old
+   version moves. A hand-made `chore/release-X.Y.Z` still wins when it exists,
+   for a release that needs a hand-written note; it is copied, with one commit
+   of the App's own when uv.lock's root package (`source = { editable = "." }`
+   or `{ virtual = "." }`) is not yet at the version (#187). `check` refuses,
+   before any gate, a dispatch `write` would refuse: a version that is not
+   X.Y.Z, or, without the branch, a tree the release commit cannot be made on.
 2. **Publish.** The push to the default branch that merges that PR carries the
    release.
 
