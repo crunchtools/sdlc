@@ -91,6 +91,7 @@ class FakeTools(Tools):
         self.head_repo = ""  # a pull request's head repo, in the event
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
+        self.base_log: str | None = None  # CHANGELOG.md at the diff base; None: it has none
         self.pr_files: list[dict] | None = [{"filename": "src/x.py"}]  # None: the API refuses
         self.sarif: dict[str, str] = {}  # what `sdlc sarif` writes, file name -> text
         self.sarif_rc = 0
@@ -150,19 +151,27 @@ class FakeTools(Tools):
         return cp(self.audit_rc, self.report() if self.audit_out is None else self.audit_out)
 
     def tool(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        """The image's other tools: git's fetch, and skopeo reading the parent."""
-        if argv[:2] == ["git", "ls-remote"]:
-            return cp(0, self.tags)
-        if argv[:3] == ["git", "rev-parse", "FETCH_HEAD"]:
-            return cp(0, DEFAULT_TIP + "\n")
+        """The image's other tools: git, and skopeo reading the parent."""
         if argv[0] == "git":
-            return cp(0)
+            return self.git(argv)
         if argv[:2] == ["skopeo", "inspect"]:
             if "--format" in argv:
                 return cp(0, self.base) if self.base else cp(1)
             labels = {check.BASE_LABEL: self.built_on} if self.built_on else {}
             return cp(0, json.dumps({"Labels": labels}))
         raise AssertionError(f"unexpected argv {argv}")
+
+    def git(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        """Tags, the fetched commit, and the base's CHANGELOG; any other git succeeds."""
+        if argv[:2] == ["git", "ls-remote"]:
+            return cp(0, self.tags)
+        if argv[:3] == ["git", "rev-parse", "FETCH_HEAD"]:
+            return cp(0, DEFAULT_TIP + "\n")
+        if argv[:2] == ["git", "ls-tree"]:
+            return cp(0, "" if self.base_log is None else "CHANGELOG.md\n")
+        if argv[:2] == ["git", "show"]:
+            return cp(0, self.base_log or "")
+        return cp(0)
 
     def report(self) -> str:
         """What `sdlc pip-audit -- --report` prints: its log, then the report line."""
@@ -705,6 +714,73 @@ def test_a_branch_lookup_the_api_refuses_cannot_run() -> None:
     assert not t.launched
 
 
+RELEASED = "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-11-26\n\n- shipped\n"
+MOVED = RELEASED + "- moved by a rebase (#979)\n"
+
+
+def frozen(event_name: str, t: FakeTools, log: str, **kwargs: Any) -> tuple[int, str]:
+    """`go` with this tree's CHANGELOG.md, base_log as the base's; the exit and stdout."""
+    if t.base_log is None:
+        t.base_log = RELEASED
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go(event_name, t, files={"CHANGELOG.md": log}, **kwargs)
+    return rc, out.getvalue()
+
+
+def test_a_pull_request_adding_to_a_released_section_is_refused() -> None:
+    """a2017: a rebase moved #979's Unreleased entry under 6.33.0, and nothing said so."""
+    t = FakeTools()
+    rc, out = frozen("pull_request", t, MOVED, ref="refs/pull/1/merge")
+    assert rc == 1 and gated(t), out
+    assert "this pull request adds to ## [1.2.3], which v1.2.3 released" in out, out
+    assert "- moved by a rebase (#979). Move it to ## [Unreleased]." in out, out
+    assert ["git", "show", f"{BASE_SHA}:CHANGELOG.md"] in t.argvs
+
+
+def test_a_pull_request_may_add_to_unreleased_or_an_untagged_section() -> None:
+    unreleased = RELEASED.replace("## [Unreleased]\n", "## [Unreleased]\n\n- new\n")
+    release = RELEASED.replace("## [Unreleased]\n", "## [Unreleased]\n\n## [1.3.0]\n\n- new\n")
+    reworded = RELEASED.replace("- shipped", "- shipped, spelt right")
+    for log in (unreleased, release, reworded):
+        t = FakeTools()
+        rc, out = frozen("pull_request", t, log, ref="refs/pull/1/merge")
+        assert rc == 0 and "::error" not in out, out
+
+
+def test_a_pull_request_with_no_base_changelog_or_no_tag_is_not_compared() -> None:
+    t = FakeTools()
+    t.base_log = ""
+    t.tags = ""
+    rc, _ = frozen("pull_request", t, MOVED, ref="refs/pull/1/merge")
+    assert rc == 0 and not any(a[:2] == ["git", "ls-tree"] for a in t.argvs)
+    t = FakeTools()
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc, _ = go("pull_request", t, files={"CHANGELOG.md": MOVED}, ref="refs/pull/1/merge")
+    assert rc == 0 and not any(a[:2] == ["git", "show"] for a in t.argvs)
+
+
+def test_a_version_dispatch_refuses_an_entry_added_to_a_released_section() -> None:
+    """a2017: the release would ship an entry its section says shipped in v1.2.3."""
+    t = FakeTools()
+    t.inputs = {"version": "1.3.0"}
+    rc, out = frozen("workflow_dispatch", t, MOVED)
+    assert rc == 1 and not t.launched, out
+    assert "the default branch since v1.2.3 adds to ## [1.2.3]" in out, out
+    fetch = ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", "refs/tags/v1.2.3"]
+    assert fetch in t.argvs and ["git", "show", f"{DEFAULT_TIP}:CHANGELOG.md"] in t.argvs
+    assert not any("/git/ref/heads/" in c[1] for c in t.calls)
+
+
+def test_a_version_dispatch_compares_with_the_newest_tag() -> None:
+    t = FakeTools()
+    t.inputs = {"version": "1.2.3"}
+    t.tags = f"{SHA}\trefs/tags/v1.2.3\n{SHA}\trefs/tags/v1.10.0^{{}}\n{SHA}\trefs/tags/vX\n"
+    rc, out = frozen("workflow_dispatch", t, RELEASED)
+    assert rc == 0 and gated(t), out
+    assert any(a[-1] == "refs/tags/v1.10.0" for a in t.argvs if a[:2] == ["git", "fetch"])
+
+
 def launched(t: FakeTools) -> list[str]:
     return [c for c, _ in t.launched]
 
@@ -1005,8 +1081,9 @@ def test_fetch_tree_checks_out_the_event_commit() -> None:
 def test_fetch_tree_leaves_an_existing_tree() -> None:
     t = FakeTools()
     go("pull_request", t, files={".git/HEAD": "ref: refs/heads/main\n"})
-    # The secret scan's base fetch (--no-tags) is not fetch_tree's.
-    assert not [a for a in t.argvs if a[0] == "git" and "--no-tags" not in a], (
+    # The secret scan's base fetch (--no-tags) and the CHANGELOG reads are not fetch_tree's.
+    tree = ("init", "remote", "fetch", "checkout")
+    assert not [a for a in t.argvs if a[:1] == ["git"] and a[1] in tree and "--no-tags" not in a], (
         "fetched over an existing tree"
     )
 

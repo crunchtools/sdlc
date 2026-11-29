@@ -427,6 +427,11 @@ the new ruleset like any converted repo.
    or `{ virtual = "." }`) is not yet at the version (#187). `check` refuses,
    before any gate, a dispatch `write` would refuse: a version that is not
    X.Y.Z, or, without the branch, a tree the release commit cannot be made on.
+   A released `## [X.Y.Z]` section is frozen: `check` refuses an entry added
+   to one, on a pull request against its base and on a dispatch against the
+   newest tag, and names the fix, which is to move it to `## [Unreleased]`
+   (a2017). Only the diff is read, and an entry reworded in place is not an
+   addition.
 2. **Publish.** The push to the default branch that merges that PR carries the
    release.
 
