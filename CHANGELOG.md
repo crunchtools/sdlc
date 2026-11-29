@@ -27,6 +27,17 @@ All notable changes to this project are documented here, following
   with an `::error::` nobody was watching. A version dispatch on a tree at
   `"0"` is now refused with the reason instead of exiting 2 on a `ValueError`.
 
+### Removed
+
+- `gate` no longer accepts `deferred: <open issue URL>` as an answer to a
+  Gatehouse finding. Only `fixed in <sha>` (a commit on the pull request) and
+  `not a bug: <reason of 20 or more characters>` clear one. A deferral filed an
+  issue the work never owned and let the finding merge unanswered; a finding
+  is now fixed or rebutted on its own pull request. `gate` makes no issue
+  lookups any more. A pull request whose findings were cleared only by
+  `deferred:` replies fails `gate` on its next run until each one is answered
+  again.
+
 ## [0.22.0] - 2026-11-29
 
 ### Fixed

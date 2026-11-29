@@ -12,13 +12,17 @@ Three questions, all asked on every run so one run says everything wrong:
           failure, never a benign one: `always()` in ci.yml exists to make this
           judgement run, not to let it pass
   triage  Gatehouse reviewed this head to the end, and every required finding
-          has an answer in a form we can verify
+          has an answer in a form we can verify: `fixed in <sha>` or
+          `not a bug: <reason>`
 
 Triage is a port of gatehouse's triage.yml, which was jq. Its judgements are
 kept as they were, because they were each paid for by a real pull request:
 the newest review of the head decides (#161), no review at all is a failure
 (#77, a1073), a rebuilt branch orphans findings only once a finished review has
 re-read the new head, and an AI fix does not get to answer its own finding.
+One was dropped: `deferred: <open issue>` no longer answers. A finding is
+fixed on its pull request or shown not to be a bug there; deferring it only
+filed a side quest the work it came from never owned.
 
 What differs, on purpose: the reviewer is the Ashigaru App. `write` posts
 Gatehouse's review with the App's token now, and a pull request's own
@@ -58,17 +62,11 @@ REVIEW_FAILED = "<!-- gatehouse review failed -->"
 MIN_REASON = 20  # characters a `not a bug:` reason needs, after whitespace collapse
 POLLS, POLL_SECONDS = 60, 5
 FORBIDDEN = 403
-UNPROVEN = (FORBIDDEN, 404, 410)  # statuses that leave a deferred issue unproven
 
 _CARRIED = re.compile(r"<!-- gatehouse carried ([0-9a-f ]*) -->")
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _FIXED = re.compile(r"fixed in (?P<s>[0-9a-f]{7,40})\b")
 _NOT_A_BUG = re.compile(r"not a bug:\s*", re.IGNORECASE)
-_DEFERRED = re.compile(
-    r"deferred:\s*(?P<u>https://github\.com/(?P<o>[A-Za-z0-9_.-]+)/(?P<r>[A-Za-z0-9_.-]+)"
-    r"/issues/(?P<n>[0-9]+))",
-    re.IGNORECASE,
-)
 
 
 def _login(item: Mapping[str, Any]) -> str:
@@ -198,49 +196,11 @@ def _carried(reviews: list[Any]) -> list[str]:
     return sorted(found)
 
 
-def _deferred_refs(comments: list[Any]) -> set[tuple[str, str, str]]:
-    """The issues `deferred:` replies name. The pattern admits only name characters."""
-    refs = set()
-    # Replies that may answer: not the reviewer's, and not the App's (one account).
-    for reply in comments:
-        if reply.get("in_reply_to_id") is None or _login(reply) == REVIEWER:
-            continue
-        found = _DEFERRED.match((reply.get("body") or "").lstrip())
-        if found:
-            refs.add((found["o"], found["r"], found["n"]))
-    return refs
+def _answers(body: str, commits: list[str]) -> bool:
+    """Is this reply one of the two verifiable forms?
 
-
-def _open_issues(api: Api, refs: set[tuple[str, str, str]]) -> set[str]:
-    """URLs of the named issues that are open and not pull requests.
-
-    An issue this token may not see (403, 404: a private repository, a
-    deleted issue) is unproven, so the thread stays unanswered, as triage.yml
-    had it; the warning says why. A server or network failure is not a
-    verdict on the reply, so it propagates and the gate cannot run (exit 2).
-    """
-    urls: set[str] = set()
-    for owner, name, number in sorted(refs):
-        try:
-            issue = api.request("GET", f"/repos/{owner}/{name}/issues/{number}")
-        except ApiError as err:
-            if err.status not in UNPROVEN:
-                raise
-            print(
-                f"::warning::could not look up {owner}/{name}#{number}; a deferred: reply "
-                f"naming it does not count ({err})"
-            )
-            continue
-        if issue.get("state") == "open" and issue.get("pull_request") is None:
-            urls.add(str(issue.get("html_url") or "").lower().rstrip("/"))
-    return urls
-
-
-def _answers(body: str, commits: list[str], open_urls: set[str]) -> bool:
-    """Is this reply one of the three verifiable forms?
-
-    `fixed in` and `deferred:` read the first line; `not a bug:` reads the whole
-    body, as triage.yml always did, so a reason may run on past the first line.
+    `fixed in` reads the first line; `not a bug:` reads the whole body, as
+    triage.yml always did, so a reason may run on past the first line.
     """
     body = body.lstrip()
     line = body.split("\n", 1)[0].lower()
@@ -249,10 +209,8 @@ def _answers(body: str, commits: list[str], open_urls: set[str]) -> bool:
         return True
     if body[:10].lower() == "not a bug:":
         reason = re.sub(r"\s+", " ", _NOT_A_BUG.sub("", body, count=1)).removesuffix(" ")
-        if len(reason) >= MIN_REASON:
-            return True
-    deferred = _DEFERRED.match(line)
-    return bool(deferred and deferred["u"].lower().rstrip("/") in open_urls)
+        return len(reason) >= MIN_REASON
+    return False
 
 
 _HEAD = re.compile(r"\*\*(?P<severity>[A-Z]+)\*\* \((?P<agent>[^)]*)\):")
@@ -267,9 +225,7 @@ def _required(first_line: str) -> bool:
     return head is None or requires_answer(head["severity"], head["agent"])
 
 
-def _unanswered(
-    comments: list[Any], commits: list[str], open_urls: set[str], *, fresh: bool
-) -> list[dict[str, Any]]:
+def _unanswered(comments: list[Any], commits: list[str], *, fresh: bool) -> list[dict[str, Any]]:
     """The required findings with no answer, as {url, path, line, finding}."""
     commits = [c.lower() for c in commits]
     answered = {
@@ -278,7 +234,7 @@ def _unanswered(
         if c.get("in_reply_to_id") is not None
         and _login(c) != REVIEWER
         and c.get("author_association") in TRUSTED_ASSOCIATIONS
-        and _answers(c.get("body") or "", commits, open_urls)
+        and _answers(c.get("body") or "", commits)
     }
     out = []
     for c in comments:
@@ -316,8 +272,7 @@ def _triage(api: Api, repo: str, pr: Mapping[str, Any]) -> list[str]:
         return [f"no finished Gatehouse review of {head[:7]}: {problem}"]
     comments = api.pages(f"{base}/comments")
     commits = [c["sha"] for c in api.pages(f"{base}/commits")] + _carried(reviews)
-    open_urls = _open_issues(api, _deferred_refs(comments))
-    findings = _unanswered(comments, commits, open_urls, fresh=fresh)
+    findings = _unanswered(comments, commits, fresh=fresh)
     for f in findings:
         print(
             f"::error file={_escape(str(f['path']), prop=True)},line={f['line']}"
