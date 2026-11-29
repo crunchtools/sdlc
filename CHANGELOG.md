@@ -6,6 +6,15 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- `[tool.sdlc] version-files` is accepted by every gate. 0.21.0 added the key
+  for `write`'s release commit, but the launcher's own list of `[tool.sdlc]`
+  keys did not have it, so a repo that set it got exit 2 ("GATE CANNOT RUN:
+  [tool.sdlc] has version-files") from every check (a2021). sdlc lists its own
+  `Containerfile` and `IMAGE_TAG` there, so 0.22.0 can be released without a
+  hand-made branch.
+
 ## [0.21.0] - 2026-11-29
 
 ### Added

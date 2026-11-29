@@ -162,6 +162,8 @@ def config_error(pyproject: str) -> str | None:
 
 msg = config_error("[tool.sdlc.post]\n")
 check("a block that is not a command is refused", msg is not None and "only keys are" in msg)
+msg = config_error('[tool.sdlc]\nversion-files = ["Containerfile"]\n')
+check("version-files is a key of [tool.sdlc], not a stray", msg is None, str(msg))
 msg = config_error('[tool.sdlc.ci]\nchecks = ["typo"]\n')
 check("a typo in ci is found on commit", msg is not None and "typo" in msg, str(msg))
 # The whole config is checked whichever command runs, so a ci-only skip of a

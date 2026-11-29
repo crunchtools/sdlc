@@ -115,3 +115,6 @@ max-complexity = 10
 # `sdlc`, whose exit codes are its contract (K3), shipped as the one image the
 # fleet pins (K6).
 repo-kinds = ["cli-tool", "container-image"]
+# Where the version lives besides pyproject.toml and uv.lock, so `write`'s
+# release commit moves it too: the Containerfile's two LABELs and IMAGE_TAG.
+version-files = ["Containerfile", "IMAGE_TAG"]
