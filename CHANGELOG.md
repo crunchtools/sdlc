@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-29
+
 ### Added
 
 - A `version` dispatch needs no `chore/release-X.Y.Z` branch: `write` makes the
