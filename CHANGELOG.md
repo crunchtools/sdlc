@@ -20,6 +20,14 @@ All notable changes to this project are documented here, following
 
 ### Changed
 
+- A CHANGELOG entry added under an already-tagged `## [X.Y.Z]` section is
+  refused, on a pull request (against its base) and on a `version` dispatch
+  (against the newest tag), with the fix in the error: move it to
+  `## [Unreleased]` (a2017). A rebase or merge had moved Unreleased entries
+  into the newest released section at least four times without a word, most
+  recently trentina's #979 under 6.33.0. Only the diff is read: an entry
+  reworded in place is not an addition, and older entries are never mapped
+  to commits.
 - A `version` dispatch `write` would refuse now fails in `check` before any
   gate runs, not half an hour later in `write` (#299, a2013): a version that
   is not X.Y.Z, or no `chore/release-X.Y.Z` and a tree the release commit

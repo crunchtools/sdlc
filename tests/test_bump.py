@@ -14,7 +14,7 @@ import sys
 
 from fake_github import check, finish
 
-from sdlc_jobs._bump import ReleaseError, bump_lock, message, release_edits
+from sdlc_jobs._bump import ReleaseError, bump_lock, frozen_additions, message, release_edits
 
 TODAY = "2026-11-28"
 TWICE = 2
@@ -274,6 +274,65 @@ check(
     "message: only the CHANGELOG",
     message("1.0.0", ["CHANGELOG.md"]) == "chore(release): 1.0.0\n\nRoll Unreleased into 1.0.0.\n",
 )
+
+
+def _log(*sections: str) -> str:
+    return "# Changelog\n\n## [Unreleased]\n\n" + "".join(sections)
+
+
+FROZEN_OLD = _log("## [6.33.0] - 2026-11-28\n\n### Fixed\n\n- one (#1)\n\n")
+FROZEN_NEW = _log("## [6.33.0] - 2026-11-28\n\n### Fixed\n\n- one (#1)\n- fix (#979)\n\n")
+check(
+    "frozen: entry moved into a tagged section",
+    frozen_additions(FROZEN_OLD, FROZEN_NEW, {"6.33.0"}) == {"6.33.0": ["- fix (#979)"]},
+)
+check(
+    "frozen: same change, version not tagged", frozen_additions(FROZEN_OLD, FROZEN_NEW, set()) == {}
+)
+check(
+    "frozen: new section for an untagged version",
+    frozen_additions(
+        FROZEN_OLD, _log("## [6.34.0] - 2026-11-29\n\n- a\n\n" + FROZEN_OLD[27:]), {"6.33.0"}
+    )
+    == {},
+)
+check(
+    "frozen: reworded in place",
+    frozen_additions(FROZEN_OLD, FROZEN_OLD.replace("- one (#1)", "- uno (#1)"), {"6.33.0"}) == {},
+)
+check(
+    "frozen: reword plus an added entry",
+    frozen_additions(FROZEN_OLD, FROZEN_NEW.replace("- one (#1)", "- uno (#1)"), {"6.33.0"})
+    == {"6.33.0": ["- uno (#1)", "- fix (#979)"]},
+)
+check(
+    "frozen: entries added to Unreleased",
+    frozen_additions(
+        FROZEN_OLD, FROZEN_OLD.replace("[Unreleased]\n\n", "[Unreleased]\n\n- new\n\n"), {"6.33.0"}
+    )
+    == {},
+)
+check(
+    "frozen: duplicate of an existing bullet",
+    frozen_additions(
+        FROZEN_OLD, FROZEN_OLD.replace("- one (#1)\n", "- one (#1)\n- one (#1)\n"), {"6.33.0"}
+    )
+    == {"6.33.0": ["- one (#1)"]},
+)
+check(
+    "frozen: star and indented bullets",
+    frozen_additions(
+        FROZEN_OLD,
+        FROZEN_OLD.replace("- one (#1)\n", "- one (#1)\n* star\n  - nested\n"),
+        {"6.33.0"},
+    )
+    == {"6.33.0": ["* star", "- nested"]},
+)
+check(
+    "frozen: tagged section absent from old",
+    frozen_additions(_log(), FROZEN_NEW, {"6.33.0"}) == {"6.33.0": ["- one (#1)", "- fix (#979)"]},
+)
+check("frozen: identical texts", frozen_additions(FROZEN_NEW, FROZEN_NEW, {"6.33.0"}) == {})
 
 if __name__ == "__main__":
     sys.exit(finish())

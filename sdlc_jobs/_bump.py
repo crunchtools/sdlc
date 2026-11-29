@@ -7,6 +7,10 @@ CHANGELOG's Unreleased section rolled into the new version. `check` runs the
 same function on its checkout to refuse a dispatch in seconds. It only
 computes text: the caller reads the files, through `read`, and commits what it
 returns.
+
+`frozen_additions` is the other rule a CHANGELOG keeps: a released section is
+frozen, so an entry a change adds under one belongs in Unreleased. A rebase or
+merge that moves it there says nothing (trentina's #979 under 6.33.0).
 """
 
 from __future__ import annotations
@@ -14,7 +18,8 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -28,6 +33,9 @@ _UNRELEASED = "## [Unreleased]"
 _SECTION = re.compile(
     r"^(?P<head>## \[Unreleased\][ \t]*)$(?P<body>.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL
 )
+# Every `## [X]` heading's version and the body under it, up to the next `## `.
+_SECTIONS = re.compile(r"^## \[(?P<version>[^\]]+)\][^\n]*$(?P<body>.*?)(?=^## |\Z)", re.M | re.S)
+_ENTRY = re.compile(r"^[ \t]*[-*+][ \t]+\S.*$", re.MULTILINE)
 _LEADING_BLANKS = re.compile(r"\A\n(?:[ \t]*\n)*")
 # package.json that is not JSON, or not an object. A named tuple, not PEP 758's
 # bare list, which ruff's formatter writes and Gourmand's parser cannot read.
@@ -259,3 +267,29 @@ def message(version: str, paths: Iterable[str]) -> str:
         f"chore(release): {version}\n\n"
         f"Roll Unreleased into {version} and move the version strings in {names}.\n"
     )
+
+
+def _entries(text: str) -> dict[str, Counter[str]]:
+    """Each released section's bullet lines, stripped, by the version in its heading."""
+    return {
+        m["version"]: Counter(e.strip() for e in _ENTRY.findall(m["body"]))
+        for m in _SECTIONS.finditer(text)
+        if SEMVER.fullmatch(m["version"])
+    }
+
+
+def frozen_additions(old: str, new: str, tagged: Collection[str]) -> dict[str, list[str]]:
+    """The entries `new` adds to a tagged section of `old`'s CHANGELOG, by version.
+
+    A section is frozen once `tagged` (versions, no `v`) holds its version. Only
+    a section that gained entries counts, so a typo fixed in place is not an
+    addition; its added entries are the bullets `old` did not have there. This
+    reads the diff alone and never asks which commit an older entry came from.
+    """
+    before, after = _entries(old), _entries(new)
+    found = {}
+    for version, held in after.items():
+        was = before.get(version, Counter())
+        if version in tagged and held.total() > was.total():
+            found[version] = list((held - was).elements())
+    return found

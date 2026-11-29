@@ -87,6 +87,7 @@ EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 # A job's outputs are capped at 1 MiB; the plan stays well under it.
 PLAN_LIMIT = 900_000
 RELEASE_REF = "ashigaru/release-"
+CHANGELOG = "CHANGELOG.md"
 CONTAINER_GATES = ("container-build", "container-smoke", "container-scan", "bootc-lint")
 # The push verdict `sdlc ci` leaves out (its CI_EXCLUDES) that this job renders itself.
 # Gourmand reads the tree and needs no secret and no model, so after the cutover deleted
@@ -172,7 +173,17 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         if not touches_image(tools, env, repo, event, extra):
             skip = CONTAINER_GATES
     base = diff_base(tools, env, root, event_name, event)
+    frozen = (
+        event_name == "pull_request"
+        and bool(base)
+        and frozen_refusal(
+            refrozen(tools, env, root, str(base), release_tags(tools, env, root)),
+            "this pull request",
+        )
+    )
     rc = max(gates(tools, env, root, skip=skip, base=base), review(tools, env, root))
+    if frozen:
+        rc = max(rc, FOUND)
     if default_push:
         rescan(tools, env, root, repo)
     return rc
@@ -189,7 +200,8 @@ def release_refused(
     Without one, `write` makes the release commit on the default branch's head,
     which is this checkout, so the same `_bump.release_edits` runs on it here and
     its refusal is the dispatch's. A rollback (with a digest) and the bootstrap
-    open no release pull request, so neither is asked.
+    open no release pull request, so neither is asked. Either way, a CHANGELOG
+    entry added to a released section since the newest tag is refused first.
     """
     inputs = event.get("inputs") or {}
     version = str(inputs.get("version") or "").strip()
@@ -198,6 +210,8 @@ def release_refused(
     repo = env.get("GITHUB_REPOSITORY", "")
     if not SEMVER.fullmatch(version):
         print(f"::error::not X.Y.Z: {version}", flush=True)
+        return True
+    if since_release_refrozen(tools, env, root):
         return True
     source = f"chore/release-{version}"
     resp = call(tools, env, "GET", f"/repos/{repo}/git/ref/heads/{source}")
@@ -212,6 +226,72 @@ def release_refused(
         return True
     print(f"{repo}: no branch {source}; write will make the release commit", flush=True)
     return False
+
+
+def release_tags(tools: Tools, env: Mapping[str, str], root: Path) -> set[str]:
+    """The versions origin has a release tag (vX.Y.Z) for, without the `v`."""
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    out = must(
+        tools, ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], cwd=str(root), env=genv
+    )
+    names = (line.partition("\t")[2].removeprefix("refs/tags/v") for line in out.splitlines())
+    return {n.removesuffix("^{}") for n in names if SEMVER.fullmatch(n.removesuffix("^{}"))}
+
+
+def refrozen(
+    tools: Tools, env: Mapping[str, str], root: Path, base: str, tags: set[str]
+) -> dict[str, list[str]]:
+    """The entries this tree's CHANGELOG adds to a section `tags` released, by version.
+
+    `base` is a fetched commit and the diff is against its CHANGELOG. A released
+    section is frozen: an entry that lands in one got there by a rebase or a merge
+    that moved it out of Unreleased, and it would read as shipped in a version that
+    never had it (a2017). Only the diff is read (`_bump.frozen_additions`).
+    """
+    log = root / CHANGELOG
+    if not tags or not log.is_file():
+        return {}
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    held = must(
+        tools, ["git", "ls-tree", "--name-only", base, "--", CHANGELOG], cwd=str(root), env=genv
+    )
+    if not held.strip():
+        return {}
+    old = must(tools, ["git", "show", f"{base}:{CHANGELOG}"], cwd=str(root), env=genv)
+    new = log.read_text(encoding="utf-8", errors="replace")
+    return _bump.frozen_additions(old, new, tags)
+
+
+def frozen_refusal(found: Mapping[str, list[str]], what: str) -> bool:
+    """Print one error per frozen section `what` added to; whether there was any."""
+    for version, entries in found.items():
+        print(
+            f"::error file={CHANGELOG}::{what} adds to ## [{version}], which v{version} "
+            f"released, and a released section is frozen: {'; '.join(entries)}. "
+            "Move it to ## [Unreleased].",
+            flush=True,
+        )
+    return bool(found)
+
+
+def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
+    """`refrozen` for a release: this tree's CHANGELOG against the newest tag's."""
+    tags = release_tags(tools, env, root)
+    if not tags:
+        return False
+    newest = max(tags, key=lambda v: tuple(int(p) for p in v.split(".")))
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    must(
+        tools,
+        ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", f"refs/tags/v{newest}"],
+        cwd=str(root),
+        env=genv,
+    )
+    tip = must(tools, ["git", "rev-parse", "FETCH_HEAD"], cwd=str(root), env=genv).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", tip):
+        cannot(f"v{newest} resolved to {tip!r}, not a commit sha")
+    found = refrozen(tools, env, root, tip, tags)
+    return frozen_refusal(found, f"the default branch since v{newest}")
 
 
 def tree_text(root: Path, path: str) -> str | None:
