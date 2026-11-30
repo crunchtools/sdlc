@@ -37,7 +37,7 @@ on:
   pull_request_review_comment: { types: [created, edited, deleted] }
   issues: { types: [opened, labeled, reopened] }
   schedule: [{ cron: "17 6 * * 1" }, { cron: "47 */6 * * *" }]  # weekly: audit, rebuild, keepalive; 6-hourly: parent image moved?
-  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string } } }  # item: an optional work-item id (aN) for the release PR
+  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships
 permissions: {}
 jobs:
   check:  # no secret, read token: the one level a fork's PR runs; our uncached runners otherwise
@@ -95,7 +95,7 @@ jobs:
     runs-on: *secret
     permissions: {}
     outputs: { release: "${{ steps.e.outputs.release }}" }
-    env: { ASHIGARU_CLIENT_ID: "${{ vars.ASHIGARU_CLIENT_ID }}", ASHIGARU_APP_KEY: "${{ secrets.ASHIGARU_APP_KEY }}", VERSION: "${{ inputs.version }}", DIGEST: "${{ inputs.digest }}", SDLC_ITEM: "${{ inputs.item }}", SDLC_CHECK: "${{ needs.check.outputs.result }}",
+    env: { ASHIGARU_CLIENT_ID: "${{ vars.ASHIGARU_CLIENT_ID }}", ASHIGARU_APP_KEY: "${{ secrets.ASHIGARU_APP_KEY }}", VERSION: "${{ inputs.version }}", DIGEST: "${{ inputs.digest }}", SDLC_ITEM: "${{ inputs.item }}", SDLC_INCLUDES: "${{ inputs.includes }}", SDLC_CHECK: "${{ needs.check.outputs.result }}",
            SDLC_IMAGE: "${{ needs.image.result }}", SDLC_BOOT: "${{ needs.boot.result }}",
            SDLC_AI: "${{ needs.ai.result }}", SDLC_AI_0: "${{ needs.ai.outputs.p0 }}", SDLC_AI_1: "${{ needs.ai.outputs.p1 }}", SDLC_AI_2: "${{ needs.ai.outputs.p2 }}", SDLC_AI_3: "${{ needs.ai.outputs.p3 }}" }
     steps: *event
@@ -738,7 +738,7 @@ CodeQL uploads as `/language:python` and semgrep as `semgrep`; zizmor, which
 | write | release merge push | verifies the release from the API, tags `vX.Y.Z`, publishes the GitHub Release, outputs `release` | release-tag.yml |
 | write | pull_request_target | posts the review; pushes the fix commit (leased) and its answers | review.yml, fix.yml publish |
 | write | issues | labels; opens the `ashigaru/issue-N` PR | triage.yml apply, code.yml publish |
-| write | workflow_dispatch with `version`, no `digest` | opens the release PR; an optional `item`, a work-item id (aN), ends its title as `(aN)` and its body as `Ashigaru-Item: aN`; a dispatch with `digest` is sdlc's rollback, and `write` does not run | release.yml open |
+| write | workflow_dispatch with `version`, no `digest` | opens the release PR; an optional `item`, a work-item id (aN), ends its title as `(aN)` and its body as `Ashigaru-Item: aN`, and an optional `includes` (aX, aY) adds an `Includes:` line above the trailer; a dispatch with `digest` is sdlc's rollback, and `write` does not run | release.yml open |
 | write | schedule, when `check` plans it | keeps the audit alert issue; only when the weekly audit's plan sets `write`, so the 6-hourly polls never mint the App key | dependency-audit.yml |
 | boot | after image, when `check` plans it | runs a repo's `boot-command` (`boot = "command"`) and `contract-test` on the digest `image` pushed; `free-disk` first | container-release's boot-command, contract-test and free-disk |
 | promote | after image | signs, attests, moves `latest`, and `X.Y.Z` from `write`'s output | container-release promote |

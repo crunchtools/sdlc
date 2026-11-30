@@ -15,6 +15,11 @@ All notable changes to this project are documented here, following
   is plain text, never looked up. `check` refuses an `item` that is not `aN`
   before any gate runs, and `write` refuses it again. Copy the new `ci.yml`
   line into each repo for the input to exist there.
+- A release dispatch also takes an optional `includes` input: the work-item
+  ids the release ships (`a2101, a2102`, commas or spaces). The release PR body
+  gets an `Includes: a2101, a2102` line above the `Ashigaru-Item:` trailer, so
+  a release of a split item names its children. Plain text, never looked up;
+  `check` and `write` refuse anything that is not a list of `aN`.
 
 ### Changed
 

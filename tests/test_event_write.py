@@ -230,7 +230,7 @@ with (
 check(
     "main: a version dispatch opens the release PR with a token for exactly that",
     code == 0
-    and [a[1:] for a in opened] == [("o/r", "1.2.3", "main", {"item": None})]
+    and [a[1:] for a in opened] == [("o/r", "1.2.3", "main", {"item": None, "includes": None})]
     and main_minter.perms == [write.RELEASE_PR]
     and main_minter.released == 1,
 )
@@ -740,7 +740,10 @@ mock_open.reset_mock()
 rig = Rig()
 rig.route("workflow_dispatch", dispatch_event, {**JOB_ENV, "VERSION": "  1.2.3\n"})
 check("dispatch: the version is stripped", mock_open.call_args_list[0].args[2] == "1.2.3")
-check("dispatch: no SDLC_ITEM is no item", mock_open.call_args_list[0].kwargs == {"item": None})
+check(
+    "dispatch: no SDLC_ITEM is no item",
+    mock_open.call_args_list[0].kwargs == {"item": None, "includes": None},
+)
 for label, given, want in (
     ("SDLC_ITEM is the item", "a2100", "a2100"),
     ("SDLC_ITEM is stripped", " a2100\n", "a2100"),
@@ -749,7 +752,28 @@ for label, given, want in (
     mock_open.reset_mock()
     env = {**JOB_ENV, "VERSION": "1.2.3", "SDLC_ITEM": given}
     Rig().route("workflow_dispatch", dispatch_event, env)
-    check(f"dispatch: {label}", mock_open.call_args_list[0].kwargs == {"item": want})
+    check(
+        f"dispatch: {label}",
+        mock_open.call_args_list[0].kwargs == {"item": want, "includes": None},
+    )
+for label, given, want in (
+    ("SDLC_INCLUDES on commas", "a2101, a2102", ["a2101", "a2102"]),
+    ("SDLC_INCLUDES on spaces, deduped", " a2101 a2102  a2101\n", ["a2101", "a2102"]),
+    ("a blank SDLC_INCLUDES is none", "  ", None),
+):
+    mock_open.reset_mock()
+    env = {**JOB_ENV, "VERSION": "1.2.3", "SDLC_ITEM": "a2100", "SDLC_INCLUDES": given}
+    Rig().route("workflow_dispatch", dispatch_event, env)
+    check(
+        f"dispatch: {label}",
+        mock_open.call_args_list[0].kwargs == {"item": "a2100", "includes": want},
+    )
+mock_open.reset_mock()
+env = {**JOB_ENV, "VERSION": "1.2.3", "SDLC_INCLUDES": "a2101, rm -rf"}
+check(
+    "dispatch: SDLC_INCLUDES that are not all aN open nothing",
+    Rig().route("workflow_dispatch", dispatch_event, env) != 0 and not mock_open.called,
+)
 for label, env in (
     ("no VERSION", dict(JOB_ENV)),
     ("an empty VERSION", {**JOB_ENV, "VERSION": ""}),

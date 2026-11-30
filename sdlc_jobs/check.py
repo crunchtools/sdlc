@@ -67,6 +67,7 @@ from sdlc_jobs._core import (
     image_settings,
     images,
     must,
+    parse_includes,
     pr_build_paths,
     set_output,
     step,
@@ -204,7 +205,7 @@ def release_refused(
     its refusal is the dispatch's. A rollback (with a digest) and the bootstrap
     open no release pull request, so neither is asked. Either way, a CHANGELOG
     entry added to a released section since the newest tag is refused first, and
-    so is an `item` that is not a work-item id (aN).
+    so is an `item` that is not a work-item id (aN), or `includes` that are not all ids.
     """
     inputs = event.get("inputs") or {}
     version = str(inputs.get("version") or "").strip()
@@ -212,9 +213,11 @@ def release_refused(
         return False
     repo = env.get("GITHUB_REPOSITORY", "")
     item = str(inputs.get("item") or "").strip()
+    includes = str(inputs.get("includes") or "")
     for ok, why in (
         (SEMVER.fullmatch(version), f"not X.Y.Z: {version}"),
         (not item or ITEM.fullmatch(item), f"item is not aN: {item}"),
+        (parse_includes(includes) is not None, f"includes are not all aN: {includes!r}"),
     ):
         if not ok:
             print(f"::error::{why}", flush=True)

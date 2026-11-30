@@ -57,6 +57,20 @@ nHVNg0KnBqqs/x+WThX8zEKaGmiZ2SM5336mPfJKZl68/lXBnoWlU0E9Tg==
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # A release dispatch's optional `item`: a work-item id (aN) its PR carries as text.
 ITEM = re.compile(r"a[0-9]+")
+
+
+def parse_includes(text: str) -> list[str] | None:
+    """A dispatch's `includes`: work-item ids (aN) split on commas or spaces, deduped in order.
+
+    Plain text the Desk passes and nothing looks up. None when any piece is not aN, so
+    nothing but ids can reach the release PR's body; [] for a blank input.
+    """
+    ids = [piece for piece in re.split(r"[,\s]+", text.strip()) if piece]
+    if not all(ITEM.fullmatch(piece) for piece in ids):
+        return None
+    return list(dict.fromkeys(ids))
+
+
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BUILD_ARG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\x00-\x1f]*")
 BUILD_VAR = re.compile(

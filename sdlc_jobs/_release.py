@@ -91,6 +91,7 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     today: str | None = None,
     *,
     item: str | None = None,
+    includes: list[str] | None = None,
 ) -> int:
     """Open the release PR from `ashigaru/release-X.Y.Z`, as the App.
 
@@ -105,11 +106,15 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     `today` is the CHANGELOG heading's date, UTC's by default. `item`, a
     work-item id (aN), ends the PR's title as "(aN)" and its body as an
     `Ashigaru-Item:` trailer, so the PR is filed under the work it ships.
+    `includes`, the work-item ids the release ships (a split item's children),
+    adds an "Includes: aX, aY" line to the body, above the trailer.
     """
     if not _VERSION.fullmatch(version):
         return _error(f"not X.Y.Z: {version}")
     if item is not None and not ITEM.fullmatch(item):
         return _error(f"item is not aN: {item}")
+    if includes and not all(ITEM.fullmatch(each) for each in includes):
+        return _error(f"includes are not all aN: {', '.join(includes)}")
     source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
     try:
         sha = api.request("GET", f"/repos/{repo}/git/ref/heads/{source}")["object"]["sha"]
@@ -125,7 +130,9 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     stale = _lock_to(api, repo, branch, sha, version)
     if stale:
         return _error(f"{repo} {source}: {stale}")
-    return _open_pr(api, repo, default_branch, _release_pr(version, f"{source} at {sha[:7]}", item))
+    return _open_pr(
+        api, repo, default_branch, _release_pr(version, f"{source} at {sha[:7]}", item, includes)
+    )
 
 
 def release_commit(
@@ -173,13 +180,20 @@ def release_commit(
     return str(commit["sha"])
 
 
-def _release_pr(version: str, origin: str, item: str | None) -> dict[str, str]:
-    """The release PR's title, head and body; an item ends the title and the body."""
+def _release_pr(
+    version: str, origin: str, item: str | None, includes: list[str] | None = None
+) -> dict[str, str]:
+    """The release PR's title, head and body; an item ends the title and the body.
+
+    Includes, when given, are a line of their own above the trailer.
+    """
     body = (
         f"Release {version}, from {origin}. On merge, the `write` job of "
         f"ci.yml verifies the merge, tags v{version} and publishes the GitHub Release."
     )
     title = f"chore: release {version}"
+    if includes:
+        body = f"{body}\n\nIncludes: {', '.join(includes)}"
     if item:
         title, body = f"{title} ({item})", f"{body}\n\nAshigaru-Item: {item}"
     return {"title": title, "head": f"{_BRANCH}{version}", "body": body}

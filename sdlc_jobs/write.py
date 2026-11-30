@@ -37,6 +37,7 @@ from typing import Any
 from sdlc_jobs import _release, _relock
 from sdlc_jobs import _tools as tools
 from sdlc_jobs._app_token import app_token
+from sdlc_jobs._core import parse_includes
 from sdlc_jobs._github import (
     FOUND,
     OK,
@@ -346,15 +347,25 @@ class Job:
 
         SDLC_ITEM, the dispatch's optional `item`, is the work-item id the PR's
         title and body carry; `open_release_pr` refuses one that is not aN.
+        SDLC_INCLUDES, the optional `includes`, lists the ids the release ships.
         """
         version = self.env.get("VERSION", "").strip()
         if not version:
             print("write: a dispatch without a version opens nothing")
             return OK
         item = self.env.get("SDLC_ITEM", "").strip() or None
+        includes = parse_includes(self.env.get("SDLC_INCLUDES", ""))
+        if includes is None:
+            print(f"::error::includes are not all aN: {self.env.get('SDLC_INCLUDES', '')!r}")
+            return FOUND
         with self.mint(RELEASE_PR) as token:
             return _release.open_release_pr(
-                self.api_for(token), self.repo, version, default_branch(event), item=item
+                self.api_for(token),
+                self.repo,
+                version,
+                default_branch(event),
+                item=item,
+                includes=includes or None,
             )
 
     def release(self, event: Mapping[str, Any], planned: Mapping[str, Any]) -> int:
