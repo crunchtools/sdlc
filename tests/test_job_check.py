@@ -702,7 +702,7 @@ def test_a_version_dispatch_whose_item_is_not_an_id_is_refused_before_any_gate()
         with contextlib.redirect_stdout(out):
             rc, _ = go("workflow_dispatch", t)
         assert rc == 1 and not t.launched, item
-        assert f"::error::item is not aN: {item.strip()}" in out.getvalue(), out.getvalue()
+        assert f"::error::item is not aN: {item.strip()!r}" in out.getvalue(), out.getvalue()
     t = FakeTools()
     t.inputs = {"version": "1.2.3", "item": "a2100"}
     rc, _ = go("workflow_dispatch", t)

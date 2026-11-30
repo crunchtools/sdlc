@@ -216,7 +216,7 @@ def release_refused(
     includes = str(inputs.get("includes") or "")
     for ok, why in (
         (SEMVER.fullmatch(version), f"not X.Y.Z: {version}"),
-        (not item or ITEM.fullmatch(item), f"item is not aN: {item}"),
+        (not item or ITEM.fullmatch(item), f"item is not aN: {item!r}"),
         (parse_includes(includes) is not None, f"includes are not all aN: {includes!r}"),
     ):
         if not ok:

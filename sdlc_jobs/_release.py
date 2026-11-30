@@ -112,7 +112,7 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     if not _VERSION.fullmatch(version):
         return _error(f"not X.Y.Z: {version}")
     if item is not None and not ITEM.fullmatch(item):
-        return _error(f"item is not aN: {item}")
+        return _error(f"item is not aN: {item!r}")
     if includes and not all(ITEM.fullmatch(each) for each in includes):
         return _error(f"includes are not all aN: {', '.join(includes)}")
     source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
