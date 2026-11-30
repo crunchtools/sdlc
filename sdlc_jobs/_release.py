@@ -114,7 +114,7 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     if item is not None and not ITEM.fullmatch(item):
         return _error(f"item is not aN: {item!r}")
     if includes and not all(ITEM.fullmatch(each) for each in includes):
-        return _error(f"includes are not all aN: {', '.join(includes)}")
+        return _error(f"includes are not all aN: {includes!r}")
     source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
     try:
         sha = api.request("GET", f"/repos/{repo}/git/ref/heads/{source}")["object"]["sha"]

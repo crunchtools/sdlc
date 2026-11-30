@@ -144,6 +144,10 @@ def _project_edit(text: str, old: str, version: str) -> str:
     )
 
 
+class NoVersionError(ReleaseError):
+    """The tree states no version at all, as opposed to one that cannot be read."""
+
+
 def stated_version(read: Callable[[str], str | None]) -> tuple[str, str]:
     """(where, version): the file the tree states its version in, and what it says.
 
@@ -163,16 +167,16 @@ def stated_version(read: Callable[[str], str | None]) -> tuple[str, str]:
             held = (read(path) or "").strip()
             if SEMVER.fullmatch(held):
                 return path, held
-        raise ReleaseError("the tree states no version")
+        raise NoVersionError("the tree states no version")
     text = read("package.json")
     if text is None:
-        raise ReleaseError("the tree states no version")
+        raise NoVersionError("the tree states no version")
     try:
         found = json.loads(text).get("version")
     except _NOT_JSON_OBJECT as err:
         raise ReleaseError(f"package.json does not parse: {err}") from err
     if not isinstance(found, str):
-        raise ReleaseError("the tree states no version")
+        raise NoVersionError("the tree states no version")
     return "package.json", found
 
 
@@ -299,8 +303,10 @@ def disagreements(read: Callable[[str], str | None], packages: Iterable[str]) ->
     """
     try:
         where, stated = stated_version(read)
-    except ReleaseError:
+    except NoVersionError:
         return []
+    except ReleaseError as err:
+        return [str(err)]
     found = []
     released = _RELEASED.search(read(_CHANGELOG) or "")
     if released and stated != released["version"]:

@@ -203,6 +203,11 @@ check(
     == [],
 )
 check("agree: a tree that states no version", disagreements({"CHANGELOG.md": LOG}.get, []) == [])
+unreadable = disagreements({"package.json": "{not json", "CHANGELOG.md": LOG}.get, [])
+check(
+    "disagree: a version that cannot be read is a finding, not an absence",
+    len(unreadable) == 1 and unreadable[0].startswith("package.json does not parse"),
+)
 
 same = edits(trentina(), "6.32.0")
 check("same version: only the CHANGELOG, which has the heading already", same == {})
