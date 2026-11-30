@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-30
+
 ### Added
 
 - A release dispatch takes an optional `item` input, a work-item id (`aN`), in
