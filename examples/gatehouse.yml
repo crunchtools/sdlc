@@ -22,8 +22,8 @@
 #               `blocking: true` below only if you accept that tradeoff — and
 #               even then, keep it out of branch protection.)
 #   • triage  — deterministic. Fails while any finding has no answer
-#               (`fixed in <sha>`, `not a bug: <reason>` or
-#               `deferred: <open issue URL>`), or while the
+#               (`fixed in <sha>` or `not a bug: <reason>`; a
+#               deferral is not an answer), or while the
 #               last review did not finish. Safe to mark
 #               REQUIRED: it never judges code, only whether a human answered.
 

@@ -8,7 +8,9 @@ the way it must not:
     and is told once; a same-repo head is allowed
   - ai and write must both have succeeded: skipped is a failure
   - triage is the port of gatehouse's triage.yml, case by case, with the
-    Ashigaru App as the one reviewer (a github-actions[bot] review is no review)
+    Ashigaru App as the one reviewer (a github-actions[bot] review is no review);
+    `fixed in <sha>` and `not a bug: <reason>` answer, and `deferred:` no longer
+    does, whatever issue it names
   - a collaborator's reply re-runs gate inside the pull_request_target run, and
     a fork's read-only token is a verdict (1), not a crash (2)
 
@@ -87,13 +89,9 @@ def reply(
     }
 
 
-def issue(state: str = "open", *, pull: bool = False, url: str = ISSUE) -> dict[str, Any]:
-    return {"state": state, "html_url": url, "pull_request": {"url": "x"} if pull else None}
-
-
 def pull_api(**knobs: Any) -> FakeGitHub:
     """A fake API for one pull request. Knobs, all optional: reviews, comments, commits
-    (a tuple of shas), files, issues (number -> issue) and issue_comments."""
+    (a tuple of shas), files and issue_comments."""
     routes: dict[tuple[str, str], Any] = {
         ("GET", "/repos/o/r/pulls/7/reviews"): [review(1)]
         if knobs.get("reviews") is None
@@ -109,8 +107,6 @@ def pull_api(**knobs: Any) -> FakeGitHub:
         ("GET", "/repos/o/r/issues/7/comments"): knobs.get("issue_comments") or [],
         ("POST", "/repos/o/r/issues/7/comments"): {},
     }
-    for num, value in (knobs.get("issues") or {}).items():
-        routes[("GET", f"/repos/o/r/issues/{num}")] = value
     return FakeGitHub(routes)
 
 
@@ -244,11 +240,9 @@ good = {
     "fixed in upper": f"fixed in {SHA.upper()}",
     "not a bug": "not a bug: the value is validated in parse() before it gets here",
     "not a bug, reason on later line": "Not a bug:\nthe caller holds the lock for the whole loop",
-    "deferred": f"deferred: {ISSUE}",
-    "deferred, indented, trailing": f"  Deferred: {ISSUE} (needs a schema change)",
 }
 for label, body in good.items():
-    check(f"answer ok: {label}", answered(body, issues={"90": issue()}))
+    check(f"answer ok: {label}", answered(body))
 bad = {
     "won't fix": "won't fix",
     "ok": "ok",
@@ -257,35 +251,18 @@ bad = {
     "fixed in a stranger": "fixed in abcdef0",
     "fixed in too short": "fixed in 0123",
     "form must lead": f"thanks, fixed in {SHA}",
-    "deferred, not open": "deferred: https://github.com/o/r/issues/91",
+    "deferred to an open issue": f"deferred: {ISSUE}",
+    "deferred, indented, trailing": f"  Deferred: {ISSUE} (needs a schema change)",
     "deferred, no url": "deferred: later",
-    "deferred to a PR": f"deferred: {ISSUE.replace('issues', 'pull')}",
 }
 for label, body in bad.items():
-    check(
-        f"answer rejected: {label}",
-        not answered(body, issues={"90": issue(), "91": issue("closed")}),
-    )
+    check(f"answer rejected: {label}", not answered(body))
+api = pull_api(comments=[finding(1), reply(2, 1, f"deferred: {ISSUE}")])
 check(
-    "deferred to a closed issue", not answered(f"deferred: {ISSUE}", issues={"90": issue("closed")})
+    "deferred: a verdict (1), and no issue is looked up",
+    gate_pr(api) == 1 and not [c for c in api.calls if "/issues/90" in c[1]],
+    str(api.calls),
 )
-check(
-    "deferred to a pull request",
-    not answered(f"deferred: {ISSUE}", issues={"90": issue(pull=True)}),
-)
-check(
-    "deferred lookup error is unanswered, not a crash",
-    not answered(f"deferred: {ISSUE}", issues={"90": ApiError("GET", "/x", 404, "gone")}),
-)
-for status in (0, 502):
-    outage = pull_api(
-        comments=[finding(1), reply(2, 1, f"deferred: {ISSUE}")],
-        issues={"90": ApiError("GET", "/x", status, "outage")},
-    )
-    check(
-        f"deferred lookup HTTP {status} cannot run (2), not a verdict",
-        gate_pr(outage) == CANNOT_RUN,
-    )
 check("fixed in needs a commit on the PR", not answered(f"fixed in {SHA}", commits=()))
 check(
     "a reply among chatter answers",

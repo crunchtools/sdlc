@@ -6,6 +6,43 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- A release dispatch takes an optional `item` input, a work-item id (`aN`), in
+  the fleet `ci.yml` and sdlc's own. The App titles the release PR
+  `chore: release X.Y.Z (aN)` and ends its body with `Ashigaru-Item: aN`, so
+  the PR is filed under the work it ships instead of arriving untitled. The id
+  is plain text, never looked up. `check` refuses an `item` that is not `aN`
+  before any gate runs, and `write` refuses it again. Copy the new `ci.yml`
+  line into each repo for the input to exist there.
+- A release dispatch also takes an optional `includes` input: the work-item
+  ids the release ships (`a2101, a2102`, commas or spaces). The release PR body
+  gets an `Includes: a2101, a2102` line above the `Ashigaru-Item:` trailer, so
+  a release of a split item names its children. Plain text, never looked up;
+  `check` and `write` refuse anything that is not a list of `aN`.
+
+### Changed
+
+- `check` fails a pull request whose version strings disagree: the version the
+  tree states (pyproject.toml, the hatch version file or package.json) against
+  the CHANGELOG's newest `## [X.Y.Z]`, a literal `__version__` in
+  `src/*/__init__.py` or `*/__init__.py`, and each `[tool.sdlc] version-files`
+  entry. A pyproject.toml at `"0"` beside a released CHANGELOG, or a stale
+  `__version__`, merged and waited for the release, where `write` refused it
+  with an `::error::` nobody was watching. A version dispatch on a tree at
+  `"0"` is now refused with the reason instead of exiting 2 on a `ValueError`.
+
+### Removed
+
+- `gate` no longer accepts `deferred: <open issue URL>` as an answer to a
+  Gatehouse finding. Only `fixed in <sha>` (a commit on the pull request) and
+  `not a bug: <reason of 20 or more characters>` clear one. A deferral filed an
+  issue the work never owned and let the finding merge unanswered; a finding
+  is now fixed or rebutted on its own pull request. `gate` makes no issue
+  lookups any more. A pull request whose findings were cleared only by
+  `deferred:` replies fails `gate` on its next run until each one is answered
+  again.
+
 ## [0.22.0] - 2026-11-29
 
 ### Fixed

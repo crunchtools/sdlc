@@ -52,6 +52,7 @@ from sdlc_jobs._core import (
     CANNOT_RUN,
     CLEAN,
     FOUND,
+    ITEM,
     SEMVER,
     SOCKET,
     Image,
@@ -66,6 +67,7 @@ from sdlc_jobs._core import (
     image_settings,
     images,
     must,
+    parse_includes,
     pr_build_paths,
     set_output,
     step,
@@ -181,8 +183,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
             "this pull request",
         )
     )
+    drifted = event_name == "pull_request" and version_refused(root)
     rc = max(gates(tools, env, root, skip=skip, base=base), review(tools, env, root))
-    if frozen:
+    if frozen or drifted:
         rc = max(rc, FOUND)
     if default_push:
         rescan(tools, env, root, repo)
@@ -201,16 +204,24 @@ def release_refused(
     which is this checkout, so the same `_bump.release_edits` runs on it here and
     its refusal is the dispatch's. A rollback (with a digest) and the bootstrap
     open no release pull request, so neither is asked. Either way, a CHANGELOG
-    entry added to a released section since the newest tag is refused first.
+    entry added to a released section since the newest tag is refused first, and
+    so is an `item` that is not a work-item id (aN), or `includes` that are not all ids.
     """
     inputs = event.get("inputs") or {}
     version = str(inputs.get("version") or "").strip()
     if not version or str(inputs.get("digest") or "").strip() or inputs.get("bootstrap"):
         return False
     repo = env.get("GITHUB_REPOSITORY", "")
-    if not SEMVER.fullmatch(version):
-        print(f"::error::not X.Y.Z: {version}", flush=True)
-        return True
+    item = str(inputs.get("item") or "").strip()
+    includes = str(inputs.get("includes") or "")
+    for ok, why in (
+        (SEMVER.fullmatch(version), f"not X.Y.Z: {version}"),
+        (not item or ITEM.fullmatch(item), f"item is not aN: {item!r}"),
+        (parse_includes(includes) is not None, f"includes are not all aN: {includes!r}"),
+    ):
+        if not ok:
+            print(f"::error::{why}", flush=True)
+            return True
     if since_release_refrozen(tools, env, root):
         return True
     source = f"chore/release-{version}"
@@ -292,6 +303,28 @@ def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> 
         cannot(f"v{newest} resolved to {tip!r}, not a commit sha")
     found = refrozen(tools, env, root, tip, tags)
     return frozen_refusal(found, f"the default branch since v{newest}")
+
+
+def version_refused(root: Path) -> bool:
+    """Whether this tree's version strings disagree (`_bump.disagreements`), one error each.
+
+    A pull request's question, so the mismatch fails where it is made: a
+    pyproject.toml at "0" or a stale `__version__` used to merge and wait for
+    the release, where `write` refused it with an `::error::` nobody watched.
+    """
+    packages = sorted(
+        str(p.relative_to(root))
+        for pattern in _bump.PACKAGE_INITS
+        for p in root.glob(pattern)
+        if p.is_file()
+    )
+    try:
+        found = _bump.disagreements(partial(tree_text, root), packages)
+    except _bump.ReleaseError as err:
+        found = [str(err)]
+    for why in found:
+        print(f"::error::version: {why}", flush=True)
+    return bool(found)
 
 
 def tree_text(root: Path, path: str) -> str | None:

@@ -257,6 +257,18 @@ check(
     "fleet: write's DIGEST comes from inputs.digest",
     fleet["write"]["env"].get("DIGEST") == "${{ inputs.digest }}",
 )
+# YAML 1.1 reads the bare key `on` as True.
+dispatch_inputs = (parsed.get(True) or parsed.get("on") or {})["workflow_dispatch"]["inputs"]
+check(
+    "fleet: a dispatch's optional item reaches write as SDLC_ITEM",
+    dispatch_inputs.get("item") == {"type": "string"}
+    and fleet["write"]["env"].get("SDLC_ITEM") == "${{ inputs.item }}",
+)
+check(
+    "fleet: a dispatch's optional includes reach write as SDLC_INCLUDES",
+    dispatch_inputs.get("includes") == {"type": "string"}
+    and fleet["write"]["env"].get("SDLC_INCLUDES") == "${{ inputs.includes }}",
+)
 # Outside the two triage events, the only way in is through a successful check.
 triage, _, planned = write_if.partition(CHECK_OK)
 check("fleet: write's if: requires a successful check outside triage", bool(planned), write_if)

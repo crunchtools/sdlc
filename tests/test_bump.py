@@ -16,7 +16,14 @@ import tomllib
 from fake_github import check, finish
 from sdlc_root import ROOT
 
-from sdlc_jobs._bump import ReleaseError, bump_lock, frozen_additions, message, release_edits
+from sdlc_jobs._bump import (
+    ReleaseError,
+    bump_lock,
+    disagreements,
+    frozen_additions,
+    message,
+    release_edits,
+)
 
 TODAY = "2026-11-28"
 TWICE = 2
@@ -134,6 +141,72 @@ check(
 check(
     "package.json: unparsable is refused",
     "package.json does not parse" in (refusal({**node, "package.json": "{"}, "2.1.0") or ""),
+)
+
+check(
+    "pyproject at 0: the release is refused, not a crash",
+    refusal({**trentina(), "pyproject.toml": PYPROJECT.replace('"6.32.0"', '"0"', 1)})
+    == "pyproject.toml states '0', not X.Y.Z",
+)
+
+# disagreements: what `check` asks of every pull request
+INITS = ["src/trentina/__init__.py"]
+check("agree: trentina as released", disagreements(trentina().get, INITS) == [])
+zero = {**trentina(), "pyproject.toml": PYPROJECT.replace('version = "6.32.0"', 'version = "0"', 1)}
+found = disagreements(zero.get, INITS)
+check(
+    "disagree: pyproject at 0 beside a released CHANGELOG",
+    found[0].startswith("pyproject.toml says '0', and CHANGELOG.md's newest release is 6.32.0"),
+    str(found),
+)
+check(
+    "disagree: and the __version__ that kept 6.32.0",
+    found[1:] == ["src/trentina/__init__.py says __version__ '6.32.0', pyproject.toml says '0'"],
+    str(found),
+)
+unreleased = {**zero, "CHANGELOG.md": "## [Unreleased]\n\n- x\n"}
+unreleased.pop("src/trentina/__init__.py")
+check("agree: a 0 never released agrees with nothing", disagreements(unreleased.get, []) == [])
+stale = {**trentina(), "src/trentina/__init__.py": "__version__: str = '6.31.0'\n"}
+check(
+    "disagree: a stale __version__, annotated and single-quoted",
+    disagreements(stale.get, INITS)
+    == [
+        "src/trentina/__init__.py says __version__ '6.31.0', pyproject.toml says '6.32.0'",
+        "src/trentina/__init__.py, in [tool.sdlc] version-files, does not carry 6.32.0, "
+        "as pyproject.toml does",
+    ],
+    str(disagreements(stale.get, INITS)),
+)
+computed = {**trentina(), "src/trentina/__init__.py": "__version__ = version('trentina')\n"}
+computed["pyproject.toml"] = PYPROJECT.replace(', "src/trentina/__init__.py"', "")
+check("agree: a computed __version__ states nothing", disagreements(computed.get, INITS) == [])
+ahead = {**trentina(), "pyproject.toml": PYPROJECT.replace('"6.32.0"', '"6.33.0"', 1)}
+check(
+    "disagree: a version moved without its CHANGELOG heading",
+    any(
+        "says '6.33.0', and CHANGELOG.md's newest release is 6.32.0" in f
+        for f in disagreements(ahead.get, [])
+    ),
+)
+no_server = trentina()
+no_server.pop("server.json")
+check(
+    "disagree: a listed version file that is gone",
+    disagreements(no_server.get, INITS)
+    == ["server.json, in [tool.sdlc] version-files, does not exist, as pyproject.toml does"],
+)
+check(
+    "agree: hatch and package.json trees as released",
+    disagreements({**hatch, "CHANGELOG.md": "## [Unreleased]\n\n## [1.4.0]\n"}.get, [])
+    == disagreements({**node, "CHANGELOG.md": "## [2.0.0] - 2026-01-01\n"}.get, [])
+    == [],
+)
+check("agree: a tree that states no version", disagreements({"CHANGELOG.md": LOG}.get, []) == [])
+unreadable = disagreements({"package.json": "{not json", "CHANGELOG.md": LOG}.get, [])
+check(
+    "disagree: a version that cannot be read is a finding, not an absence",
+    len(unreadable) == 1 and unreadable[0].startswith("package.json does not parse"),
 )
 
 same = edits(trentina(), "6.32.0")
@@ -366,6 +439,12 @@ check(
     == [f'LABEL version="{following}"', f'LABEL org.opencontainers.image.version="{following}"'],
     changed,
 )
+
+own_tree = {
+    path: (ROOT / path).read_text()
+    for path in ("pyproject.toml", "uv.lock", "Containerfile", "IMAGE_TAG", "CHANGELOG.md")
+}
+check("own tree: its version strings agree", disagreements(own_tree.get, []) == [])
 
 if __name__ == "__main__":
     sys.exit(finish())

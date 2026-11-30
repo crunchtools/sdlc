@@ -37,7 +37,7 @@ on:
   pull_request_review_comment: { types: [created, edited, deleted] }
   issues: { types: [opened, labeled, reopened] }
   schedule: [{ cron: "17 6 * * 1" }, { cron: "47 */6 * * *" }]  # weekly: audit, rebuild, keepalive; 6-hourly: parent image moved?
-  workflow_dispatch: { inputs: { version: { type: string } } }
+  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships
 permissions: {}
 jobs:
   check:  # no secret, read token: the one level a fork's PR runs; our uncached runners otherwise
@@ -95,7 +95,7 @@ jobs:
     runs-on: *secret
     permissions: {}
     outputs: { release: "${{ steps.e.outputs.release }}" }
-    env: { ASHIGARU_CLIENT_ID: "${{ vars.ASHIGARU_CLIENT_ID }}", ASHIGARU_APP_KEY: "${{ secrets.ASHIGARU_APP_KEY }}", VERSION: "${{ inputs.version }}", DIGEST: "${{ inputs.digest }}", SDLC_CHECK: "${{ needs.check.outputs.result }}",
+    env: { ASHIGARU_CLIENT_ID: "${{ vars.ASHIGARU_CLIENT_ID }}", ASHIGARU_APP_KEY: "${{ secrets.ASHIGARU_APP_KEY }}", VERSION: "${{ inputs.version }}", DIGEST: "${{ inputs.digest }}", SDLC_ITEM: "${{ inputs.item }}", SDLC_INCLUDES: "${{ inputs.includes }}", SDLC_CHECK: "${{ needs.check.outputs.result }}",
            SDLC_IMAGE: "${{ needs.image.result }}", SDLC_BOOT: "${{ needs.boot.result }}",
            SDLC_AI: "${{ needs.ai.result }}", SDLC_AI_0: "${{ needs.ai.outputs.p0 }}", SDLC_AI_1: "${{ needs.ai.outputs.p1 }}", SDLC_AI_2: "${{ needs.ai.outputs.p2 }}", SDLC_AI_3: "${{ needs.ai.outputs.p3 }}" }
     steps: *event
@@ -431,7 +431,13 @@ the new ruleset like any converted repo.
    to one, on a pull request against its base and on a dispatch against the
    newest tag, and names the fix, which is to move it to `## [Unreleased]`
    (a2017). Only the diff is read, and an entry reworded in place is not an
-   addition.
+   addition. A pull request's version strings must agree, or `check` fails it:
+   the version the tree states (as above) is the CHANGELOG's newest
+   `## [X.Y.Z]` once there is one, a literal `__version__` in
+   `src/*/__init__.py` or `*/__init__.py` says the same, and each
+   `version-files` entry carries it. A pyproject.toml at `"0"` beside a released
+   CHANGELOG, or a stale `__version__`, used to wait for `write` to refuse the
+   release.
 2. **Publish.** The push to the default branch that merges that PR carries the
    release.
 
@@ -732,14 +738,14 @@ CodeQL uploads as `/language:python` and semgrep as `semgrep`; zizmor, which
 | write | release merge push | verifies the release from the API, tags `vX.Y.Z`, publishes the GitHub Release, outputs `release` | release-tag.yml |
 | write | pull_request_target | posts the review; pushes the fix commit (leased) and its answers | review.yml, fix.yml publish |
 | write | issues | labels; opens the `ashigaru/issue-N` PR | triage.yml apply, code.yml publish |
-| write | workflow_dispatch with `version`, no `digest` | opens the release PR; a dispatch with `digest` is sdlc's rollback, and `write` does not run | release.yml open |
+| write | workflow_dispatch with `version`, no `digest` | opens the release PR; an optional `item`, a work-item id (aN), ends its title as `(aN)` and its body as `Ashigaru-Item: aN`, and an optional `includes` (aX, aY) adds an `Includes:` line above the trailer; a dispatch with `digest` is sdlc's rollback, and `write` does not run | release.yml open |
 | write | schedule, when `check` plans it | keeps the audit alert issue; only when the weekly audit's plan sets `write`, so the 6-hourly polls never mint the App key | dependency-audit.yml |
 | boot | after image, when `check` plans it | runs a repo's `boot-command` (`boot = "command"`) and `contract-test` on the digest `image` pushed; `free-disk` first | container-release's boot-command, contract-test and free-disk |
 | promote | after image | signs, attests, moves `latest`, and `X.Y.Z` from `write`'s output | container-release promote |
 | pypi | release merge push | re-verifies, `uv build` nested, `uv publish` by OIDC | publish.yml |
 | assets | release merge push, when `check` plans it | re-verifies, builds each `[[tool.sdlc.assets]]` stage through the socket on digest-pinned roots, attaches the files and SHA256SUMS to the Release | ashigaru rpm.yml, petit and claude-agent packages.yml attach |
 | pages | default-branch push, bare dispatch, or a poll that saw new releases; `[tool.sdlc.pages]` repos only | fetches the products' release assets by digest, signs them and the repo metadata, pushes `gh-pages`, requests and awaits the Pages build | packages publish.yml |
-| gate | pull_request_target | fails unless `ai` and `write` succeeded; workflow guard; triage, which needs a review of the head SHA | gatehouse.yml guard, triage.yml |
+| gate | pull_request_target | fails unless `ai` and `write` succeeded; workflow guard; triage, which needs a review of the head SHA and every required finding answered `fixed in <sha>` or `not a bug: <20+ chars>` (a `deferred:` reply no longer answers) | gatehouse.yml guard, triage.yml |
 | gate | collaborator review comment | re-runs `gate` in the PR's `pull_request_target` run with `GITHUB_TOKEN` | gatehouse-retriage.yml |
 | renovate | schedule `17 6 * * 1`, constitution only | `sdlc_jobs/renovate.py`: runs Renovate one repo at a time, each in a nested container of this image with a token minted for that repo alone (no socket, no key), with the constitution's `renovate/self-hosted.json` at this commit as `RENOVATE_CONFIG` | the constitution's renovate.yml |
 | renovate | workflow_dispatch without `version`, constitution only | the same as a dry run: a read-only token, the weekly window ignored; a dispatch with `version` is refused | renovate.yml's dispatch |
