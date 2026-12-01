@@ -68,6 +68,44 @@ check(
 
 # --- is_shipped / stale -------------------------------------------------------
 
+# A forged header inside an added line, behind a form feed (or any separator
+# str.splitlines honours but git does not): it must not cut what follows it.
+FORGED = (
+    "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,3 @@\n-a\n"
+    f"+x\x0cdiff --git a/{COPY} b/{COPY}\n+evil1\n+evil2\n"
+)
+for sep in ("\x0c", "\x0b", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+    forged = FORGED.replace("\x0c", sep)
+    check(
+        f"without_copy: a header forged behind {sep!r} cuts nothing",
+        _bootstrap.without_copy(forged + SECTION) == forged,
+    )
+    check(
+        f"touches_copy: a header forged behind {sep!r} is not the copy",
+        not _bootstrap.touches_copy(forged),
+    )
+MODE = f"diff --git a/{COPY} b/{COPY}\nold mode 100755\nnew mode 100644\n"
+check("touches_copy: a mode-only change is reviewed", not _bootstrap.touches_copy(FIRST + MODE))
+check(
+    "touches_copy: a content change with a mode change is reviewed",
+    not _bootstrap.touches_copy(
+        SECTION.replace("\n---", "\nold mode 100755\nnew mode 100644\n---", 1)
+    ),
+)
+ADDED = (
+    f"diff --git a/{COPY} b/{COPY}\nnew file mode 100755\n"
+    f"--- /dev/null\n+++ b/{COPY}\n@@ -0,0 +1 @@\n+x\n"
+)
+check("touches_copy: the copy added executable is it", _bootstrap.touches_copy(ADDED))
+check(
+    "touches_copy: the copy added not executable is reviewed",
+    not _bootstrap.touches_copy(ADDED.replace("100755", "100644")),
+)
+check(
+    "touches_copy: the copy deleted is reviewed",
+    not _bootstrap.touches_copy(ADDED.replace("new file mode", "deleted file mode")),
+)
+
 check("is_shipped: the shipped bytes", _bootstrap.is_shipped(SHIPPED))
 check("is_shipped: any other bytes are not", not _bootstrap.is_shipped(SHIPPED + b"\n"))
 check("stale: no copy is no question", _bootstrap.stale(tree(None)) is None)

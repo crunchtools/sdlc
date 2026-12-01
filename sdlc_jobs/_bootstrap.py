@@ -66,18 +66,47 @@ def stale(root: Path) -> str | None:
     return f"{COPY} is not the bootstrap this sdlc release ships; {FIX}"
 
 
+def lines(diff: str) -> list[str]:
+    """`diff`'s lines, split on newlines alone and each keeping its own.
+
+    Never `str.splitlines`: it also splits on form feeds and the other
+    separators a pull request can put inside an added line, which would forge
+    a section header and cut what follows it from review.
+    """
+    return diff.split("\n")[:-1] if diff.endswith("\n") else diff.split("\n")
+
+
+def sections(diff: str) -> list[list[str]]:
+    """`diff` as its `diff --git` sections, each a list of lines; any preamble first."""
+    found: list[list[str]] = [[]]
+    for line in lines(diff):
+        if line.startswith(SECTION):
+            found.append([])
+        found[-1].append(line)
+    return [s for s in found if s]
+
+
+def is_copy(section: list[str]) -> bool:
+    """Whether `section` is the copy's own."""
+    return section[0].rstrip("\r") == COPY_SECTION
+
+
 def without_copy(diff: str) -> str:
     """`diff` with the copy's own section cut out; every other section as it was."""
-    kept: list[str] = []
-    cutting = False
-    for line in diff.splitlines(keepends=True):
-        if line.startswith(SECTION):
-            cutting = line.rstrip("\r\n") == COPY_SECTION
-        if not cutting:
-            kept.append(line)
-    return "".join(kept)
+    kept = [line for s in sections(diff) if not is_copy(s) for line in s]
+    return "".join(f"{line}\n" for line in kept)
 
 
 def touches_copy(diff: str) -> bool:
-    """Whether `diff` has a section for the copy."""
-    return any(line.rstrip("\r") == COPY_SECTION for line in diff.splitlines())
+    """Whether `diff` has a section for the copy and that section changes no mode.
+
+    A mode change (or a copy added other than executable) is not the shipped
+    file even when its bytes are, so it is reviewed.
+    """
+    copies = [s for s in sections(diff) if is_copy(s)]
+    return bool(copies) and not any(
+        line.startswith(("old mode ", "new mode ", "deleted file mode "))
+        or (line.startswith("new file mode ") and line.rstrip("\r") != "new file mode 100755")
+        for s in copies
+        for line in s
+    )
