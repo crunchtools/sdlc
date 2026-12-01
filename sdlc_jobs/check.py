@@ -333,7 +333,7 @@ def version_refused(root: Path) -> bool:
     found += [
         f"the Containerfile {n!r} has a name its LABEL cannot be checked under: rename it"
         for n in named
-        if n not in containerfiles
+        if not _PLAIN_CONTAINERFILE.fullmatch(n)
     ]
     for why in found:
         print(f"::error::version: {why}", flush=True)
