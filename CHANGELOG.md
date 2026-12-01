@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-01
+
 ### Fixed
 
 - The push gate reviews the branch's own change. It piped `origin/<default>...HEAD`
