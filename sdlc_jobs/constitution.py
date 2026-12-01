@@ -454,6 +454,13 @@ def gatehouse(args: list[str], root: Path = Path(), out: Path | None = None) -> 
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["gatehouse"]:
+        # Everything after the word is Gatehouse's own. Not an argparse
+        # REMAINDER: that refuses a first argument that looks like an option,
+        # so `gatehouse --stdin` never reached Gatehouse (a2122).
+        # Gatehouse's own exit code is the verdict; stdin (the diff) passes through.
+        return subprocess.run(gatehouse(argv[1:]), check=False).returncode
     parser = argparse.ArgumentParser(prog="sdlc-constitution", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("check")
@@ -463,13 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--readme", help="the README to take the section from (default ROOT/README.md)")
     x.add_argument("--text", default=str(TEXT), help="the constitution's text")
     sub.add_parser("coverage")
-    g = sub.add_parser("gatehouse")
-    g.add_argument("rest", nargs=argparse.REMAINDER)
+    sub.add_parser("gatehouse", help="run Gatehouse with the arguments that follow")
     args = parser.parse_args(argv)
     try:
-        if args.command == "gatehouse":
-            # Gatehouse's own exit code is the verdict; stdin (the diff) passes through.
-            return subprocess.run(gatehouse(args.rest), check=False).returncode
         if args.command == "coverage":
             for principle, how in COVERAGE.items():
                 print(f"{principle}\t{how}")

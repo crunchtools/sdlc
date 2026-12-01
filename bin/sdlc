@@ -620,6 +620,20 @@ t_gatehouse() {
     *) die "git could not compute $_base...HEAD" ;;
   esac
 
+  # a2122: the review must be the branch's own change. The diff sent is never
+  # more than its own commits' lines added and removed, summed, unless the base
+  # is not where the branch left it -- a stale main once sent a 72 KB change as
+  # 1.1 MB of other people's work, and each push re-reviewed all of it. Refused
+  # here, before any model is paid to read it.
+  _own=$(git log --no-merges --numstat --format= "$_base..HEAD") \
+    || die "git could not list the commits in $_base..HEAD"
+  _own=$(printf '%s\n' "$_own" | count_lines)
+  _sent=$(git diff --numstat "$_base...HEAD") \
+    || die "git could not measure $_base...HEAD"
+  _sent=$(printf '%s\n' "$_sent" | count_lines)
+  [ "$_sent" -le $((_own * 2 + 200)) ] \
+    || die "the diff to review is $_sent lines, but this branch's own commits change only $_own; refusing to send someone else's work to Gatehouse (is $_base what this branch was cut from?)"
+
   # A key that is a file stays a file (a968): gatehouse.env names it with
   # OPENROUTER_API_KEY_FILE and carries no value, so the file is mounted
   # read-only at the same path and the key never enters the container's
@@ -646,8 +660,17 @@ t_gatehouse() {
   # network to origin. `sdlc-constitution gatehouse` hands a repo on constitution
   # v2 the image's text plus its README section; a v1 repo keeps Gatehouse's own
   # discovery of its manifest.
+  # --stdin is what makes Gatehouse read it: without it the pipe is ignored and
+  # Gatehouse diffs against the container's own idea of main, which is the
+  # local branch, however many weeks old (a2122).
   git diff "$_base...HEAD" | run_in_image ro stdin \
-    --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse
+    --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+}
+
+# Lines added plus lines removed in `git diff --numstat` output; a binary file
+# (- -) counts as nothing.
+count_lines() {
+  awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { n += $1 + $2 } END { print n + 0 }'
 }
 
 # ------------------------------------------------------------------- the record

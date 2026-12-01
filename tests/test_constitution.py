@@ -728,6 +728,18 @@ def test_gatehouse_command() -> None:
             c.TEXT = saved
 
 
+def test_gatehouse_passes_options_through() -> None:
+    """`sdlc-constitution gatehouse --stdin` hands --stdin to Gatehouse (a2122)."""
+    verdict = 3  # whatever Gatehouse exits with is the answer, unchanged
+    done: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(["gatehouse"], verdict)
+    with (
+        mock.patch.object(c, "gatehouse", side_effect=lambda args: ["gatehouse", *args]),
+        mock.patch.object(c.subprocess, "run", return_value=done) as run,
+    ):
+        assert c.main(["gatehouse", "--stdin"]) == verdict
+    run.assert_called_once_with(["gatehouse", "--stdin"], check=False)
+
+
 def load_sdlc():
     """The `sdlc` script, loaded by path (no .py extension); nothing runs on import."""
     path = Path(__file__).resolve().parent.parent / "sdlc"
