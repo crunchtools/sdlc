@@ -23,10 +23,11 @@ from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sdlc_jobs import _core, check
+from sdlc_jobs import _bootstrap, _core, check
 from sdlc_jobs._core import CannotRunError, Response, Tools
 
 
@@ -802,6 +803,38 @@ def test_versions_are_a_pull_request_question() -> None:
     assert rc == 0 and "::error::version" not in out.getvalue()
 
 
+SHIPPED_BOOTSTRAP = (Path(__file__).resolve().parent.parent / "bin" / "sdlc-bootstrap").read_text()
+
+
+def test_a_stale_bootstrap_copy_fails_check_with_the_fix() -> None:
+    """a2131: a .sdlc/bin/sdlc older than the shipped bootstrap turns the check red."""
+    old = {".sdlc/bin/sdlc": SHIPPED_BOOTSTRAP.replace("cosign 3.1.6", "cosign 3.1.5")}
+    for event_name, ref in (("pull_request", "refs/pull/1/merge"), ("push", "refs/heads/topic")):
+        t = FakeTools()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, _ = go(event_name, t, files=old, ref=ref)
+        assert rc == 1 and gated(t), out.getvalue()
+        assert "::error::bootstrap: .sdlc/bin/sdlc is not the bootstrap" in out.getvalue()
+        assert "/usr/share/sdlc/bootstrap > .sdlc/bin/sdlc" in out.getvalue()
+
+
+def test_the_shipped_bootstrap_or_none_passes() -> None:
+    for files in ({".sdlc/bin/sdlc": SHIPPED_BOOTSTRAP}, {}):
+        t = FakeTools()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, _ = go("pull_request", t, files=files, ref="refs/pull/1/merge")
+        assert rc == 0 and "::error::bootstrap" not in out.getvalue()
+
+
+def test_a_bootstrap_copy_with_none_shipped_cannot_be_judged() -> None:
+    files = {".sdlc/bin/sdlc": SHIPPED_BOOTSTRAP}
+    with mock.patch.object(_bootstrap, "SHIPPED", (Path(tempfile.gettempdir()) / "none",)):
+        why = refusal("pull_request", FakeTools(), files=files, ref="refs/pull/1/merge")
+    assert "ships no bootstrap" in why
+
+
 def test_a_pull_request_with_no_base_changelog_or_no_tag_is_not_compared() -> None:
     t = FakeTools()
     t.base_log = ""
@@ -1309,6 +1342,7 @@ def test_fetch_tree_trusts_only_the_workspace_and_keeps_git_config() -> None:
         ["git", "remote"],
         ["git", "fetch"],
         ["git", "checkout"],
+        ["git", "ls-remote"],  # release_tags, for the pull request's frozen sections
     ]
     for env in fetched:
         assert env["GIT_CONFIG_COUNT"] == "3"

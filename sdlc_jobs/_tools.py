@@ -24,6 +24,7 @@ from sdlc_jobs._github import Api, CannotRunError, GitHub
 ASHIGARU_SCRIPTS = Path("/opt/ashigaru/scripts")
 CONSTITUTION_TEXT = Path("/opt/constitution/constitution.md")
 CONSTITUTION_FLEET = Path("/opt/constitution/fleet.toml")
+SHIPPED_BOOTSTRAP = Path("/usr/share/sdlc/bootstrap")  # bin/sdlc-bootstrap
 GATEHOUSE_PYTHON = "/app/venv/bin/python"
 SHIM = Path(__file__).resolve().parent / "_gatehouse_shim.py"
 

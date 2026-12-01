@@ -80,6 +80,11 @@ into it) and runs it. So the launcher, the image and every tool inside it float
 together on `:latest`, for the laptop and CI both, and a release reaches every
 repo without a pull request.
 
+The bootstrap itself does not float: each repo holds a copy. CI's `check` fails
+a copy that is not the one the running release ships (`/usr/share/sdlc/bootstrap`
+in the image), with the command that replaces it, so a bootstrap change reaches
+every repo as one red check each. Gatehouse does not review a copy that matches.
+
 Before it runs anything from the image, the bootstrap checks that the digest
 the tag resolves to is signed by a key it carries inline, using cosign
 from a digest-pinned Hummingbird image. Then it runs the launcher and every check by that

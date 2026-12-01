@@ -37,8 +37,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from sdlc_jobs import _bootstrap, _findings, constitution
 from sdlc_jobs import _core as core
-from sdlc_jobs import _findings, constitution
 from sdlc_jobs import _tools as tools
 from sdlc_jobs._github import (
     APP_LOGIN,
@@ -214,7 +214,38 @@ class Job:
             diff = self.diff(number)
         except CannotRunError as err:
             return self.failed(head, str(err))
+        if self.shipped_copy(head, diff):
+            diff = _bootstrap.without_copy(diff)
+            if not diff.strip():
+                body = (
+                    f"Gatehouse skipped this review: its only change is {_bootstrap.COPY}, "
+                    f"byte for byte the bootstrap this sdlc release ships.\n\n{COMPLETE}"
+                )
+                post = {"event": "COMMENT", "commit_id": head, "body": body}
+                return OK, {"status": "skipped", "reason": "bootstrap", "posts": [post]}
         return self.gatehouse(pr, action, diff)
+
+    def shipped_copy(self, head: str, diff: str) -> bool:
+        """Whether the diff changes .sdlc/bin/sdlc to the bootstrap this image ships.
+
+        That file is the released one, reviewed in crunchtools/sdlc, so reviewing
+        each repo's copy again only raises the same findings in every repo (a2130).
+        A copy that cannot be read at the head is reviewed as it is.
+        """
+        if not _bootstrap.touches_copy(diff):
+            return False
+        path = f"/repos/{self.repo}/contents/{_bootstrap.COPY}?ref={head}"
+        try:
+            copy = str(self.api.request("GET", path, accept=RAW))
+        except ApiError as err:
+            print(
+                f"::notice::ai: could not read {_bootstrap.COPY} at the head ({err}); reviewing it."
+            )
+            return False
+        if not _bootstrap.is_shipped(copy.encode("utf-8")):
+            return False
+        print(f"ai: {_bootstrap.COPY} is the shipped bootstrap; not reviewing it.")
+        return True
 
     def release_pr(self, pr: Mapping[str, Any]) -> bool:
         """Ashigaru's release PR: an ashigaru/release- branch in this repo, opened by the App."""
