@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-01
+
 ### Added
 
 - `check` fails a repo whose `.sdlc/bin/sdlc` is not, byte for byte, the
