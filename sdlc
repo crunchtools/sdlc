@@ -2945,6 +2945,8 @@ def without_shipped_copy(diff: bytes) -> bytes:
     push gate, which predicts it, leaves it out too.
     """
     bootstrap = job_module("_bootstrap")
+    if bootstrap.COPY_SECTION.encode() not in diff:
+        return diff
     text = diff.decode("utf-8", "surrogateescape")
     if not bootstrap.touches_copy(text):
         return diff
