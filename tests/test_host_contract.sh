@@ -301,7 +301,9 @@ case "\$_last" in
   step-one) printf 'RAN step-one\n'; sleep 1 ;;
   step-two) printf 'RAN step-two\n'; sleep 1 ;;
   slow-rc-two) printf 'RAN slow-rc-two\n'; sleep 2; exit 2 ;;
-  gatehouse)
+  # Gatehouse reads the diff only when told --stdin; what it read is kept.
+  --stdin)
+    cat > "$SHIM/gatehouse-stdin"
     if [ -f "$SHIM/review-fails" ]; then printf 'REVIEW FOUND SOMETHING\n'; exit 1; fi
     printf 'REVIEW CLEAN\n' ;;
   must-not-run) printf 'RAN must-not-run\n'; touch "$SHIM/must-not-run" ;;
@@ -1084,7 +1086,7 @@ log_mark
 PATH="$GITSHIM" GATEHOUSE_ENV="$GITSHIM/keyfile.env" sh bin/sdlc gatehouse-direct >/dev/null 2>&1 \
   && rc=0 || rc=$?
 log_since
-KEY_MOUNTS=$(grep ' gatehouse$' "$RUN/podman.log" | grep -o ' -v ' | wc -l)
+KEY_MOUNTS=$(grep ' gatehouse --stdin$' "$RUN/podman.log" | grep -o ' -v ' | wc -l)
 if [ "$rc" -eq 0 ] && grep -qF -- "-v $KEYFILE:$KEYFILE:ro,z" "$RUN/podman.log" \
     && grep -qF -- "--env-file $GITSHIM/keyfile.env" "$RUN/podman.log" \
     && ! grep -q 'sk-or-v1-test' "$RUN/podman.log"; then
@@ -1098,7 +1100,7 @@ log_mark
 PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" sh bin/sdlc gatehouse-direct >/dev/null 2>&1 || :
 log_since
 # Counted against the key-file run: exactly one -v fewer, whatever it was.
-PLAIN_MOUNTS=$(grep ' gatehouse$' "$RUN/podman.log" | grep -o ' -v ' | wc -l)
+PLAIN_MOUNTS=$(grep ' gatehouse --stdin$' "$RUN/podman.log" | grep -o ' -v ' | wc -l)
 if [ "$PLAIN_MOUNTS" -gt 0 ] && [ "$KEY_MOUNTS" -eq $((PLAIN_MOUNTS + 1)) ]; then
   ok "without OPENROUTER_API_KEY_FILE nothing extra is mounted"
 else
@@ -1113,12 +1115,80 @@ for bad_path in relative/key "$GITSHIM/missing-key" "$GITSHIM/a:b" "$GITSHIM/a,b
   PATH="$GITSHIM" GATEHOUSE_ENV="$GITSHIM/keyfile.env" sh bin/sdlc gatehouse-direct >/dev/null 2>&1 \
     && rc=0 || rc=$?
   log_since
-  if [ "$rc" -ne 0 ] && ! grep -q ' gatehouse$' "$RUN/podman.log"; then
+  if [ "$rc" -ne 0 ] && ! grep -q ' gatehouse --stdin$' "$RUN/podman.log"; then
     ok "OPENROUTER_API_KEY_FILE=$bad_path is refused before Gatehouse runs"
   else
     bad "OPENROUTER_API_KEY_FILE=$bad_path reached Gatehouse (exit $rc)"
   fi
 done
+
+printf '\n== gatehouse reviews the branch, never a stale local main\n\n'
+
+# a2122: a clone whose local main is weeks behind origin once sent Gatehouse
+# every commit since, because Gatehouse ignored the piped diff and ran its own
+# `git diff main...HEAD`. Real git here: origin moves on, local main does not.
+STALE=$(mktemp -d)
+REALGIT="$STALE/bin"
+mkdir "$REALGIT"
+ln -s "$(command -v git)" "$REALGIT/git"
+for prog in $POSIX_UTILS seq podman; do
+  [ -e "$GITSHIM/$prog" ] && ln -s "$(readlink -f "$GITSHIM/$prog")" "$REALGIT/$prog"
+done
+(
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+  git init -q -b main "$STALE/origin"
+  cd "$STALE/origin"
+  printf 'old\n' > a; git add a; git commit -q -m old
+  git clone -q "$STALE/origin" "$STALE/clone"
+  i=0
+  while [ "$i" -lt 50 ]; do
+    printf 'drift %s\n' "$i" > "drift$i"; git add "drift$i"; git commit -q -m "drift $i"
+    i=$((i + 1))
+  done
+  cd "$STALE/clone"
+  git fetch -q origin
+  git checkout -q -b fix/x origin/main
+  printf 'the branch change\n' > mine; git add mine; git commit -q -m mine
+) >/dev/null 2>&1
+rm -f "$SHIM/gatehouse-stdin"
+log_mark
+( cd "$STALE/clone" && PATH="$REALGIT" GATEHOUSE_ENV="$ENVFILE" \
+    PRE_COMMIT_REMOTE_URL=https://github.com/crunchtools/x \
+    sh "$OLDPWD/bin/sdlc" gatehouse-direct ) > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q ' gatehouse --stdin$' "$RUN/podman.log" \
+    && grep -q '^+the branch change$' "$SHIM/gatehouse-stdin" 2>/dev/null \
+    && ! grep -q 'drift' "$SHIM/gatehouse-stdin"; then
+  ok "with local main 50 commits stale, Gatehouse is told --stdin and reads only the branch"
+else
+  bad "a stale local main changed what Gatehouse reviewed (exit $rc)"
+  sed 's/^/       /' "$RUN/out"
+fi
+
+# And a diff far larger than the branch's own commits is refused before any
+# model sees it: the commits change 2 lines, the diff claims 5,000.
+rm "$REALGIT/git"
+cat > "$REALGIT/git" <<EOF
+#!/bin/sh
+case "\$*" in
+  *"log --no-merges --numstat"*) printf '1\t1\tmine\n' ;;
+  *"diff --numstat"*) printf '4000\t1000\tdrift\n' ;;
+  *) exec "$GITSHIM/git" "\$@" ;;
+esac
+EOF
+chmod +x "$REALGIT/git"
+log_mark
+PATH="$REALGIT" GATEHOUSE_ENV="$ENVFILE" sh bin/sdlc gatehouse-direct > "$RUN/out" 2>&1 \
+  && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 2 ] && grep -q "own commits change only 2" "$RUN/out" \
+    && ! grep -q ' gatehouse --stdin$' "$RUN/podman.log"; then
+  ok "a diff far larger than the branch's own commits is refused before Gatehouse runs"
+else
+  bad "an oversized diff was not refused (exit $rc)"
+  sed 's/^/       /' "$RUN/out"
+fi
+rm -rf "$STALE"
 
 printf '\n== a lane that is not on a CPU\n\n'
 
