@@ -2938,6 +2938,25 @@ def ci_required_findings(consensus: dict) -> list[dict]:
     ]
 
 
+def without_shipped_copy(diff: bytes) -> bytes:
+    """The diff without .sdlc/bin/sdlc's section when the tree's is the shipped bootstrap.
+
+    CI's review leaves that copy out (sdlc_jobs/ai.py `shipped_copy`), so the
+    push gate, which predicts it, leaves it out too.
+    """
+    bootstrap = job_module("_bootstrap")
+    if bootstrap.COPY_SECTION.encode() not in diff:
+        return diff
+    text = diff.decode("utf-8", "surrogateescape")
+    if not bootstrap.touches_copy(text):
+        return diff
+    copy = REPO / bootstrap.COPY
+    if not copy.is_file() or not bootstrap.is_shipped(copy.read_bytes()):
+        return diff
+    print(f"{bootstrap.COPY} is the shipped bootstrap; not reviewing it")
+    return bootstrap.without_copy(text).encode("utf-8", "surrogateescape")
+
+
 def t_gatehouse(s: dict) -> int:
     """Review the branch. The diff arrives on stdin, computed by the host.
 
@@ -2948,6 +2967,7 @@ def t_gatehouse(s: dict) -> int:
     gatehouse-findings.toml, before a CI cycle is spent finding it.
     """
     diff = sys.stdin.buffer.read()
+    diff = without_shipped_copy(diff)
     if not diff.strip():
         print("nothing to review: the diff is empty")
         return 0

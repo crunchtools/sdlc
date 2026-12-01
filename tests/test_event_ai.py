@@ -483,6 +483,81 @@ check(
     rig.ran("_gatehouse_shim")[0][3] == "THE DIFF",
 )
 
+# --- the shipped bootstrap -------------------------------------------------
+
+SHIPPED_COPY = (sdlc_root.ROOT / "bin" / "sdlc-bootstrap").read_text(encoding="utf-8")
+COPY_PATH = f"/repos/{REPO}/contents/.sdlc/bin/sdlc"
+COPY_DIFF = (
+    "diff --git a/.sdlc/bin/sdlc b/.sdlc/bin/sdlc\n"
+    "--- a/.sdlc/bin/sdlc\n+++ b/.sdlc/bin/sdlc\n@@ -1 +1 @@\n-old\n+new\n"
+)
+OTHER_DIFF = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def copy_rig(diff: str, copy: Any) -> Rig:
+    return Rig(
+        {
+            ("GET", f"/repos/{REPO}/pulls/7"): diff,
+            ("GET", COPY_PATH): copy,
+        }
+    )
+
+
+rig = copy_rig(COPY_DIFF, SHIPPED_COPY)
+code, result = rig.go("pull_request_target", pr_event())
+review = result["review"]
+check(
+    "bootstrap: a diff of only the shipped copy is skipped",
+    code == 0 and review["status"] == "skipped" and review["reason"] == "bootstrap",
+)
+check("bootstrap: no gatehouse run", rig.ran("_gatehouse_shim") == [])
+check(
+    "bootstrap: one COMMENT on the head, with the skip text and the marker",
+    len(review["posts"]) == 1
+    and review["posts"][0]["event"] == "COMMENT"
+    and review["posts"][0]["commit_id"] == HEAD
+    and review["posts"][0]["body"].startswith("Gatehouse skipped this review")
+    and ai.COMPLETE in review["posts"][0]["body"],
+)
+check(
+    "bootstrap: the copy is read at the head, raw",
+    (f"{COPY_PATH}?ref={HEAD}", ai.RAW) in rig.api.accepts,
+)
+
+rig = copy_rig(OTHER_DIFF + COPY_DIFF, SHIPPED_COPY)
+code, result = rig.go("pull_request_target", pr_event())
+stdin = rig.ran("_gatehouse_shim")[0][3] or ""
+check(
+    "bootstrap: with another file the review runs",
+    code == 0 and result["review"]["status"] == "reviewed",
+)
+check(
+    "bootstrap: the shim is fed the other file and not the copy",
+    stdin == OTHER_DIFF and ".sdlc/bin/sdlc" not in stdin,
+)
+
+rig = copy_rig(COPY_DIFF, SHIPPED_COPY + "# edited\n")
+code, result = rig.go("pull_request_target", pr_event())
+check(
+    "bootstrap: a copy that differs is reviewed",
+    result["review"]["status"] == "reviewed" and rig.ran("_gatehouse_shim")[0][3] == COPY_DIFF,
+)
+
+rig = copy_rig(OTHER_DIFF + COPY_DIFF, ApiError("GET", COPY_PATH, 404, "gone"))
+code, result = rig.go("pull_request_target", pr_event())
+check(
+    "bootstrap: a copy that cannot be read leaves the diff as it was",
+    result["review"]["status"] == "reviewed"
+    and rig.ran("_gatehouse_shim")[0][3] == OTHER_DIFF + COPY_DIFF,
+)
+
+rig = copy_rig(OTHER_DIFF, SHIPPED_COPY)
+rig.go("pull_request_target", pr_event())
+check(
+    "bootstrap: a diff without the copy never reads it",
+    rig.api.made("GET", "*/contents/.sdlc/bin/sdlc*") == [],
+)
+
 # --- the gatehouse run ------------------------------------------------------
 
 env = {**WITH_CLAUDE, "GITHUB_STEP_SUMMARY": "/run/summary.md"}

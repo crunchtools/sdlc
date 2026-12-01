@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import tempfile
 from pathlib import Path
 
 # `sdlc` has no .py extension, so it is loaded by path rather than imported by
@@ -39,8 +40,45 @@ CASES = [
 ]
 
 
-def main() -> int:
+COPY_SECTION = (
+    "diff --git a/.sdlc/bin/sdlc b/.sdlc/bin/sdlc\n--- a/.sdlc/bin/sdlc\n"
+    "+++ b/.sdlc/bin/sdlc\n@@ -1 +1 @@\n-old\n+new\n"
+)
+OTHER_SECTION = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-a\n+b\n"
+SHIPPED = (Path(__file__).resolve().parent.parent / "bin" / "sdlc-bootstrap").read_bytes()
+
+
+def shipped_copy_ok() -> bool:
+    """`without_shipped_copy` cuts the copy's section only when REPO's copy is the shipped one."""
+    other = OTHER_SECTION.encode()
+    both = (OTHER_SECTION + COPY_SECTION).encode()
+    cases = [
+        ("an identical copy drops its section", SHIPPED, both, other),
+        ("an identical copy and nothing else", SHIPPED, COPY_SECTION.encode(), b""),
+        ("a diff without the section is unchanged", SHIPPED, other, other),
+        ("a differing copy keeps its section", SHIPPED + b"# edited\n", both, both),
+        ("no copy on disk keeps the section", None, both, both),
+    ]
     ok = True
+    for label, on_disk, diff, want in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            if on_disk is not None:
+                (repo / ".sdlc" / "bin").mkdir(parents=True)
+                (repo / ".sdlc" / "bin" / "sdlc").write_bytes(on_disk)
+            saved, _SDLC.REPO = _SDLC.REPO, repo
+            try:
+                got = _SDLC.without_shipped_copy(diff)
+            finally:
+                _SDLC.REPO = saved
+        if got != want:
+            print(f"FAIL {label}: got {got!r}")
+            ok = False
+    return ok
+
+
+def main() -> int:
+    ok = shipped_copy_ok()
     for label, agent, severity, want in CASES:
         got = bool(required({"findings": [{"agent": agent, "severity": severity}]}))
         if got != want:

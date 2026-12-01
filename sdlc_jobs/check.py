@@ -46,7 +46,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bump, pages
+from sdlc_jobs import _bootstrap, _bump, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -184,8 +184,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         )
     )
     drifted = event_name == "pull_request" and version_refused(root)
+    stale = event_name in ("pull_request", "push") and bootstrap_refused(root)
     rc = max(gates(tools, env, root, skip=skip, base=base), review(tools, env, root))
-    if frozen or drifted:
+    if frozen or drifted or stale:
         rc = max(rc, FOUND)
     if default_push:
         rescan(tools, env, root, repo)
@@ -325,6 +326,18 @@ def version_refused(root: Path) -> bool:
     for why in found:
         print(f"::error::version: {why}", flush=True)
     return bool(found)
+
+
+def bootstrap_refused(root: Path) -> bool:
+    """Whether this tree's .sdlc/bin/sdlc is not the bootstrap this image ships.
+
+    Said before the gates run, so it leads the log, and judged on a push as on a
+    pull request: a repo nobody opens a pull request on still hears of it.
+    """
+    why = _bootstrap.stale(root)
+    if why:
+        print(f"::error::bootstrap: {why}", flush=True)
+    return bool(why)
 
 
 def tree_text(root: Path, path: str) -> str | None:

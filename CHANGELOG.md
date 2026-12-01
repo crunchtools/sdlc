@@ -6,6 +6,22 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- `check` fails a repo whose `.sdlc/bin/sdlc` is not, byte for byte, the
+  bootstrap the running sdlc release ships, on a pull request and on a push,
+  and its error names the one-line fix. The copy names no release, so nothing
+  bumped it, and a bootstrap change such as a1751's cosign move reached no repo.
+  A release that changes the bootstrap now turns every repo still on the old
+  copy red until it takes the new one (a2131).
+
+### Changed
+
+- Gatehouse no longer reviews a repo's `.sdlc/bin/sdlc` when it is the shipped
+  bootstrap: CI's review and the push gate cut its section from the diff, and a
+  pull request that changes nothing else gets a skipped review instead of the
+  same findings again in every repo (a2131).
+
 ### Fixed
 
 - A seat's push is reviewed by Gatehouse again. Seats push through their
