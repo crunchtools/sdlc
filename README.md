@@ -675,6 +675,9 @@ segment (not `.` or `..`):
 - `git@github.com:crunchtools/<repo>`
 - `http(s)://trentina[:port]/proxy/git/github/crunchtools/<repo>`, and the same
   on `trentina.crunchtools.com`, the gateway's own names
+- `$TRENTINA_GIT_URL/github/crunchtools/<repo>`, the seat's own gateway by
+  address (`http://10.89.0.55:8019/proxy/git` on a seat); an exact prefix,
+  trusted only when `TRENTINA_GIT_URL` is itself http(s), with no userinfo
 
 Scheme and host are lower-cased and compared exactly; https and ssh may carry
 one `user[:pass]@` and a digits-only port. A URL containing `#`, `?`, `%`, a

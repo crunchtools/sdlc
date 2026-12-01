@@ -1702,6 +1702,8 @@ printf '\n== gatehouse: only a crunchtools GitHub push is reviewed\n\n'
 # how the remote lookup is pinned without a remote.
 GH_FUNCS="$RUN/gh-funcs.sh"
 sed -n '/^gatehouse_remote_url()/,/^t_gatehouse()/p' bin/sdlc | sed '$d' > "$GH_FUNCS"
+# A seat runs this with its own gateway set; every check below sets it itself.
+unset TRENTINA_GIT_URL
 
 matches() {            # URL -> 0 when it is a crunchtools GitHub repo
   sh -c '. "$1"; is_crunchtools_github "$2"' sh "$GH_FUNCS" "$1"
@@ -1756,6 +1758,41 @@ for url in \
 do
   if matches "$url"; then bad "matched, should not be: $url"; else ok "not crunchtools: $url"; fi
 done
+# A seat's origin is its own gateway by address (TRENTINA_GIT_URL), not by
+# name; only that exact prefix is trusted, and only when it is itself plain.
+gw_matches() {         # GATEWAY URL -> 0 when URL is crunchtools under GATEWAY
+  TRENTINA_GIT_URL=$1 sh -c '. "$1"; is_crunchtools_github "$2"' sh "$GH_FUNCS" "$2"
+}
+GW=http://10.89.0.55:8019/proxy/git
+for url in \
+  $GW/github/crunchtools/sdlc \
+  $GW/github/crunchtools/sdlc.git \
+  $GW/github/CrunchTools/x/
+do
+  if gw_matches "$GW" "$url"; then ok "seat gateway: $url"; else bad "not matched, should be: $url"; fi
+  if gw_matches "$GW/" "$url"; then ok "seat gateway with a trailing slash: $url"; else bad "trailing slash broke: $url"; fi
+done
+for url in \
+  $GW/github/someoneelse/x \
+  $GW/gitlab/crunchtools/x \
+  $GW/github/crunchtools/x/y \
+  $GW/github/crunchtools/.. \
+  'http://10.89.0.55:8019/proxy/git/github/crunchtools/..%2fx' \
+  http://10.89.0.55:80/proxy/git/github/crunchtools/x \
+  http://10.89.0.56:8019/proxy/git/github/crunchtools/x \
+  http://10.89.0.55:8019/proxy/gitx/github/crunchtools/x \
+  https://10.89.0.55:8019/proxy/git/github/crunchtools/x \
+  http://user@10.89.0.55:8019/proxy/git/github/crunchtools/x
+do
+  if gw_matches "$GW" "$url"; then bad "matched, should not be: $url"; else ok "not under the seat gateway: $url"; fi
+done
+if matches $GW/github/crunchtools/x; then bad "a gateway address matched with no TRENTINA_GIT_URL"; else ok "no TRENTINA_GIT_URL: a gateway address is not trusted"; fi
+for gw in 'http://evil.example@10.89.0.55:8019/proxy/git' 'ftp://10.89.0.55/proxy/git' \
+          'http:///proxy/git' 'http://10.89.0.55:8019/proxy/git?x' "http://10.89.0.55:8019/p q"
+do
+  if gw_matches "$gw" "$gw/github/crunchtools/x"; then bad "a malformed TRENTINA_GIT_URL was trusted: $gw"; else ok "malformed TRENTINA_GIT_URL not trusted: $gw"; fi
+done
+
 NL='
 '
 for url in "https://github.com/crunchtools/x${NL}" "https://evil.example/${NL}https://github.com/crunchtools/x" \
@@ -1794,6 +1831,15 @@ if [ "$rc" -eq 0 ] && grep -q 'GATEHOUSE SKIPPED' "$RUN/gh-out" \
   ok "another remote is skipped, loudly, with its credentials stripped"
 else
   bad "a non-crunchtools push was not skipped loudly (rc=$rc)"; sed 's/^/       /' "$RUN/gh-out"
+fi
+
+export TRENTINA_GIT_URL=http://10.89.0.55:8019/proxy/git
+GH_ORIGIN=http://10.89.0.55:8019/proxy/git/github/crunchtools/sdlc decide push && rc=0 || rc=$?
+unset TRENTINA_GIT_URL
+if [ "$rc" -ne 0 ] && ! grep -q 'GATEHOUSE SKIPPED' "$RUN/gh-out"; then
+  ok "a seat push through its gateway's git proxy is reviewed"
+else
+  bad "a seat push through the git proxy was skipped (rc=$rc)"; sed 's/^/       /' "$RUN/gh-out"
 fi
 
 # Every tier is guarded, a hand run included.
