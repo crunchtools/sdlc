@@ -805,14 +805,23 @@ def test_a_stale_containerfile_label_fails_the_pull_request() -> None:
         'add "Containerfile" to [tool.sdlc] version-files' in out.getvalue()
     ), out.getvalue()
     matching = {**agreed, "Containerfile": 'FROM x\nLABEL version="1.2.3"\n'}
-    unplain = {**agreed, "Containerfile\n::warning::x": 'LABEL version="1.2.2"\n'}
-    for files in (matching, unplain):
-        t = FakeTools()
-        t.tags = ""
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc, _ = go("pull_request", t, files=files, ref="refs/pull/1/merge")
-        assert rc == 0 and "::error::version" not in out.getvalue(), out.getvalue()
+    t = FakeTools()
+    t.tags = ""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, files=matching, ref="refs/pull/1/merge")
+    assert rc == 0 and "::error::version" not in out.getvalue(), out.getvalue()
+    unplain = {**agreed, "Containerfile\n::warning::x": 'LABEL version="1.2.3"\n'}
+    t = FakeTools()
+    t.tags = ""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, files=unplain, ref="refs/pull/1/merge")
+    assert rc == 1, out.getvalue()
+    assert "::error::version: the Containerfile 'Containerfile\\n::warning::x' has a name" in (
+        out.getvalue()
+    ), out.getvalue()
+    assert "\n::warning::" not in out.getvalue(), out.getvalue()
 
 
 def test_versions_are_a_pull_request_question() -> None:

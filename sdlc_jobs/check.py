@@ -315,7 +315,8 @@ def version_refused(root: Path) -> bool:
     pyproject.toml at "0" or a stale `__version__` used to merge and wait for
     the release, where `write` refused it with an `::error::` nobody watched.
     So is each version LABEL of the Containerfiles at the root, as R2 reads
-    them; one whose name is not plain is not read, since names reach `::error::`.
+    them. A name reaches `::error::`, so one that is not plain is refused, by
+    its repr, rather than read.
     """
     packages = sorted(
         str(p.relative_to(root))
@@ -323,15 +324,17 @@ def version_refused(root: Path) -> bool:
         for p in root.glob(pattern)
         if p.is_file()
     )
-    containerfiles = sorted(
-        p.name
-        for p in root.glob("Containerfile*")
-        if p.is_file() and _PLAIN_CONTAINERFILE.fullmatch(p.name)
-    )
+    named = sorted(p.name for p in root.glob("Containerfile*") if p.is_file())
+    containerfiles = [n for n in named if _PLAIN_CONTAINERFILE.fullmatch(n)]
     try:
         found = _bump.disagreements(partial(tree_text, root), packages, containerfiles)
     except _bump.ReleaseError as err:
         found = [str(err)]
+    found += [
+        f"the Containerfile {n!r} has a name its LABEL cannot be checked under: rename it"
+        for n in named
+        if n not in containerfiles
+    ]
     for why in found:
         print(f"::error::version: {why}", flush=True)
     return bool(found)
