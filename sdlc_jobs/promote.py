@@ -20,6 +20,10 @@ run can arrive after a newer one:
 - anything else (a default-branch push, the weekly or parent rebuild) moves `latest`
   under the same rule, plus the version the image carries when that release's tag is on
   this very commit (a rebuild of the release, not a later commit that inherits the label);
+- a `promote_tag` dispatch (sdlc_jobs/_tagged.py) is a release of an existing tag's
+  commit: the image must be labelled that version, the tag must still be one the App or
+  a maintainer made, its version tag is never moved, and `latest` moves only when no
+  newer release tag exists;
 - the digest `latest` held is kept as `rollback-latest` first, as container-release did.
 A re-run with the same inputs signs, attests and moves nothing and exits 0.
 
@@ -52,6 +56,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from sdlc_jobs import _tagged
 from sdlc_jobs._core import (
     CLEAN,
     DIGEST,
@@ -119,6 +124,8 @@ class Job:
     labels: dict[str, str] = field(default_factory=dict)
     disk: str = ""  # the digest of the image's disk artifact, "" for an image without one
     notes: dict[str, str] = field(default_factory=dict)  # the disk's annotations, checked
+    exact: bool = False  # a `promote_tag` dispatch: the image must be labelled its version
+    latest: bool = True  # False: `latest` is left where it is, a newer release holds it
 
     @property
     def at(self) -> str:
@@ -222,7 +229,6 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     CannotRunError, exit 2, when an input is malformed or would move a version
     backwards, or a signing or tagging step fails.
     """
-    del event  # the job contract passes it; promote reads only the environment
     if event_name not in EVENTS:
         cannot(f"promote does not run on {event_name!r}: only {', '.join(EVENTS)}")
     repo = env.get("GITHUB_REPOSITORY", "")
@@ -230,16 +236,30 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         cannot("GITHUB_REPOSITORY is not owner/name")
     if not env.get("GITHUB_TOKEN"):
         cannot("GITHUB_TOKEN is required: a tag read without it fails open on a private repo")
+    # A `promote_tag` dispatch promotes the tag's commit; event is read for nothing else.
+    env = _tagged.pinned(event_name, event, env, tools, planned=True)
+    tag = _tagged.requested(event_name, event)
     built = validate_images(env, repo)
     # The digest's own boot proof (sdlc_jobs/boot.py) passed. A fleet file older than
     # the boot job maps no SDLC_BOOT: there the keys stay unenforced, as before it.
     if plan(env).get("boot") and "SDLC_BOOT" in env:
         needed("boot", env["SDLC_BOOT"])
     version = release_version(env, plan(env).get("release"))
+    latest = True
+    if tag is not None:
+        if version is not None:
+            cannot(f"{_tagged.INPUT} {tag} and a release {version} in one run: refused")
+        version = _tagged.version_of(tag)
+        if (why := _tagged.untrusted(tools, env, repo, tag)) is not None:
+            cannot(f"{_tagged.INPUT} {tag} refused: {why}")
+        latest = _tagged.newest(tools, env, repo, version)
     scratch = Path(tempfile.mkdtemp(prefix="sdlc-promote-", dir=env.get("RUNNER_TEMP") or None))
     scratch.chmod(0o700)
     (scratch / "docker").mkdir()
-    jobs = [Job(tools, env, repo, ref, digest, scratch, disk=disk) for ref, digest, disk in built]
+    jobs = [
+        Job(tools, env, repo, ref, digest, scratch, disk=disk, exact=tag is not None, latest=latest)
+        for ref, digest, disk in built
+    ]
     try:
         login(jobs[0])
         # Every image and disk is checked, and its tag moves decided, before anything is signed.
@@ -261,6 +281,8 @@ def plan_job(job: Job, version: str | None) -> tuple[list[tuple[str, str]], list
     verify_built(job)
     if version:
         refuse_mislabelled(job, version)
+    if version and job.exact and label_version(job.labels) != tuple_of(version):
+        cannot(f"{job.at} is not labelled version {version}: its tree does not carry the tag's")
     moves = plan_tags(job, version)
     if not job.disk:
         return moves, []
@@ -584,6 +606,8 @@ def plan_tags(job: Job, version: str | None) -> list[tuple[str, str]]:
             cannot(f"{job.ref}:{release} is held by {held}: a version tag is never moved")
         if held != job.digest:
             moves.append((job.at, release))
+    if not job.latest:
+        return moves
     held = digest_of(job, "latest")
     if held == job.digest:
         return moves

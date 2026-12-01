@@ -13,6 +13,8 @@
 # outsider's issue: ai gets it only for this repo's own PRs and members' issues.
 # The OpenRouter key reaches no issue, but every PR, a fork's included:
 # Gatehouse must review it, and released code, never the PR's, passes it on.
+# A `promote_tag: vX.Y.Z` dispatch publishes an existing tag's image with no
+# release PR: check, image, boot and promote run on the tag's commit, and write does not.
 name: CI
 on:
   push:
@@ -21,7 +23,7 @@ on:
   pull_request_review_comment: { types: [created, edited, deleted] }
   issues: { types: [opened, labeled, reopened] }
   schedule: [{ cron: "17 6 * * 1" }, { cron: "47 */6 * * *" }]  # weekly: audit, rebuild, keepalive; 6-hourly: parent image moved?
-  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships
+  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string }, promote_tag: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships; promote_tag: vX.Y.Z, publish that existing tag's image
 permissions: {}
 jobs:
   check:  # no secret, read token: the one level a fork's PR runs; our uncached runners otherwise
@@ -62,14 +64,14 @@ jobs:
     runs-on: *secret
     permissions: { contents: read }
     outputs: { result: "${{ steps.e.outputs.result }}" }
-    env: { GITHUB_TOKEN: "${{ github.token }}", QUAY_USERNAME: "${{ secrets.QUAY_USERNAME }}", QUAY_PASSWORD: "${{ secrets.QUAY_PASSWORD }}",
+    env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_CHECK: "${{ needs.check.outputs.result }}", QUAY_USERNAME: "${{ secrets.QUAY_USERNAME }}", QUAY_PASSWORD: "${{ secrets.QUAY_PASSWORD }}",
            RHSM_ACTIVATION_KEY: "${{ secrets.RHSM_ACTIVATION_KEY }}", RHSM_ORG_ID: "${{ secrets.RHSM_ORG_ID }}",
            REGISTRY_REDHAT_IO_USER: "${{ secrets.REGISTRY_REDHAT_IO_USER }}", REGISTRY_REDHAT_IO_PASSWORD: "${{ secrets.REGISTRY_REDHAT_IO_PASSWORD }}" }
     steps: *event
   write:  # the Ashigaru App key, no model: verifies and tags a release merge once image and boot pass; comments, labels, PRs, leased pushes
     needs: [check, ai, image, boot]
     if: >-
-      always() && !cancelled() && !inputs.digest
+      always() && !cancelled() && !inputs.digest && !inputs.promote_tag
       && (github.event_name == 'pull_request_target' || github.event_name == 'issues'
           || needs.check.result == 'success' && (github.event_name == 'workflow_dispatch' || fromJSON(needs.check.outputs.result || '{}').write)
              && (!fromJSON(needs.check.outputs.result || '{}').release
@@ -91,7 +93,7 @@ jobs:
     permissions: { contents: read }
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_IMAGE_RESULT: "${{ needs.image.outputs.result }}" }
     steps: *event
-  promote:  # the cosign key: signs, attests and moves tags on a digest it did not build; idempotent; version only from write
+  promote:  # the cosign key: signs, attests and moves tags on a digest it did not build; idempotent; version only from write or promote_tag
     needs: [check, image, boot, write]
     if: >-
       always() && !cancelled() && needs.image.result == 'success' && github.event_name != 'pull_request'
@@ -147,7 +149,7 @@ jobs:
     if: >-
       github.repository == 'crunchtools/constitution'
       && (github.event.schedule == '17 6 * * 1'
-          || github.event_name == 'workflow_dispatch' && !inputs.version && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          || github.event_name == 'workflow_dispatch' && !inputs.version && !inputs.promote_tag && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     concurrency: { group: renovate, queue: max }
     timeout-minutes: 55  # the minted token lives an hour
     runs-on: *secret

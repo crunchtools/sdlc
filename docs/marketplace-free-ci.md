@@ -4,7 +4,7 @@ Design for a1051. Nothing here is implemented: it is the target that
 `convert_repo.py` and `cutover.py` will be changed to write, and the list of
 `sdlc` internals that have to exist first.
 
-## The fleet file: 149 lines, eleven jobs
+## The fleet file: 156 lines, eleven jobs
 
 Every fleet repo carries exactly this `.github/workflows/ci.yml`, byte for
 byte, whatever kind of repo it is. The one exception is crunchtools/sdlc
@@ -31,6 +31,8 @@ that trust level does for that event in this repo.
 # outsider's issue: ai gets it only for this repo's own PRs and members' issues.
 # The OpenRouter key reaches no issue, but every PR, a fork's included:
 # Gatehouse must review it, and released code, never the PR's, passes it on.
+# A `promote_tag: vX.Y.Z` dispatch publishes an existing tag's image with no
+# release PR: check, image, boot and promote run on the tag's commit, and write does not.
 name: CI
 on:
   push:
@@ -39,7 +41,7 @@ on:
   pull_request_review_comment: { types: [created, edited, deleted] }
   issues: { types: [opened, labeled, reopened] }
   schedule: [{ cron: "17 6 * * 1" }, { cron: "47 */6 * * *" }]  # weekly: audit, rebuild, keepalive; 6-hourly: parent image moved?
-  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships
+  workflow_dispatch: { inputs: { version: { type: string }, item: { type: string }, includes: { type: string }, promote_tag: { type: string } } }  # item: an optional work-item id (aN) for the release PR; includes: the ids it ships; promote_tag: vX.Y.Z, publish that existing tag's image
 permissions: {}
 jobs:
   check:  # no secret, read token: the one level a fork's PR runs; our uncached runners otherwise
@@ -80,14 +82,14 @@ jobs:
     runs-on: *secret
     permissions: { contents: read }
     outputs: { result: "${{ steps.e.outputs.result }}" }
-    env: { GITHUB_TOKEN: "${{ github.token }}", QUAY_USERNAME: "${{ secrets.QUAY_USERNAME }}", QUAY_PASSWORD: "${{ secrets.QUAY_PASSWORD }}",
+    env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_CHECK: "${{ needs.check.outputs.result }}", QUAY_USERNAME: "${{ secrets.QUAY_USERNAME }}", QUAY_PASSWORD: "${{ secrets.QUAY_PASSWORD }}",
            RHSM_ACTIVATION_KEY: "${{ secrets.RHSM_ACTIVATION_KEY }}", RHSM_ORG_ID: "${{ secrets.RHSM_ORG_ID }}",
            REGISTRY_REDHAT_IO_USER: "${{ secrets.REGISTRY_REDHAT_IO_USER }}", REGISTRY_REDHAT_IO_PASSWORD: "${{ secrets.REGISTRY_REDHAT_IO_PASSWORD }}" }
     steps: *event
   write:  # the Ashigaru App key, no model: verifies and tags a release merge once image and boot pass; comments, labels, PRs, leased pushes
     needs: [check, ai, image, boot]
     if: >-
-      always() && !cancelled() && !inputs.digest
+      always() && !cancelled() && !inputs.digest && !inputs.promote_tag
       && (github.event_name == 'pull_request_target' || github.event_name == 'issues'
           || needs.check.result == 'success' && (github.event_name == 'workflow_dispatch' || fromJSON(needs.check.outputs.result || '{}').write)
              && (!fromJSON(needs.check.outputs.result || '{}').release
@@ -109,7 +111,7 @@ jobs:
     permissions: { contents: read }
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_IMAGE_RESULT: "${{ needs.image.outputs.result }}" }
     steps: *event
-  promote:  # the cosign key: signs, attests and moves tags on a digest it did not build; idempotent; version only from write
+  promote:  # the cosign key: signs, attests and moves tags on a digest it did not build; idempotent; version only from write or promote_tag
     needs: [check, image, boot, write]
     if: >-
       always() && !cancelled() && needs.image.result == 'success' && github.event_name != 'pull_request'
@@ -165,7 +167,7 @@ jobs:
     if: >-
       github.repository == 'crunchtools/constitution'
       && (github.event.schedule == '17 6 * * 1'
-          || github.event_name == 'workflow_dispatch' && !inputs.version && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          || github.event_name == 'workflow_dispatch' && !inputs.version && !inputs.promote_tag && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     concurrency: { group: renovate, queue: max }
     timeout-minutes: 55  # the minted token lives an hour
     runs-on: *secret
@@ -504,6 +506,32 @@ let it pass.
 Nothing runs from a tag (a tag push lists a run whose every job is skipped),
 and nothing triggers on `release` or a closed pull request. The App-only tag ruleset stays as it is today.
 
+**A tag with no image: `promote_tag` (#307).** A version can be tagged with no
+promoted image: a repo whose first commit already carried its version, or a
+release whose image never made it. Where the version is fixed (stackrox's are
+upstream StackRox's) no later release can stand in. `workflow_dispatch` on the
+default branch with `promote_tag: vX.Y.Z` publishes that tag's image with no
+release PR (`sdlc_jobs/_tagged.py`):
+- `check`, `image`, `boot` and `promote` each resolve the tag and run on its
+  commit in place of the head. `check` plans `promote_tag: {version, sha}`, and
+  `image` and `promote` refuse when the tag names another commit by then. `boot`
+  refuses an image result for any commit but the tag's. `write`, `pages` and
+  `renovate` do not run.
+- `check` gates the tagged tree as it gates a release, and refuses when that
+  tree's newest CHANGELOG heading is not `X.Y.Z`, or the version it states
+  (pyproject.toml, a hatch file, package.json) is not; when no one trusted made
+  the tag; or when the repo publishes no image.
+- Who made the tag comes from GitHub's own records, since git keeps no pusher:
+  the activity-log push that set the tag to what it names now, and the GitHub
+  Release published for it (a tag made by creating a Release is in no activity
+  log). Each that names someone must name the App or an admin or maintainer of
+  the repo, and at least one must.
+- `image` asks the registry before it builds, and refuses when `X.Y.Z` is
+  already promoted.
+- `promote` re-checks who made the tag, refuses an image not labelled `X.Y.Z`,
+  never moves a version tag, signs it with `version=X.Y.Z`, and moves `latest`
+  only when no newer `vA.B.C` tag exists.
+
 ## Jobs are trust levels
 
 | Job | Check name | Secrets (org secrets) | Runs on | Never holds |
@@ -744,6 +772,7 @@ CodeQL uploads as `/language:python` and semgrep as `semgrep`; zizmor, which
 | ai | pull_request_target | Gatehouse review of the head SHA's diff, read through the API; on an `ashigaru/` branch in this repo also Ashigaru `fix`, five rounds at most | review.yml, fix.yml agent |
 | ai | issues | Ashigaru `triage`, then `code` when the verdict is ready-to-code | triage.yml, code.yml agent |
 | image | push, schedule | builds through the socket, runs the container gates, pushes `gated-<sha>` by digest | container-release build, gates, mark |
+| check, image, boot, promote | workflow_dispatch with `promote_tag` | the same route on the tag's commit: refuses a tree without the version, a tag no one trusted made, and a version already promoted; `X.Y.Z`, and `latest` only for the newest release | none |
 | write | release merge push | verifies the release from the API, tags `vX.Y.Z`, publishes the GitHub Release, outputs `release` | release-tag.yml |
 | write | pull_request_target | posts the review; pushes the fix commit (leased) and its answers | review.yml, fix.yml publish |
 | write | issues | labels; opens the `ashigaru/issue-N` PR | triage.yml apply, code.yml publish |

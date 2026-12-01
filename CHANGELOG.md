@@ -19,6 +19,19 @@ All notable changes to this project are documented here, following
   ci.yml predates it passes unprotected changes and fails a protected one
   closed. A Desk that cannot be reached fails closed too, as exit 2 (a2265).
 
+- A `promote_tag: vX.Y.Z` dispatch of the fleet `ci.yml` publishes the image of
+  an existing release tag, with no release PR (#307, a2109). A version can be
+  tagged with no image, and where versions are fixed, such as stackrox's, which
+  are upstream's, no later release can stand in. `check`, `image`, `boot` and
+  `promote` run on the tag's commit through the same gates a release takes, and
+  `write` does not run. The run refuses when the tagged tree's CHANGELOG
+  heading, stated version or image label is not `X.Y.Z`, or when `X.Y.Z` is
+  already promoted. It also refuses when neither the App nor a repo admin or
+  maintainer made the tag, judged from the activity log's push and the tag's
+  GitHub Release. `latest` moves only when no newer release tag exists. Copy
+  the new `ci.yml` into each repo for the input to exist there; `image` now
+  also gets `check`'s plan.
+
 ## [0.27.0] - 2026-12-03
 
 ### Fixed

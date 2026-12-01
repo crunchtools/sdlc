@@ -605,7 +605,8 @@ def plan(env: Mapping[str, str]) -> dict:
     each job re-checks what it acts on. Its shape, written by check.py:
 
         image    bool  image and promote run (default-branch push of an image
-                       repo, the weekly rebuild, or a moved parent digest)
+                       repo, the weekly rebuild, a moved parent digest, or a
+                       `promote_tag` dispatch)
         boot     bool  boot runs after image: an image sets boot-command,
                        contract-test or free-disk, the boot job's keys
         release  null, or {"version": "X.Y.Z", "publish": "pypi" | "", "pr": N}
@@ -616,6 +617,9 @@ def plan(env: Mapping[str, str]) -> dict:
         audit    null, or {"found": bool, "summary": str} on the weekly run
         assets   bool  assets runs after write: a release merge in a repo with
                        [[tool.sdlc.assets]]
+        promote_tag  absent, or {"version": "X.Y.Z", "sha": "<the tag's commit>"} on
+                 a `promote_tag` dispatch: the commit check gated in place of the
+                 head, which image, boot and promote must find the tag still names
         pages    bool  pages runs: a repo with [tool.sdlc.pages], on a
                        default-branch push, a bare dispatch, or a poll that found
                        its products' releases differ from the site's index.json

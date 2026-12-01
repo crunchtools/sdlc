@@ -1487,6 +1487,124 @@ def test_poll_reads_the_parent_build_args_choose() -> None:
     )
 
 
+TAG_SHA = "7" * 40
+APP = "ashigaru-crunchtools-com[bot]"
+TAGGED = {
+    **IMAGE,
+    "pyproject.toml": '[project]\nname = "demo"\nversion = "1.2.3"\n',
+    "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-11-26\n\n- shipped\n",
+}
+
+
+class TagTools(FakeTools):
+    """FakeTools whose API also knows a tag v1.2.3 and who made it."""
+
+    def __init__(self, pusher: str = APP, role: str = "admin", **kw: Any) -> None:
+        super().__init__(**kw)
+        self.inputs = {"promote_tag": "v1.2.3"}
+        self.pusher = pusher  # the activity log's actor; "" records no push
+        self.role = role  # what the collaborator permission answers
+        self.release_author = ""  # a GitHub Release's author; "" has no Release
+
+    def rest(self, method: str, path: str) -> Response:
+        def answer(doc: object) -> Response:
+            return Response(200, json.dumps(doc).encode())
+
+        if path == f"/repos/{REPO}/git/ref/tags/v1.2.3":
+            return answer({"object": {"type": "commit", "sha": TAG_SHA}})
+        if "/activity?" in path:
+            pushes = [{"after": TAG_SHA, "actor": {"login": self.pusher}}] if self.pusher else []
+            return answer(pushes)
+        if path.endswith("/releases/tags/v1.2.3"):
+            if not self.release_author:
+                return Response(404, b"")
+            return answer({"author": {"login": self.release_author}})
+        if "/collaborators/" in path:
+            return answer({"role_name": self.role})
+        return super().rest(method, path)
+
+
+def tagged(t: FakeTools, files: dict[str, str] | None = None, **kw: Any) -> tuple[int, dict, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, plan = go("workflow_dispatch", t, files=TAGGED if files is None else files, **kw)
+    return rc, plan, out.getvalue()
+
+
+def test_a_promote_tag_dispatch_gates_the_tags_commit_and_plans_its_image() -> None:
+    t = TagTools()
+    rc, plan, _ = tagged(t)
+    assert rc == 0 and gated(t)
+    assert plan["image"] is True and plan["pages"] is False and plan["release"] is None
+    assert plan["promote_tag"] == {"version": "1.2.3", "sha": TAG_SHA}, plan
+    fetch = [a for a in t.argvs if a[:2] == ["git", "fetch"]]
+    assert fetch and fetch[0][-1] == TAG_SHA, fetch  # the tag's commit, not the dispatch head
+    assert all(SHA not in a for a in fetch), fetch
+
+
+def test_a_promote_tag_dispatch_is_trusted_through_an_admin_release() -> None:
+    t = TagTools(pusher="")
+    t.release_author = "scott"
+    rc, plan, _ = tagged(t)
+    assert rc == 0 and plan["promote_tag"]["sha"] == TAG_SHA
+
+
+def test_a_promote_tag_whose_changelog_is_not_the_version_is_refused() -> None:
+    stale = {
+        **TAGGED,
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.2] - 2026-11-01\n",
+    }
+    t = TagTools()
+    rc, _, out = tagged(t, stale)
+    assert rc == 1 and not t.launched
+    assert "::error::promote_tag v1.2.3 refused:" in out, out
+    assert "CHANGELOG.md's newest release is '1.2.2', not 1.2.3" in out, out
+
+
+def test_a_promote_tag_whose_pyproject_version_differs_is_refused() -> None:
+    other = {**TAGGED, "pyproject.toml": '[project]\nname = "demo"\nversion = "1.2.4"\n'}
+    t = TagTools()
+    rc, _, out = tagged(t, other)
+    assert rc == 1 and not t.launched
+    assert "pyproject.toml states '1.2.4', not 1.2.3" in out, out
+
+
+def test_a_promote_tag_made_by_a_writer_is_refused() -> None:
+    t = TagTools(pusher="dev", role="write")
+    rc, _, out = tagged(t)
+    assert rc == 1 and not t.launched
+    assert "was made by dev, not the App or a maintainer" in out, out
+
+
+def test_a_promote_tag_nothing_records_is_refused() -> None:
+    t = TagTools(pusher="")
+    rc, _, out = tagged(t)
+    assert rc == 1 and not t.launched
+    assert "nothing records who made v1.2.3" in out, out
+
+
+def test_a_promote_tag_in_a_repo_with_no_image_is_refused() -> None:
+    t = TagTools()
+    files = {k: v for k, v in TAGGED.items() if k != "Containerfile"}
+    rc, plan, out = tagged(t, files)
+    assert rc == 1 and not t.launched and plan["image"] is False
+    assert f"{REPO} publishes no image" in out, out
+
+
+def test_a_promote_tag_with_a_version_is_two_dispatches_and_cannot_run() -> None:
+    t = TagTools()
+    t.inputs = {"promote_tag": "v1.2.3", "version": "1.2.3"}
+    assert "two dispatches" in refusal("workflow_dispatch", t, files=TAGGED)
+    assert not t.launched
+
+
+def test_a_promote_tag_off_the_default_branch_cannot_run() -> None:
+    t = TagTools()
+    msg = refusal("workflow_dispatch", t, files=TAGGED, ref="refs/heads/topic")
+    assert "runs the default branch's workflow" in msg, msg
+    assert not t.launched
+
+
 def main() -> int:
     tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
     failed = 0
