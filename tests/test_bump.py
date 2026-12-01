@@ -249,6 +249,28 @@ check(
     disagreements({**labelled, "Containerfile": 'LABEL version="${V}"\n'}.get, INITS, CF) == [],
 )
 check(
+    "disagree: a stale prerelease LABEL with hyphens and build metadata",
+    disagreements({**labelled, "Containerfile": 'LABEL version="6.32.0-rc-1+b.2"\n'}.get, INITS, CF)
+    == [
+        "Containerfile labels the image 6.32.0-rc-1+b.2, pyproject.toml says '6.32.0': "
+        'add "Containerfile" to [tool.sdlc] version-files so the release commit moves it'
+    ],
+)
+bad_listing = dict(stale_label)
+bad_listing["pyproject.toml"] = PYPROJECT.replace(
+    'version-files = ["server.json", "src/trentina/__init__.py"]', 'version-files = "Containerfile"'
+)
+check(
+    "disagree: a version-files that is no list is said once, the LABEL with its fix",
+    disagreements(bad_listing.get, INITS, CF)
+    == [
+        "Containerfile labels the image 6.31.0, pyproject.toml says '6.32.0': "
+        'add "Containerfile" to [tool.sdlc] version-files so the release commit moves it',
+        "version-files is not a list",
+    ],
+    str(disagreements(bad_listing.get, INITS, CF)),
+)
+check(
     "agree: Containerfiles not asked about are not read",
     disagreements(stale_label.get, INITS) == [],
 )

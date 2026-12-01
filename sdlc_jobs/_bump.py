@@ -54,7 +54,8 @@ PACKAGE_INITS = ("src/*/__init__.py", "*/__init__.py")
 # continuation of one; the constitution's R2 reads Containerfiles with it too. A
 # value an ARG fills in (`"${VERSION}"`) states nothing here.
 CONTAINERFILE_VERSION = (
-    r'^\s*(?:LABEL\s+)?(?:org\.opencontainers\.image\.)?version="(\d+\.\d+\.\d+(?:[-+][\w.]+)?)"'
+    r"^\s*(?:LABEL\s+)?(?:org\.opencontainers\.image\.)?version="
+    r'"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"'
 )
 _LABEL = re.compile(CONTAINERFILE_VERSION, re.MULTILINE)
 # The Containerfile a release commit, which reads files only by name, can see.

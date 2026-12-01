@@ -46,7 +46,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bootstrap, _bump, constitution, pages
+from sdlc_jobs import _bootstrap, _bump, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -102,6 +102,8 @@ IMAGE_INPUTS = re.compile(
     r"|(^|/)(uv\.lock|poetry\.lock|Pipfile\.lock|package-lock\.json|Cargo\.lock|go\.sum)$"
     r"|(^|/)requirements[^/]*\.txt$"
 )
+# A Containerfile name `version_refused` reads: nothing a workflow command could parse.
+_PLAIN_CONTAINERFILE = re.compile(r"Containerfile[\w.-]*")
 PR_FILES_PAGES = 30  # GitHub lists at most 3,000 files of a pull request
 PER_PAGE = 100
 OK = 200
@@ -312,8 +314,8 @@ def version_refused(root: Path) -> bool:
     A pull request's question, so the mismatch fails where it is made: a
     pyproject.toml at "0" or a stale `__version__` used to merge and wait for
     the release, where `write` refused it with an `::error::` nobody watched.
-    A Containerfile's version LABEL is held to it where R2 holds it: the
-    Containerfiles at the root, unless a kind R2 spares (K5) is declared.
+    So is each version LABEL of the Containerfiles at the root, as R2 reads
+    them; one whose name is not plain is not read, since names reach `::error::`.
     """
     packages = sorted(
         str(p.relative_to(root))
@@ -321,13 +323,11 @@ def version_refused(root: Path) -> bool:
         for p in root.glob(pattern)
         if p.is_file()
     )
-    containerfiles = sorted(p.name for p in root.glob("Containerfile*") if p.is_file())
-    try:
-        kinds = constitution.declared_kinds(root)
-    except constitution.CannotRunError:
-        kinds = []  # the constitution check says so
-    if not all(constitution.KINDS[k].version_sync for k in kinds if k in constitution.KINDS):
-        containerfiles = []
+    containerfiles = sorted(
+        p.name
+        for p in root.glob("Containerfile*")
+        if p.is_file() and _PLAIN_CONTAINERFILE.fullmatch(p.name)
+    )
     try:
         found = _bump.disagreements(partial(tree_text, root), packages, containerfiles)
     except _bump.ReleaseError as err:

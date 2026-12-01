@@ -805,12 +805,8 @@ def test_a_stale_containerfile_label_fails_the_pull_request() -> None:
         'add "Containerfile" to [tool.sdlc] version-files' in out.getvalue()
     ), out.getvalue()
     matching = {**agreed, "Containerfile": 'FROM x\nLABEL version="1.2.3"\n'}
-    web = {
-        **stale,
-        "pyproject.toml": stale["pyproject.toml"]
-        + '\n[tool.sdlc]\nrepo-kinds = ["web-application"]\n',
-    }
-    for files in (matching, web):
+    unplain = {**agreed, "Containerfile\n::warning::x": 'LABEL version="1.2.2"\n'}
+    for files in (matching, unplain):
         t = FakeTools()
         t.tags = ""
         out = io.StringIO()
