@@ -6,6 +6,15 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- The push gate reviews the branch's own change. It piped `origin/<default>...HEAD`
+  to Gatehouse without `--stdin`, so Gatehouse diffed against the container's
+  local `main`; a stale one sent weeks of other people's work on every push
+  (1.1 MB for a 72 KB change), with new findings each time. `sdlc-constitution
+  gatehouse` now passes its arguments straight through, and a diff much larger
+  than the branch's own commits is refused before any model call (a2122).
+
 ## [0.23.0] - 2026-11-30
 
 ### Added
