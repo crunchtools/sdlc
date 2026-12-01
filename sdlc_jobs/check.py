@@ -46,7 +46,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bootstrap, _bump, pages
+from sdlc_jobs import _bootstrap, _bump, constitution, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -312,6 +312,8 @@ def version_refused(root: Path) -> bool:
     A pull request's question, so the mismatch fails where it is made: a
     pyproject.toml at "0" or a stale `__version__` used to merge and wait for
     the release, where `write` refused it with an `::error::` nobody watched.
+    A Containerfile's version LABEL is held to it where R2 holds it: the
+    Containerfiles at the root, unless a kind R2 spares (K5) is declared.
     """
     packages = sorted(
         str(p.relative_to(root))
@@ -319,8 +321,15 @@ def version_refused(root: Path) -> bool:
         for p in root.glob(pattern)
         if p.is_file()
     )
+    containerfiles = sorted(p.name for p in root.glob("Containerfile*") if p.is_file())
     try:
-        found = _bump.disagreements(partial(tree_text, root), packages)
+        kinds = constitution.declared_kinds(root)
+    except constitution.CannotRunError:
+        kinds = []  # the constitution check says so
+    if not all(constitution.KINDS[k].version_sync for k in kinds if k in constitution.KINDS):
+        containerfiles = []
+    try:
+        found = _bump.disagreements(partial(tree_text, root), packages, containerfiles)
     except _bump.ReleaseError as err:
         found = [str(err)]
     for why in found:

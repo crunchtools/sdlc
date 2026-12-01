@@ -6,6 +6,16 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- `check` holds a root Containerfile's `version` and
+  `org.opencontainers.image.version` LABELs to the tree's version on every pull
+  request, as the constitution's R2 does at release, and names the fix when the
+  Containerfile is not in `[tool.sdlc] version-files`. A stale label used to
+  pass every pull request and fail only the release (mcp-github 2.3.0). R2 now
+  reads the OCI label too, and `write` refuses a release that would leave an
+  unlisted Containerfile labelled the old version behind (a2148).
+
 ## [0.24.0] - 2026-12-01
 
 ### Added

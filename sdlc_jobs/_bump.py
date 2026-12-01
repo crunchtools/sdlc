@@ -14,9 +14,10 @@ merge that moves it there says nothing (trentina's #979 under 6.33.0).
 
 `disagreements` is the third: the version the tree states, the CHANGELOG's
 newest release, a package's `__version__` and each listed version file say the
-same version. `check` asks it of every pull request, so a pyproject.toml left at
-"0" or a stale `__version__` fails there and not at release time, where `write`
-refused it with an `::error::` nobody was watching.
+same version, and so does each Containerfile's version LABEL. `check` asks it of
+every pull request, so a pyproject.toml left at "0", a stale `__version__` or a
+stale LABEL fails there and not at release time, where `write` or the
+constitution's R2 refused it with an `::error::` nobody was watching.
 """
 
 from __future__ import annotations
@@ -49,6 +50,15 @@ _DUNDER = re.compile(r"""^__version__\s*(?::\s*str\s*)?=\s*["'](?P<version>[^"']
 # Where a package's `__version__` lives, as the constitution's R2 looks, and a
 # package at the top of the tree.
 PACKAGE_INITS = ("src/*/__init__.py", "*/__init__.py")
+# A Containerfile's version LABEL, plain or OCI, on a LABEL line or on the
+# continuation of one; the constitution's R2 reads Containerfiles with it too. A
+# value an ARG fills in (`"${VERSION}"`) states nothing here.
+CONTAINERFILE_VERSION = (
+    r'^\s*(?:LABEL\s+)?(?:org\.opencontainers\.image\.)?version="(\d+\.\d+\.\d+(?:[-+][\w.]+)?)"'
+)
+_LABEL = re.compile(CONTAINERFILE_VERSION, re.MULTILINE)
+# The Containerfile a release commit, which reads files only by name, can see.
+_CONTAINERFILE = "Containerfile"
 _LEADING_BLANKS = re.compile(r"\A\n(?:[ \t]*\n)*")
 # package.json that is not JSON, or not an object. A named tuple, not PEP 758's
 # bare list, which ruff's formatter writes and Gourmand's parser cannot read.
@@ -245,7 +255,16 @@ def _changelog(text: str, version: str, today: str) -> str:
 def _moved(
     read: Callable[[str], str | None], listed: list[str], old: str, version: str
 ) -> dict[str, str]:
-    """The listed version files and uv.lock with `old` moved to `version`."""
+    """The listed version files and uv.lock with `old` moved to `version`.
+
+    A Containerfile labelled `old` that is not listed would be left behind,
+    stale from the release on, so it is refused with the line that lists it.
+    """
+    if _CONTAINERFILE not in listed and old in _labels(read(_CONTAINERFILE)):
+        raise ReleaseError(
+            f"{_CONTAINERFILE} labels the image {old} but is not in [tool.sdlc] version-files, "
+            f"so the release would leave it behind: {_listing(_CONTAINERFILE)}"
+        )
     token, edits = _token(old), {}
     for path in listed:
         held = read(path)
@@ -291,15 +310,45 @@ def release_edits(read: Callable[[str], str | None], version: str, today: str) -
     return edits
 
 
-def disagreements(read: Callable[[str], str | None], packages: Iterable[str]) -> list[str]:
+def _labels(text: str | None) -> set[str]:
+    """The versions a Containerfile's LABELs state."""
+    return {m[1] for m in _LABEL.finditer(text or "")}
+
+
+def _listing(path: str) -> str:
+    """The one-line fix for a version file `write` does not move."""
+    return f'add "{path}" to [tool.sdlc] version-files so the release commit moves it'
+
+
+def _stale_labels(
+    read: Callable[[str], str | None], containerfiles: list[str], where: str, stated: str
+) -> list[str]:
+    """Each LABEL of `containerfiles` that is not `stated`, with the fix when unlisted."""
+    try:
+        listed = _version_files(read) if containerfiles else []
+    except ReleaseError:
+        listed = []  # `disagreements` says so, once
+    return [
+        f"{path} labels the image {label}, {where} says {stated!r}"
+        + ("" if path in listed else f": {_listing(path)}")
+        for path in containerfiles
+        for label in sorted(_labels(read(path)) - {stated})
+    ]
+
+
+def disagreements(
+    read: Callable[[str], str | None], packages: Iterable[str], containerfiles: Iterable[str] = ()
+) -> list[str]:
     """Each place the tree's version strings disagree, one sentence each; [] when they agree.
 
     The version the tree states (`stated_version`) must be the CHANGELOG's newest
     `## [X.Y.Z]`, once it has one: a pyproject.toml at "0" beside a released
     CHANGELOG is the release `write` refused. Each of `packages` (paths, read
     through `read`) that sets a literal `__version__` must say the same, and each
-    file `[tool.sdlc] version-files` lists must carry it. A tree that states no
-    version, or a CHANGELOG with no release yet, has nothing to agree with.
+    file `[tool.sdlc] version-files` lists must carry it. So must each version
+    LABEL of `containerfiles`, as the constitution's R2 asks; one that is not
+    listed is told to be. A tree that states no version, or a CHANGELOG with no
+    release yet, has nothing to agree with.
     """
     try:
         where, stated = stated_version(read)
@@ -318,6 +367,7 @@ def disagreements(read: Callable[[str], str | None], packages: Iterable[str]) ->
         dunder = _DUNDER.search(read(path) or "")
         if dunder and dunder["version"] != stated:
             found.append(f"{path} says __version__ {dunder['version']!r}, {where} says {stated!r}")
+    found += _stale_labels(read, list(containerfiles), where, stated)
     if not SEMVER.fullmatch(stated):
         return found
     try:

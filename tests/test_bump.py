@@ -209,6 +209,68 @@ check(
     len(unreadable) == 1 and unreadable[0].startswith("package.json does not parse"),
 )
 
+# a2148: a Containerfile's version LABEL, as the constitution's R2 reads it
+CF = ["Containerfile"]
+labelled = {
+    **trentina(),
+    "Containerfile": (
+        'FROM x\nLABEL version="6.32.0"\nLABEL org.opencontainers.image.version="6.32.0"\n'
+    ),
+}
+check("agree: a Containerfile labelled as released", disagreements(labelled.get, INITS, CF) == [])
+stale_label = {
+    **labelled,
+    "Containerfile": labelled["Containerfile"].replace('"6.32.0"', '"6.31.0"'),
+}
+check(
+    "disagree: a stale LABEL, with the line that lists it",
+    disagreements(stale_label.get, INITS, CF)
+    == [
+        "Containerfile labels the image 6.31.0, pyproject.toml says '6.32.0': "
+        'add "Containerfile" to [tool.sdlc] version-files so the release commit moves it'
+    ],
+    str(disagreements(stale_label.get, INITS, CF)),
+)
+oci_only = {
+    **labelled,
+    "Containerfile": (
+        'FROM x\nLABEL version="6.32.0" \\\n      org.opencontainers.image.version="6.31.0"\n'
+    ),
+    "pyproject.toml": PYPROJECT.replace('"server.json"', '"server.json", "Containerfile"'),
+}
+check(
+    "disagree: a stale OCI label on a continuation line, already listed",
+    disagreements(oci_only.get, INITS, CF)
+    == ["Containerfile labels the image 6.31.0, pyproject.toml says '6.32.0'"],
+    str(disagreements(oci_only.get, INITS, CF)),
+)
+check(
+    "agree: a LABEL an ARG fills in states nothing",
+    disagreements({**labelled, "Containerfile": 'LABEL version="${V}"\n'}.get, INITS, CF) == [],
+)
+check(
+    "agree: Containerfiles not asked about are not read",
+    disagreements(stale_label.get, INITS) == [],
+)
+check(
+    "release: an unlisted Containerfile labelled the old version is refused",
+    refusal(labelled)
+    == "Containerfile labels the image 6.32.0 but is not in [tool.sdlc] version-files, so the "
+    'release would leave it behind: add "Containerfile" to [tool.sdlc] version-files so the '
+    "release commit moves it",
+    str(refusal(labelled)),
+)
+got = edits(oci_only)
+check(
+    "release: a listed Containerfile moves with the rest",
+    got["Containerfile"].count("6.33.0") == 1 and "6.31.0" in got["Containerfile"],
+    str(got.get("Containerfile")),
+)
+check(
+    "release: an unlisted Containerfile with another label is not this rule's",
+    "Containerfile" not in edits({**labelled, "Containerfile": 'LABEL version="1.0.0"\n'}),
+)
+
 same = edits(trentina(), "6.32.0")
 check("same version: only the CHANGELOG, which has the heading already", same == {})
 same = edits(
@@ -444,7 +506,10 @@ own_tree = {
     path: (ROOT / path).read_text()
     for path in ("pyproject.toml", "uv.lock", "Containerfile", "IMAGE_TAG", "CHANGELOG.md")
 }
-check("own tree: its version strings agree", disagreements(own_tree.get, []) == [])
+check(
+    "own tree: its version strings agree",
+    disagreements(own_tree.get, [], ["Containerfile"]) == [],
+)
 
 if __name__ == "__main__":
     sys.exit(finish())
