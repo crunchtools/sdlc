@@ -547,8 +547,8 @@ lc() { printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
 #   http(s)://trentina[.crunchtools.com][:port]/proxy/git/github/crunchtools/<repo>
 #   $TRENTINA_GIT_URL/github/crunchtools/<repo>
 # https and ssh may carry one user[:pass]@ and a digits-only :port.
-# TRENTINA_GIT_URL is the seat's own gateway (http://10.89.0.55:8019/proxy/git
-# on a seat), set by whoever provisioned the container, so it is trusted as the
+# TRENTINA_GIT_URL is the seat's own gateway by address (an http://<ip>:<port>
+# /proxy/git URL), set by whoever provisioned the container, so it is trusted as the
 # gateway's names are: an exact prefix, itself held to http(s), no userinfo and
 # the same characters as any URL here.
 is_crunchtools_github() {

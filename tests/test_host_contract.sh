@@ -1763,7 +1763,7 @@ done
 gw_matches() {         # GATEWAY URL -> 0 when URL is crunchtools under GATEWAY
   TRENTINA_GIT_URL=$1 sh -c '. "$1"; is_crunchtools_github "$2"' sh "$GH_FUNCS" "$2"
 }
-GW=http://10.89.0.55:8019/proxy/git
+GW=http://192.0.2.55:8019/proxy/git
 for url in \
   $GW/github/crunchtools/sdlc \
   $GW/github/crunchtools/sdlc.git \
@@ -1777,18 +1777,18 @@ for url in \
   $GW/gitlab/crunchtools/x \
   $GW/github/crunchtools/x/y \
   $GW/github/crunchtools/.. \
-  'http://10.89.0.55:8019/proxy/git/github/crunchtools/..%2fx' \
-  http://10.89.0.55:80/proxy/git/github/crunchtools/x \
-  http://10.89.0.56:8019/proxy/git/github/crunchtools/x \
-  http://10.89.0.55:8019/proxy/gitx/github/crunchtools/x \
-  https://10.89.0.55:8019/proxy/git/github/crunchtools/x \
-  http://user@10.89.0.55:8019/proxy/git/github/crunchtools/x
+  'http://192.0.2.55:8019/proxy/git/github/crunchtools/..%2fx' \
+  http://192.0.2.55:80/proxy/git/github/crunchtools/x \
+  http://192.0.2.56:8019/proxy/git/github/crunchtools/x \
+  http://192.0.2.55:8019/proxy/gitx/github/crunchtools/x \
+  https://192.0.2.55:8019/proxy/git/github/crunchtools/x \
+  http://user@192.0.2.55:8019/proxy/git/github/crunchtools/x
 do
   if gw_matches "$GW" "$url"; then bad "matched, should not be: $url"; else ok "not under the seat gateway: $url"; fi
 done
 if matches $GW/github/crunchtools/x; then bad "a gateway address matched with no TRENTINA_GIT_URL"; else ok "no TRENTINA_GIT_URL: a gateway address is not trusted"; fi
-for gw in 'http://evil.example@10.89.0.55:8019/proxy/git' 'ftp://10.89.0.55/proxy/git' \
-          'http:///proxy/git' 'http://10.89.0.55:8019/proxy/git?x' "http://10.89.0.55:8019/p q"
+for gw in 'http://evil.example@192.0.2.55:8019/proxy/git' 'ftp://192.0.2.55/proxy/git' \
+          'http:///proxy/git' 'http://192.0.2.55:8019/proxy/git?x' "http://192.0.2.55:8019/p q"
 do
   if gw_matches "$gw" "$gw/github/crunchtools/x"; then bad "a malformed TRENTINA_GIT_URL was trusted: $gw"; else ok "malformed TRENTINA_GIT_URL not trusted: $gw"; fi
 done
@@ -1833,10 +1833,12 @@ else
   bad "a non-crunchtools push was not skipped loudly (rc=$rc)"; sed 's/^/       /' "$RUN/gh-out"
 fi
 
-export TRENTINA_GIT_URL=http://10.89.0.55:8019/proxy/git
-GH_ORIGIN=http://10.89.0.55:8019/proxy/git/github/crunchtools/sdlc decide push && rc=0 || rc=$?
+export TRENTINA_GIT_URL=http://192.0.2.55:8019/proxy/git
+GH_ORIGIN=http://192.0.2.55:8019/proxy/git/github/crunchtools/sdlc decide push && rc=0 || rc=$?
 unset TRENTINA_GIT_URL
-if [ "$rc" -ne 0 ] && ! grep -q 'GATEHOUSE SKIPPED' "$RUN/gh-out"; then
+# 1 with nothing printed is the guard's one "run Gatehouse" answer; an error
+# would print, or exit with something else.
+if [ "$rc" -eq 1 ] && [ ! -s "$RUN/gh-out" ]; then
   ok "a seat push through its gateway's git proxy is reviewed"
 else
   bad "a seat push through the git proxy was skipped (rc=$rc)"; sed 's/^/       /' "$RUN/gh-out"

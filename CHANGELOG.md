@@ -9,7 +9,7 @@ All notable changes to this project are documented here, following
 ### Fixed
 
 - A seat's push is reviewed by Gatehouse again. Seats push through their
-  gateway's git proxy by address (`http://10.89.0.55:8019/proxy/git/github/...`),
+  gateway's git proxy by IP address (`http://<ip>:<port>/proxy/git/github/...`),
   which matched none of the gateway's names, so every seat push printed
   `GATEHOUSE SKIPPED` and passed unreviewed. A remote under the seat's own
   `TRENTINA_GIT_URL` now counts as GitHub (a2135).
