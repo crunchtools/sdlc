@@ -37,6 +37,7 @@ from pathlib import Path
 
 from sdlc_jobs import _tools as tools
 from sdlc_jobs import constitution_checks as rules
+from sdlc_jobs._bump import CONTAINERFILE_VERSION
 
 CLEAN, FOUND, CANNOT_RUN = 0, 1, 2
 
@@ -93,7 +94,7 @@ VERSION_FILES: tuple[tuple[str, str], ...] = (
     ("pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
     ("src/*/__init__.py", r"""^__version__\s*=\s*["']([^"']+)["']"""),
     ("server.json", r'"version"\s*:\s*"([^"]+)"'),
-    ("Containerfile*", r'^\s*(?:LABEL\s+)?version="([^"]+)"'),
+    ("Containerfile*", CONTAINERFILE_VERSION),
     ("src/*/server.py", r'^\s*version\s*=\s*"([^"]+)"'),
     ("package.json", r'^  "version"\s*:\s*"([^"]+)"'),
 )

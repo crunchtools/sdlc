@@ -335,7 +335,8 @@ check("open: no branch, the App makes the release commit", made_opened(api) == 0
 reads = [c[1] for c in api.made("GET", "*/contents/*")]
 check(
     "made: every file is read once, at the default branch's head; uv.lock then at the commit",
-    len(reads) == len(set(reads)) == 4
+    # The Containerfile is read for its LABEL, which an unlisted one must not hold (a2148).
+    len(reads) == len(set(reads)) == 5
     and all(r.endswith(f"?ref={HEAD}") for r in reads[:-1])
     and reads[-1] == f"/repos/{REPO}/contents/uv.lock?ref={MADE}",
     str(reads),

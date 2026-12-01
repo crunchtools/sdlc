@@ -790,6 +790,40 @@ def test_a_pull_request_whose_versions_disagree_is_refused() -> None:
         assert f"::error::version: {why}" in out.getvalue(), out.getvalue()
 
 
+def test_a_stale_containerfile_label_fails_the_pull_request() -> None:
+    """a2148: a Containerfile LABEL left behind fails where it is made, with the fix."""
+    agreed = {**DRIFT, "pyproject.toml": DRIFT["pyproject.toml"].replace('"0"', '"1.2.3"')}
+    stale = {**agreed, "Containerfile": 'FROM x\nLABEL version="1.2.2"\n'}
+    t = FakeTools()
+    t.tags = ""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, files=stale, ref="refs/pull/1/merge")
+    assert rc == 1 and gated(t), out.getvalue()
+    assert (
+        "::error::version: Containerfile labels the image 1.2.2, pyproject.toml says '1.2.3': "
+        'add "Containerfile" to [tool.sdlc] version-files' in out.getvalue()
+    ), out.getvalue()
+    matching = {**agreed, "Containerfile": 'FROM x\nLABEL version="1.2.3"\n'}
+    t = FakeTools()
+    t.tags = ""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, files=matching, ref="refs/pull/1/merge")
+    assert rc == 0 and "::error::version" not in out.getvalue(), out.getvalue()
+    unplain = {**agreed, "Containerfile\n::warning::x": 'LABEL version="1.2.3"\n'}
+    t = FakeTools()
+    t.tags = ""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, files=unplain, ref="refs/pull/1/merge")
+    assert rc == 1, out.getvalue()
+    assert "::error::version: the Containerfile 'Containerfile\\n::warning::x' has a name" in (
+        out.getvalue()
+    ), out.getvalue()
+    assert "\n::warning::" not in out.getvalue(), out.getvalue()
+
+
 def test_versions_are_a_pull_request_question() -> None:
     agreed = {**DRIFT, "pyproject.toml": DRIFT["pyproject.toml"].replace('"0"', '"1.2.3"')}
     t = FakeTools()

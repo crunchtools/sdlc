@@ -102,6 +102,8 @@ IMAGE_INPUTS = re.compile(
     r"|(^|/)(uv\.lock|poetry\.lock|Pipfile\.lock|package-lock\.json|Cargo\.lock|go\.sum)$"
     r"|(^|/)requirements[^/]*\.txt$"
 )
+# A Containerfile name `version_refused` reads: nothing a workflow command could parse.
+_PLAIN_CONTAINERFILE = re.compile(r"Containerfile[\w.-]*")
 PR_FILES_PAGES = 30  # GitHub lists at most 3,000 files of a pull request
 PER_PAGE = 100
 OK = 200
@@ -312,6 +314,9 @@ def version_refused(root: Path) -> bool:
     A pull request's question, so the mismatch fails where it is made: a
     pyproject.toml at "0" or a stale `__version__` used to merge and wait for
     the release, where `write` refused it with an `::error::` nobody watched.
+    So is each version LABEL of the Containerfiles at the root, as R2 reads
+    them. A name reaches `::error::`, so one that is not plain is refused, by
+    its repr, rather than read.
     """
     packages = sorted(
         str(p.relative_to(root))
@@ -319,10 +324,17 @@ def version_refused(root: Path) -> bool:
         for p in root.glob(pattern)
         if p.is_file()
     )
+    named = sorted(p.name for p in root.glob("Containerfile*") if p.is_file())
+    containerfiles = [n for n in named if _PLAIN_CONTAINERFILE.fullmatch(n)]
     try:
-        found = _bump.disagreements(partial(tree_text, root), packages)
+        found = _bump.disagreements(partial(tree_text, root), packages, containerfiles)
     except _bump.ReleaseError as err:
         found = [str(err)]
+    found += [
+        f"the Containerfile {n!r} has a name its LABEL cannot be checked under: rename it"
+        for n in named
+        if not _PLAIN_CONTAINERFILE.fullmatch(n)
+    ]
     for why in found:
         print(f"::error::version: {why}", flush=True)
     return bool(found)
