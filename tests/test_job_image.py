@@ -40,6 +40,7 @@ INSPECT_ME = 2  # `inspect <container id>`, not a state query
 TAG = "localhost/demo:sdlc"  # what the plan's container-build tags, and the boot gate runs
 BOOT = "sdlc-bootstrap-sdlc-cache-7-1"  # the boot container: sdlc-bootstrap-<the job's volume>
 _boot.sleep = lambda _seconds: None  # the boot gate polls; the tests do not wait
+image.sleep = lambda _seconds: None  # so does the smoke check
 INIT_OK = {"result": {"serverInfo": {"name": "demo", "version": "1"}}}
 TOOLS_OK = {"result": {"tools": [{"name": "t"}]}}
 

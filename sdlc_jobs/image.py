@@ -99,6 +99,7 @@ HUMMINGBIRD = "hummingbird"  # quay.io/hummingbird/<name> mirrors HUMMINGBIRD_SI
 HUMMINGBIRD_SIGNED = "registry.access.redhat.com/hi"
 RH_KEY = "/etc/pki/sigstore/SIGSTORE-redhat-release3"
 RH_REKOR = "/etc/pki/sigstore/REKOR-signing-key"
+sleep: Callable[[float], None] = time.sleep  # the suites make it instant
 US = "\x1f"  # the plan's argv separator
 SHA = re.compile(r"[0-9a-f]{40}")
 GATES = ("container-smoke", "container-scan", "bootc-lint")
@@ -1065,7 +1066,7 @@ def stays_up(job: Job, name: str, safe: list[str], words: list[str], seconds: in
                 != "true"
             ):
                 break
-            time.sleep(1)
+            sleep(1)
         state = job.run(
             [
                 *job.podman,

@@ -50,6 +50,42 @@ repos:
         always_run: true
         stages: [pre-commit, pre-merge-commit]
 
+  # The type check and the test suites CI's `sdlc / check` runs through
+  # `sdlc ci`, run here by the same entry point from the released image
+  # IMAGE_TAG pins (C5), against this repo's own lock. Without them a push here
+  # ran nothing, and a broken assertion and a mypy error each cost a CI round
+  # on #318. The released image, not the one this tree builds: pre-push never
+  # builds, and the checks judge the tree, not the image.
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy ([tool.mypy] files)
+        entry: bin/sdlc mypy
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: pytest
+        name: pytest (tests/test_suites.py)
+        entry: bin/sdlc pytest
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      # What CI's test job runs and a push cannot: everything in scripts/self.sh's
+      # test_all needs the image this repo builds, and pre-push never builds one.
+      # Said on every push, so the gap is read rather than assumed closed.
+      - id: ci-only
+        name: CI only (needs the built image)
+        entry: "echo 'not run at push: the shell tests, tests/contract.sh, the four stack tests and `sdlc ci` from the built image; CI runs them'"
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]
+
   # Fleet-owned wiring from crunchtools/gatehouse/examples/pre-commit.yaml per
   # constitution XII. The tags float, with `--pull=newer`, as XV rule 5 asks
   # from v1.60.0 on. They were exact once, because podman's default `missing`
