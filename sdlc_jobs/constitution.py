@@ -60,7 +60,6 @@ class Kind:
     files: tuple[str, ...] = ()  # globs that must each match (S1 locks, C7 tests, ...)
     forbid: tuple[str, ...] = ()  # globs that must match nothing
     agpl: bool = True  # I1: an AGPL LICENSE in the root
-    version_sync: bool = True  # R2: version files agree with the changelog
     containerfile_from: str = ""  # a regex some Containerfile FROM must match
     tests_contain: tuple[str, ...] = ()  # regexes some test file must hold
 
@@ -72,7 +71,7 @@ KINDS: dict[str, Kind] = {
     "forked-mcp-server": Kind("K2", files=("Containerfile*",), agpl=False),
     "cli-tool": Kind("K3", files=(*PY, "Containerfile*")),
     "host-tool": Kind("K4", files=PY, forbid=("Containerfile*",)),
-    "web-application": Kind("K5", files=("Containerfile*",), version_sync=False),
+    "web-application": Kind("K5", files=("Containerfile*",)),
     "container-image": Kind("K6", files=("Containerfile*",)),
     "bootc-image": Kind("K7", files=("Containerfile*",), containerfile_from="bootc"),
     "autonomous-agent": Kind("K8", files=("Containerfile*",)),
@@ -385,9 +384,7 @@ def declared_versions(root: Path) -> list[tuple[str, str]]:
     return found
 
 
-def check_version_sync(root: Path, kinds: list[Kind], report: Report) -> None:
-    if not all(k.version_sync for k in kinds):
-        return
+def check_version_sync(root: Path, report: Report) -> None:
     found = declared_versions(root)
     changelog = root / "CHANGELOG.md"
     released = RELEASED.search(changelog.read_text()) if changelog.is_file() else None
@@ -411,7 +408,7 @@ def check(root: Path) -> Report:
     check_files(root, kinds, report)
     check_changelog(root, report)
     check_release(root, report)
-    check_version_sync(root, kinds, report)
+    check_version_sync(root, report)
     rules.check_locked_install(root, report)
     rules.check_renovate_overrides(root, report)
     ids = {k.id for k in kinds}
