@@ -75,7 +75,7 @@ from sdlc_jobs._core import (
     workspace,
 )
 from sdlc_jobs._prs import CHECK_JOB as REQUIRED_CHECK
-from sdlc_jobs._prs import merged_head, pr_job, tree_of
+from sdlc_jobs._prs import merged_head, pr_job, pulls_of, tree_of
 from sdlc_jobs._tools import git_env, safe_directory
 
 SDLC = "sdlc"  # this image's own in-image half, found on PATH
@@ -644,7 +644,7 @@ def gated_on_pr(tools: Tools, env: Mapping[str, str], repo: str) -> bool:
 
 def release_plan(tools: Tools, env: Mapping[str, str], root: Path, repo: str) -> dict | None:
     """The release this push merges, as a plan: `write` verifies it again from the API."""
-    prs = api(tools, env, "GET", f"/repos/{repo}/commits/{env.get('GITHUB_SHA', '')}/pulls")
+    prs = pulls_of(tools, env, repo, env.get("GITHUB_SHA", ""))
     if not isinstance(prs, list) or len(prs) != 1 or not prs[0].get("merged_at"):
         return None
     pr = prs[0]

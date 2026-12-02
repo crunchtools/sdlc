@@ -17,8 +17,12 @@ CHECK_JOB = "sdlc / check (pull_request)"
 TREE = re.compile(r"[0-9a-f]{40}")
 # A token that may not list Actions runs: local-release.sh's App token on a private
 # repo, where the Ashigaru App holds no Actions permission (a1654). CI's token can.
+# Or may not list a commit's pull requests: a private repo whose ci.yml predates the
+# template's `pull-requests: read` on `check` (a2174).
 FORBIDDEN = 403
 OK = 200
+# What GitHub says when a token lacks the permission; a rate limit's 403 says otherwise.
+NOT_PERMITTED = b"Resource not accessible by integration"
 
 
 def tree_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> str:
@@ -30,9 +34,26 @@ def tree_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> str:
     return tree
 
 
+def pulls_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> object:
+    """The pull requests that hold `sha`; [] when the token may not list them.
+
+    A 403 for want of the permission is no evidence of any pull request: no release,
+    and every gate runs. Any other answer but 200, a rate limit's 403 among them, is
+    still a 2: retried, not a release silently skipped.
+    """
+    q = f"/repos/{repo}/commits/{sha}/pulls"
+    resp = call(tools, env, "GET", q)
+    if resp.status == FORBIDDEN and NOT_PERMITTED in resp.body:
+        print(f"gates: this token may not read {repo}'s pull requests (403); no PR evidence")
+        return []
+    if resp.status != OK:
+        cannot(f"GET {q} answered {resp.status}: {resp.body[:300]!r}")
+    return resp.json()
+
+
 def merged_head(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> str | None:
     """The head commit of the one pull request this push merged; None for a direct push."""
-    prs = api(tools, env, "GET", f"/repos/{repo}/commits/{sha}/pulls")
+    prs = pulls_of(tools, env, repo, sha)
     merged = [p for p in prs if p.get("merged_at")] if isinstance(prs, list) else []
     head = str((merged[0].get("head") or {}).get("sha", "")) if len(merged) == 1 else ""
     return head if TREE.fullmatch(head) else None
