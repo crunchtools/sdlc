@@ -729,6 +729,51 @@ def test_k6_app_built_on_its_own_base_warns() -> None:
         assert "WARN K6: " in out.getvalue(), out.getvalue()
 
 
+def test_k6_blocks_from_the_release_it_names() -> None:
+    own_base = (
+        drop("pyproject.toml"),
+        write("sdlc.toml", APP_ON_OWN_BASE),
+        write("Containerfile", ARG_FROM),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        sdlc = Path(tmp) / "pyproject.toml"
+        with mock.patch.object(c, "SDLC_PYPROJECT", sdlc):
+            sdlc.write_text(f'[project]\nversion = "{c.BASE_BLOCKS_IN}"\n')
+            got, warned = warnings(mcp_server, *own_base)
+            assert warned == [] and len(got) == 1 and got[0].startswith("K6: "), (got, warned)
+            assert "This warning" not in got[0], got
+            sdlc.write_text('[project]\nversion = "0.26.9"\n')
+            assert len(warnings(mcp_server, *own_base)[1]) == 1
+            # A repo with no base of its own never needs the version.
+            sdlc.unlink()
+            assert findings(mcp_server) == []
+            # One that does, without it, cannot be judged (C4).
+            with tempfile.TemporaryDirectory() as repo:
+                root = Path(repo)
+                mcp_server(root)
+                for b in own_base:
+                    b(root)
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", err):
+                    assert c.main(["check", str(root)]) == c.CANNOT_RUN
+                assert "sdlc's version is unreadable" in err.getvalue(), err.getvalue()
+
+
+def test_a_core_error_cannot_run() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mcp_server(root)
+        broken = c.core.CannotRunError("bad Containerfile")
+        err = io.StringIO()
+        with (
+            mock.patch.object(c, "check_base_image", side_effect=broken),
+            redirect_stdout(io.StringIO()),
+            mock.patch.object(sys, "stderr", err),
+        ):
+            assert c.main(["check", str(root)]) == c.CANNOT_RUN
+        assert "GATE CANNOT RUN: bad Containerfile" in err.getvalue(), err.getvalue()
+
+
 def test_sdlc_toml_without_pyproject() -> None:
     got = findings(
         mcp_server,

@@ -13,7 +13,9 @@ All notable changes to this project are documented here, following
   a base waits on the checks of the images built on it, which still scan them on
   the old base, so the fix can never publish. An image built FROM the repo's own
   app, such as its dev variant, still passes. The warning names the release it
-  starts failing in, 0.27.0 (a2176).
+  starts failing in, 0.27.0, and from that release it fails without another
+  change: the image now keeps sdlc's pyproject.toml beside its package, so the
+  check knows which release it is (a2176).
 
 ## [0.26.0] - 2026-12-02
 

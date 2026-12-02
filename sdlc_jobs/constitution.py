@@ -102,6 +102,9 @@ VERSION_FILES: tuple[tuple[str, str], ...] = (
 # The release from which check_base_image fails instead of warning (G5); rotv's
 # base moves to its own repository first (a2158).
 BASE_BLOCKS_IN = "0.27.0"
+# sdlc's own pyproject.toml: the checkout's root, or beside the package in the image
+# (Containerfile). Its version is the release running, which a release PR moves.
+SDLC_PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 OWN_IMAGE = re.compile(r"quay\.io/crunchtools/([a-z0-9]+(?:[._-][a-z0-9]+)*)(?:[:@]|$)")
 
 RELEASED = re.compile(r"^##\s*\[(\d+\.\d+\.\d+)\]", re.MULTILINE)
@@ -227,6 +230,8 @@ class Report:
         self.findings.append(f"{principle}: {message}")
 
     def warn(self, principle: str, message: str) -> None:
+        """Record a finding of a check that does not block yet (G5): it prints, and
+        leaves the exit code alone."""
         self.warnings.append(f"{principle}: {message}")
 
 
@@ -281,6 +286,17 @@ def check_from(root: Path, kind: Kind, report: Report) -> None:
         report.add(kind.id, f"no Containerfile FROM matches `{kind.containerfile_from}`")
 
 
+def sdlc_release() -> tuple[int, ...]:
+    """The sdlc release this is, from SDLC_PYPROJECT; or the check cannot run."""
+    try:
+        version = tomllib.loads(SDLC_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
+        return tuple(int(n) for n in version.split("-")[0].split("."))
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as err:
+        raise CannotRunError(
+            f"sdlc's own version is unreadable in {SDLC_PYPROJECT}: {err}"
+        ) from err
+
+
 def built_images(root: Path) -> list[tuple[str, object, dict]]:
     """(name, Containerfile as given, settings) of each image the repo publishes; "" is
     the root's."""
@@ -316,12 +332,13 @@ def check_base_image(root: Path, report: Report) -> None:
         found = core.final_stage(text, strict=False, overrides=core.build_arg_map(settings))
         parent = OWN_IMAGE.match(found[1]) if found else None
         if parent and parent.group(1) in bases - {name}:
-            report.warn(
+            blocks = sdlc_release() >= tuple(int(n) for n in BASE_BLOCKS_IN.split("."))
+            (report.add if blocks else report.warn)(
                 "K6",
                 f"{path} builds FROM {found[1]}, which this repository also publishes: "
                 f"an image others build on lives in a repository of its own, so a fix "
-                f"to it is never held by the images built on it (S4). This warning "
-                f"fails the check from sdlc {BASE_BLOCKS_IN}",
+                f"to it is never held by the images built on it (S4)"
+                + ("" if blocks else f". This warning fails the check from sdlc {BASE_BLOCKS_IN}"),
             )
 
 

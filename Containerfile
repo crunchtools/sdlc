@@ -431,11 +431,13 @@ RUN set -eu; \
 # interpreter's path through a .pth file. A COPY whose only source is a glob
 # that matches nothing fails, so the package is staged beside a file every
 # tree has: that lets this build on a tree that does not carry it yet. The
-# package is flat, so the glob's copy-the-contents rule loses nothing.
+# package is flat, so the glob's copy-the-contents rule loses nothing. The
+# pyproject.toml stays beside it: its version is the release this image is,
+# which a check that warns until a named release reads (sdlc_jobs/constitution.py).
 COPY pyproject.toml sdlc_job[s] /tmp/sdlc-lib/
 RUN set -eu; \
-    rm /tmp/sdlc-lib/pyproject.toml; \
     mkdir -p /usr/local/lib/sdlc; \
+    mv /tmp/sdlc-lib/pyproject.toml /usr/local/lib/sdlc/pyproject.toml; \
     if [ -e /tmp/sdlc-lib/__init__.py ]; then mv /tmp/sdlc-lib /usr/local/lib/sdlc/sdlc_jobs; fi; \
     rm -rf /tmp/sdlc-lib; \
     site=$(/opt/constitution-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))'); \
