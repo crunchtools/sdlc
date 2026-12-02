@@ -332,7 +332,9 @@ def check_base_image(root: Path, report: Report) -> None:
             continue
         text = core.containerfile_text(root / path)
         found = core.final_stage(text, strict=False, overrides=core.build_arg_map(settings))
-        parent = OWN_IMAGE.match(found[1]) if found else None
+        if found is None:
+            continue
+        parent = OWN_IMAGE.match(found[1])
         if parent and parent.group(1) in bases - {name}:
             blocks = sdlc_release() >= (*(int(n) for n in BASE_BLOCKS_IN.split(".")), 1)
             (report.add if blocks else report.warn)(
