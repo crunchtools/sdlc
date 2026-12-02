@@ -17,6 +17,16 @@ All notable changes to this project are documented here, following
   change: the image now keeps sdlc's pyproject.toml beside its package, so the
   check knows which release it is (a2176).
 
+### Fixed
+
+- A push to this repository runs the type check and the test suites its CI
+  check runs, from the repo's own lock: the pre-push stage had no hooks, so a
+  broken test or a mypy error reached CI before anyone saw it. What still needs
+  the built image (the shell, contract and stack tests) is named on every push
+  as CI-only rather than skipped silently. The image job's smoke check no longer
+  sleeps real seconds in its tests, which took them from 3.5 minutes to seconds
+  (a2187).
+
 ## [0.26.0] - 2026-12-02
 
 ### Changed

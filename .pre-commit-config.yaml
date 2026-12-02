@@ -50,6 +50,41 @@ repos:
         always_run: true
         stages: [pre-commit, pre-merge-commit]
 
+  # The type check and the test suites CI's `sdlc / check` runs through
+  # `sdlc ci`, from this repo's own lock, with the same flags `sdlc` passes
+  # (t_mypy, t_pytest). Without them a push here ran nothing, and a broken
+  # assertion and a mypy error each cost a CI round on #318. Host-side, so a
+  # push needs uv, not the image this repo builds.
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy ([tool.mypy] files)
+        entry: uv run --locked --all-extras mypy --show-traceback
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: pytest
+        name: pytest (tests/test_suites.py)
+        entry: uv run --locked --all-extras pytest -p no:cacheprovider -q -rfE -n auto
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      # What CI's test job runs and a push cannot: everything in scripts/self.sh's
+      # test_all needs the image this repo builds, and pre-push never builds one.
+      # Said on every push, so the gap is read rather than assumed closed.
+      - id: ci-only
+        name: CI only (needs the built image)
+        entry: "echo 'not run at push: the shell tests, tests/contract.sh, the four stack tests and `sdlc ci` from the built image; CI runs them'"
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]
+
   # Fleet-owned wiring from crunchtools/gatehouse/examples/pre-commit.yaml per
   # constitution XII. The tags float, with `--pull=newer`, as XV rule 5 asks
   # from v1.60.0 on. They were exact once, because podman's default `missing`
