@@ -85,6 +85,7 @@ class FakeTools(Tools):
         self.trees: dict[str, str] = {}  # commit -> tree, for gated_on_pr
         self.jobs: list[dict] = []  # the jobs of the merged PR head's ci.yml run
         self.runs_status = 200  # what listing the merged PR head's Actions runs answers
+        self.pulls_status = 200  # what listing the pushed commit's pull requests answers
         self.pr_base = BASE_SHA  # the pull request's base.sha, in the event
         self.before: str | None = None  # a push's `before`, in the event
         self.inputs: dict[str, Any] | None = None  # a dispatch's inputs, in the event
@@ -190,7 +191,8 @@ class FakeTools(Tools):
             listed = None if self.pr_files is None else json.dumps(self.pr_files).encode()
             return Response(403, b"") if listed is None else Response(200, listed)
         if method == "GET" and path.endswith("/pulls"):
-            return Response(200, json.dumps(self.prs).encode())
+            listed = self.prs if self.pulls_status == HTTPStatus.OK else {}
+            return Response(self.pulls_status, json.dumps(listed).encode())
         if method == "GET" and "/git/commits/" in path:
             tree = self.trees[path.rpartition("/")[2]]
             return Response(200, json.dumps({"tree": {"sha": tree}}).encode())
@@ -413,6 +415,28 @@ def test_push_gates_when_the_token_may_not_list_actions_runs() -> None:
         rc, plan = go("push", t, files=IMAGE)
     assert rc == 0 and gated(t), plan
     assert "may not read crunchtools/demo's Actions runs (403); no PR evidence" in out.getvalue()
+
+
+def test_push_gates_when_the_token_may_not_list_the_commits_pulls() -> None:
+    # A private repo whose ci.yml predates `pull-requests: read` on check (a2174):
+    # 403, no PR evidence, no release, every gate.
+    for t in (merged("c" * 40), FakeTools(prs=[pr()])):
+        t.pulls_status = 403
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc, plan = go("push", t, files=IMAGE)
+        assert rc == 0 and gated(t) and plan["release"] is None and plan["image"] is False, plan
+        assert (
+            "may not read crunchtools/demo's pull requests (403); no PR evidence" in out.getvalue()
+        )
+
+
+def test_push_other_commits_pulls_failures_are_still_a_2() -> None:
+    for status in (401, 404, 500):
+        t = merged("c" * 40)
+        t.pulls_status = status
+        msg = refusal("push", t, files=IMAGE)
+        assert f"answered {status}" in msg and "/pulls" in msg, (status, msg)
 
 
 def test_push_other_actions_runs_failures_are_still_a_2() -> None:

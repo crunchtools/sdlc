@@ -19,6 +19,11 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- The fleet template's `check` job may read pull requests, and a push whose
+  token may not list the pushed commit's pull requests (a private repo still on
+  the old template) runs every gate and plans no release instead of exiting 2
+  on the 403 (a2174).
+
 - A push to this repository runs the type check and the test suites its CI
   check runs, through `bin/sdlc` and the released image it pins: the pre-push
   stage had no hooks, so a broken test or a mypy error reached CI before anyone
