@@ -756,7 +756,7 @@ def test_k6_blocks_from_the_release_it_names() -> None:
                 err = io.StringIO()
                 with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", err):
                     assert c.main(["check", str(root)]) == c.CANNOT_RUN
-                assert "sdlc's version is unreadable" in err.getvalue(), err.getvalue()
+                assert "version is unreadable" in err.getvalue(), err.getvalue()
 
 
 def test_a_core_error_cannot_run() -> None:
