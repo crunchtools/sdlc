@@ -1264,6 +1264,63 @@ else
 fi
 rm -rf "$STALE"
 
+printf '\n== the first push to an empty remote reviews the whole tree\n\n'
+
+# a2179: an empty remote has no default branch to diff against, so a new repo
+# could only start with SDLC_SKIP. Its base is now the empty tree.
+EMPTY=$(mktemp -d)
+mkdir "$EMPTY/bin"
+for prog in $POSIX_UTILS seq podman; do
+  [ -e "$GITSHIM/$prog" ] && ln -s "$(readlink -f "$GITSHIM/$prog")" "$EMPTY/bin/$prog"
+done
+ln -s "$(command -v git)" "$EMPTY/bin/git"
+(
+  git init -q --bare "$EMPTY/origin.git"
+  git clone -q "$EMPTY/origin.git" "$EMPTY/clone"
+  cd "$EMPTY/clone"
+  git config user.name t; git config user.email t@t
+  git checkout -q -b main
+  printf 'first file\n' > a; git add a; git commit -q -m first
+  printf 'second file\n' > b; git add b; git commit -q -m second
+) >/dev/null 2>&1
+rm -f "$SHIM/gatehouse-stdin"
+log_mark
+( cd "$EMPTY/clone" && PATH="$EMPTY/bin" GATEHOUSE_ENV="$ENVFILE" \
+    PRE_COMMIT_REMOTE_URL=https://github.com/crunchtools/x \
+    sh "$OLDPWD/bin/sdlc" gatehouse-direct ) > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q 'gatehouse over the whole tree' "$RUN/out" \
+    && grep -q '^+first file$' "$SHIM/gatehouse-stdin" 2>/dev/null \
+    && grep -q '^+second file$' "$SHIM/gatehouse-stdin"; then
+  ok "against an empty remote, Gatehouse reviews every commit HEAD holds"
+else
+  bad "an empty remote did not get a whole-tree review (exit $rc)"
+  sed 's/^/       /' "$RUN/out"
+fi
+# The image's secret-scan is handed the empty tree as its base.
+log_mark
+( cd "$EMPTY/clone" && PATH="$EMPTY/bin" sh "$OLDPWD/bin/sdlc" secret-scan ) \
+  > "$RUN/out" 2>&1 || :
+log_since
+if grep -q "SDLC_DEFAULT_BRANCH=$(git hash-object -t tree /dev/null)" "$RUN/podman.log"; then
+  ok "against an empty remote, secret-scan is given the empty tree as its base"
+else
+  bad "secret-scan was not given the empty tree against an empty remote"
+  sed 's/^/       /' "$RUN/out"
+fi
+# A remote that cannot be reached is no evidence it is empty: still a 2.
+( cd "$EMPTY/clone" && git remote set-url origin "$EMPTY/gone.git" \
+    && PATH="$EMPTY/bin" GATEHOUSE_ENV="$ENVFILE" \
+      PRE_COMMIT_REMOTE_URL=https://github.com/crunchtools/x \
+      sh "$OLDPWD/bin/sdlc" gatehouse-direct ) > "$RUN/out" 2>&1 && rc=0 || rc=$?
+if [ "$rc" -eq 2 ] && grep -q 'cannot determine the default branch' "$RUN/out"; then
+  ok "an unreachable remote is still a gate that cannot run, not an empty one"
+else
+  bad "an unreachable remote exited $rc"
+  sed 's/^/       /' "$RUN/out"
+fi
+rm -rf "$EMPTY"
+
 printf '\n== a lane that is not on a CPU\n\n'
 
 # A reviewer waiting on an API is not competing for the machine, so it runs

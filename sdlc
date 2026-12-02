@@ -2848,6 +2848,12 @@ def t_gourmand(s: dict) -> int:
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
+# The tree with nothing in it, in a sha1 and a sha256 repository: what bin/sdlc
+# names as the default branch when the remote is empty (a2179).
+EMPTY_TREES = (
+    "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+)
 
 
 def secret_scan_base() -> str | None:
@@ -2857,7 +2863,8 @@ def secret_scan_base() -> str | None:
     `before`, into a depth-1 tree and passes SDLC_DIFF_BASE. A base CI named
     and git cannot read is a 2, never a pass: a scan with nothing to compare
     is how every repo went unscanned after the cutover (#213). Anywhere else
-    it is where this branch left the default branch, which bin/sdlc names.
+    it is where this branch left the default branch, which bin/sdlc names --
+    or the empty tree, when the remote is empty and every line is new (a2179).
     """
     given = os.environ.get("SDLC_DIFF_BASE", "")
     if given:
@@ -2869,6 +2876,8 @@ def secret_scan_base() -> str | None:
     default = os.environ.get("SDLC_DEFAULT_BRANCH", "")
     if not default:
         return None
+    if default in EMPTY_TREES:
+        return default
     rc, out = run(["git", "merge-base", default, "HEAD"], tee=True)
     if rc != CLEAN:
         cannot(f"no merge base between {default} and HEAD; the branch's changes are unknown")

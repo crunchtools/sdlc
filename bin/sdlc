@@ -495,8 +495,17 @@ default_branch() {
   for _c in origin/main origin/master; do
     git rev-parse --verify --quiet "$_c" >/dev/null 2>&1 && { printf '%s' "$_c"; return; }
   done
+  # a2179: a remote with no refs at all is a repo nobody has pushed to yet, so
+  # it has no default branch. Its first push is the whole tree, and the base is
+  # the empty tree -- a refusal here meant a new repo could only start with
+  # SDLC_SKIP. A remote that cannot be reached, or has refs this clone has not
+  # fetched, is still a gate that cannot run.
+  _refs=$(git ls-remote origin 2>/dev/null) && [ -z "$_refs" ] && { empty_tree; return; }
   die "cannot determine the default branch; no origin/HEAD, origin/main or origin/master"
 }
+
+# The tree with nothing in it, by the id this repository's hash gives it.
+empty_tree() { git hash-object -t tree /dev/null; }
 
 # Gatehouse sends the diff to an external model (OpenRouter). Some seats push
 # Red Hat repos, which must never leave, so in every tier -- push, commit, or
@@ -635,17 +644,28 @@ t_gatehouse() {
   [ -f "$_env" ] || die "$_env is missing; Gatehouse has no API key"
 
   _base=$(default_branch)
-  git fetch --quiet origin "${_base#origin/}" \
-    || die "cannot reach origin to read ${_base#origin/}; the branch diff is unknown"
+  # What to diff, as git's arguments, and the commits that are this branch's.
+  # Against an empty remote both are everything HEAD holds (a2179).
+  if [ "$_base" = "$(empty_tree)" ]; then
+    set -- "$_base" HEAD
+    _commits=HEAD
+    _what="the whole tree (the remote is empty)"
+  else
+    git fetch --quiet origin "${_base#origin/}" \
+      || die "cannot reach origin to read ${_base#origin/}; the branch diff is unknown"
+    set -- "$_base...HEAD"
+    _commits="$_base..HEAD"
+    _what="$_base...HEAD"
+  fi
 
   # 0 is no differences, 1 is differences, anything above is git failing -- which
   # is a gate that could not run, not a gate that found something.
   _rc=0
-  git diff --quiet "$_base...HEAD" || _rc=$?
+  git diff --quiet "$@" || _rc=$?
   case "$_rc" in
     0) printf 'nothing to review: HEAD matches %s\n' "$_base"; return 0 ;;
     1) ;;
-    *) die "git could not compute $_base...HEAD" ;;
+    *) die "git could not compute $_what" ;;
   esac
 
   # a2122: the review must be the branch's own change. The diff sent is never
@@ -653,11 +673,11 @@ t_gatehouse() {
   # is not where the branch left it -- a stale main once sent a 72 KB change as
   # 1.1 MB of other people's work, and each push re-reviewed all of it. Refused
   # here, before any model is paid to read it.
-  _own=$(git log --no-merges --numstat --format= "$_base..HEAD") \
-    || die "git could not list the commits in $_base..HEAD"
+  _own=$(git log --no-merges --numstat --format= "$_commits") \
+    || die "git could not list the commits in $_commits"
   _own=$(printf '%s\n' "$_own" | count_lines)
-  _sent=$(git diff --numstat "$_base...HEAD") \
-    || die "git could not measure $_base...HEAD"
+  _sent=$(git diff --numstat "$@") \
+    || die "git could not measure $_what"
   _sent=$(printf '%s\n' "$_sent" | count_lines)
   [ "$_sent" -le $((_own * 2 + 200)) ] \
     || die "the diff to review is $_sent lines, but this branch's own commits change only $_own; refusing to send someone else's work to Gatehouse (is $_base what this branch was cut from?)"
@@ -683,7 +703,7 @@ t_gatehouse() {
     _keymount="$_keyfile:$_keyfile:ro,z"
   fi
 
-  step "gatehouse over $_base...HEAD"
+  step "gatehouse over $_what"
   # The diff goes in on stdin so the container needs no git credentials and no
   # network to origin. `sdlc-constitution gatehouse` hands a repo on constitution
   # v2 the image's text plus its README section; a v1 repo keeps Gatehouse's own
@@ -691,7 +711,7 @@ t_gatehouse() {
   # --stdin is what makes Gatehouse read it: without it the pipe is ignored and
   # Gatehouse diffs against the container's own idea of main, which is the
   # local branch, however many weeks old (a2122).
-  git diff "$_base...HEAD" | run_in_image ro stdin \
+  git diff "$@" | run_in_image ro stdin \
     --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
 }
 
