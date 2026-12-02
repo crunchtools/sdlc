@@ -742,8 +742,10 @@ def test_k6_blocks_from_the_release_it_names() -> None:
             got, warned = warnings(mcp_server, *own_base)
             assert warned == [] and len(got) == 1 and got[0].startswith("K6: "), (got, warned)
             assert "This warning" not in got[0], got
-            sdlc.write_text('[project]\nversion = "0.26.9"\n')
-            assert len(warnings(mcp_server, *own_base)[1]) == 1
+            # Before the release, its prereleases included, it only warns.
+            for before in ("0.26.9", f"{c.BASE_BLOCKS_IN}-rc.1"):
+                sdlc.write_text(f'[project]\nversion = "{before}"\n')
+                assert len(warnings(mcp_server, *own_base)[1]) == 1, before
             # A repo with no base of its own never needs the version.
             sdlc.unlink()
             assert findings(mcp_server) == []
@@ -756,7 +758,7 @@ def test_k6_blocks_from_the_release_it_names() -> None:
                 err = io.StringIO()
                 with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", err):
                     assert c.main(["check", str(root)]) == c.CANNOT_RUN
-                assert "version is unreadable" in err.getvalue(), err.getvalue()
+                assert "sdlc's own version is unreadable" in err.getvalue(), err.getvalue()
 
 
 def test_a_core_error_cannot_run() -> None:

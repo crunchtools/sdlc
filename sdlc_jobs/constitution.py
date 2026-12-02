@@ -287,10 +287,12 @@ def check_from(root: Path, kind: Kind, report: Report) -> None:
 
 
 def sdlc_release() -> tuple[int, ...]:
-    """The sdlc release this is, from SDLC_PYPROJECT; or the check cannot run."""
+    """The sdlc release this is, from SDLC_PYPROJECT, as (major, minor, patch, final):
+    a prerelease's `final` is 0, so it sorts below its release; or the check cannot run."""
     try:
         version = tomllib.loads(SDLC_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
-        return tuple(int(n) for n in version.split("-")[0].split("."))
+        core_part, pre, _ = version.split("+")[0].partition("-")
+        return (*(int(n) for n in core_part.split(".")), 0 if pre else 1)
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as err:
         raise CannotRunError(
             f"sdlc's own version is unreadable in {SDLC_PYPROJECT}: {err}"
@@ -332,7 +334,7 @@ def check_base_image(root: Path, report: Report) -> None:
         found = core.final_stage(text, strict=False, overrides=core.build_arg_map(settings))
         parent = OWN_IMAGE.match(found[1]) if found else None
         if parent and parent.group(1) in bases - {name}:
-            blocks = sdlc_release() >= tuple(int(n) for n in BASE_BLOCKS_IN.split("."))
+            blocks = sdlc_release() >= (*(int(n) for n in BASE_BLOCKS_IN.split(".")), 1)
             (report.add if blocks else report.warn)(
                 "K6",
                 f"{path} builds FROM {found[1]}, which this repository also publishes: "
