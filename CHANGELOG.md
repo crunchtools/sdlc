@@ -20,7 +20,7 @@ All notable changes to this project are documented here, following
 ### Fixed
 
 - The fleet template's `check` job may read pull requests, and a push whose
-  token may not list the pushed commit's pull requests (a private repo still on
+  token lacks the permission to list the pushed commit's pull requests (a private repo still on
   the old template) runs every gate and plans no release instead of exiting 2
   on the 403 (a2174).
 

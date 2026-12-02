@@ -86,6 +86,7 @@ class FakeTools(Tools):
         self.jobs: list[dict] = []  # the jobs of the merged PR head's ci.yml run
         self.runs_status = 200  # what listing the merged PR head's Actions runs answers
         self.pulls_status = 200  # what listing the pushed commit's pull requests answers
+        self.pulls_said = b'{"message": "Resource not accessible by integration"}'
         self.pr_base = BASE_SHA  # the pull request's base.sha, in the event
         self.before: str | None = None  # a push's `before`, in the event
         self.inputs: dict[str, Any] | None = None  # a dispatch's inputs, in the event
@@ -191,8 +192,10 @@ class FakeTools(Tools):
             listed = None if self.pr_files is None else json.dumps(self.pr_files).encode()
             return Response(403, b"") if listed is None else Response(200, listed)
         if method == "GET" and path.endswith("/pulls"):
-            listed = self.prs if self.pulls_status == HTTPStatus.OK else {}
-            return Response(self.pulls_status, json.dumps(listed).encode())
+            ok = self.pulls_status == HTTPStatus.OK
+            return Response(
+                self.pulls_status, json.dumps(self.prs).encode() if ok else self.pulls_said
+            )
         if method == "GET" and "/git/commits/" in path:
             tree = self.trees[path.rpartition("/")[2]]
             return Response(200, json.dumps({"tree": {"sha": tree}}).encode())
@@ -437,6 +440,11 @@ def test_push_other_commits_pulls_failures_are_still_a_2() -> None:
         t.pulls_status = status
         msg = refusal("push", t, files=IMAGE)
         assert f"answered {status}" in msg and "/pulls" in msg, (status, msg)
+    # A rate limit's 403 is retried, never read as a missing permission.
+    t = FakeTools(prs=[pr()])
+    t.pulls_status, t.pulls_said = 403, b'{"message": "API rate limit exceeded"}'
+    msg = refusal("push", t, files=IMAGE)
+    assert "answered 403" in msg and "rate limit" in msg, msg
 
 
 def test_push_other_actions_runs_failures_are_still_a_2() -> None:

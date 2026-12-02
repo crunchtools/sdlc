@@ -21,6 +21,8 @@ TREE = re.compile(r"[0-9a-f]{40}")
 # template's `pull-requests: read` on `check` (a2174).
 FORBIDDEN = 403
 OK = 200
+# What GitHub says when a token lacks the permission; a rate limit's 403 says otherwise.
+NOT_PERMITTED = b"Resource not accessible by integration"
 
 
 def tree_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> str:
@@ -35,12 +37,13 @@ def tree_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> str:
 def pulls_of(tools: Tools, env: Mapping[str, str], repo: str, sha: str) -> object:
     """The pull requests that hold `sha`; [] when the token may not list them.
 
-    A 403 is no evidence of any pull request: no release, and every gate runs.
-    Any other answer but 200 is still a 2.
+    A 403 for want of the permission is no evidence of any pull request: no release,
+    and every gate runs. Any other answer but 200, a rate limit's 403 among them, is
+    still a 2: retried, not a release silently skipped.
     """
     q = f"/repos/{repo}/commits/{sha}/pulls"
     resp = call(tools, env, "GET", q)
-    if resp.status == FORBIDDEN:
+    if resp.status == FORBIDDEN and NOT_PERMITTED in resp.body:
         print(f"gates: this token may not read {repo}'s pull requests (403); no PR evidence")
         return []
     if resp.status != OK:
