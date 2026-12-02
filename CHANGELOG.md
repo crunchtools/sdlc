@@ -16,6 +16,11 @@ All notable changes to this project are documented here, following
   starts failing in, 0.27.0, and from that release it fails without another
   change: the image now keeps sdlc's pyproject.toml beside its package, so the
   check knows which release it is (a2176).
+- A failing `sdlc` run ends with what failed: each failed check, its status
+  and the last lines of its own output, written to the Actions step summary
+  as well, and the CI check job prints it again as its last lines, after
+  Gourmand. A check's FAILED line used to sit thousands of lines above the
+  end, out of reach of anyone handed only the log's tail (a2175).
 
 ### Fixed
 
