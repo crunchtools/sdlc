@@ -971,6 +971,17 @@ def test_a_failed_check_ends_with_what_failed() -> None:
     ], tail
 
 
+def test_the_kept_summary_is_found_in_a_linked_worktree() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "wt"
+        root.mkdir()
+        assert check.git_dir(root) == root / ".git"
+        (root / ".git").write_text(f"gitdir: {tmp}/main/.git/worktrees/wt\n")
+        assert check.git_dir(root) == Path(tmp) / "main" / ".git" / "worktrees" / "wt"
+        (root / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n")
+        assert check.git_dir(root) == root / "../main/.git/worktrees/wt"
+
+
 def test_a_passing_check_prints_no_failed_summary() -> None:
     t = FakeTools()
     out = io.StringIO()

@@ -206,6 +206,16 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     return rc
 
 
+def git_dir(root: Path) -> Path:
+    """Where `git rev-parse --git-path` resolves in `root`: a linked worktree's `.git` is a file."""
+    dot = root / ".git"
+    if dot.is_file():
+        line = dot.read_text(encoding="utf-8", errors="replace").strip()
+        if line.startswith("gitdir:"):
+            return root / line.removeprefix("gitdir:").strip()
+    return dot
+
+
 def failed_tail(root: Path, commands: Sequence[str], refusals: Sequence[str]) -> None:
     """What failed, again, as this job's last lines.
 
@@ -223,7 +233,7 @@ def failed_tail(root: Path, commands: Sequence[str], refusals: Sequence[str]) ->
         return
     step("what failed")
     for command in commands:
-        kept = root / ".git" / "sdlc" / f"last-{command}.failed"
+        kept = git_dir(root) / "sdlc" / f"last-{command}.failed"
         if kept.is_file():
             print(kept.read_text(encoding="utf-8", errors="replace").strip("\n"), flush=True)
         else:

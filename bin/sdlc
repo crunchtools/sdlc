@@ -869,8 +869,8 @@ key_lines() {          # log -> a check's last lines of output, each one prefixe
     { sub(/.*\r/, "") }
     /^[[:space:]]*$/ || /^[[:space:]]*::/ { next }
     index($0, me) == 1 && / (FAILED|COULD NOT RUN) after [0-9]+s$/ { next }
-    { buf[++c] = substr($0, 1, 200) }
-    END { for (i = (c > n ? c - n + 1 : 1); i <= c; i++) print "  | " buf[i] }'
+    { buf[c++ % n] = substr($0, 1, 200) }
+    END { for (i = (c > n ? c - n : 0); i < c; i++) print "  | " buf[i % n] }'
 }
 
 failed_summary() {     # -> the failed checks, printed last, when any failed
@@ -1391,16 +1391,28 @@ tee_step() {           # log mode payload -> the step's status, shown and kept
     run_step "$2" "$3"
     return
   fi
-  { tee -a "$1" < "$TEE_DIR/fifo"; : > "$TEE_DIR/done"; } &
+  # tee's own pid is kept so a timeout below can stop it.
+  {
+    tee -a "$1" < "$TEE_DIR/fifo" &
+    printf '%s\n' "$!" > "$TEE_DIR/pid"
+    wait "$!"
+    : > "$TEE_DIR/done"
+  } &
+  _tsbg=$!
   _tsrc=0
   run_step "$2" "$3" > "$TEE_DIR/fifo" 2>&1 || _tsrc=$?
   # tee ends when the last writer closes the fifo. Anything the step left
-  # running that still holds it gets five seconds, not a wait forever.
+  # running that still holds it gets five seconds, not a wait forever: then
+  # tee is stopped, so no step leaves one behind.
   _tsn=0
   while [ ! -f "$TEE_DIR/done" ] && [ "$_tsn" -lt 50 ]; do
     sleep 0.1
     _tsn=$((_tsn + 1))
   done
+  if [ ! -f "$TEE_DIR/done" ]; then
+    kill "$(cat "$TEE_DIR/pid" 2>/dev/null)" 2>/dev/null || :
+  fi
+  wait "$_tsbg" 2>/dev/null || :
   rm -rf "$TEE_DIR"
   TEE_DIR=
   return "$_tsrc"

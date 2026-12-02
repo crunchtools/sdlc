@@ -201,6 +201,8 @@ case " \$* " in
   *" plan fail-early "*)
     printf 'early${TAB}main${TAB}image-ro${TAB}noisy-fail\n'
     printf 'later${TAB}main${TAB}image-ro${TAB}after-the-failure\n' ;;
+  *" plan holds-output "*)
+    printf 'holder${TAB}main${TAB}image-ro${TAB}leave-holder\n' ;;
   *" plan lanes-two-step "*)
     printf 'solo${TAB}one${TAB}image-ro${TAB}quiet-ok\n'
     printf 'pair${TAB}two${TAB}image-ro${TAB}step-one\n'
@@ -317,6 +319,8 @@ case "\$_last" in
     printf '%s\n' "\$_last" > "$SHIM/upcase"
     case "\$_last" in go-up-podman) exit 125 ;; go-up-127) exit 127 ;; esac ;;
   rc-one)      printf 'RAN rc-one\n'; exit 1 ;;
+  # A step that leaves a child holding its output open after it has ended.
+  leave-holder) (sleep 12) & printf 'RAN leave-holder\n'; exit 1 ;;
   # Twenty lines of noise, a workflow command, then the line that says why.
   noisy-fail)
     _i=0; while [ "\$_i" -lt 20 ]; do printf 'noise %s\n' "\$_i"; _i=\$((_i + 1)); done
@@ -1135,6 +1139,18 @@ if grep -q '^### sdlc fail-early: FAILED$' "$SUMMARY" \
   ok "the step summary and the kept record carry the same summary"
 else
   bad "the step summary or kept summary is missing: $(cat "$SUMMARY")"
+fi
+# A step that leaves something holding its output gets five seconds, and the
+# tee keeping that output is stopped rather than left behind.
+_t0=$(date +%s)
+rc=0
+PATH="$SHIM" sh bin/sdlc holds-output > "$RUN/out" 2>&1 || rc=$?
+_took=$(( $(date +%s) - _t0 ))
+if [ "$rc" -eq 1 ] && [ "$_took" -lt 11 ] && grep -q '^  | RAN leave-holder$' "$RUN/out" \
+   && ! pgrep -f "tee -a .*s1-holder.log" >/dev/null 2>&1; then
+  ok "a step that holds its output open is waited on for seconds, and leaves no tee"
+else
+  bad "a held output hung the run or left a tee (exit $rc, ${_took}s): $(tail -3 "$RUN/out") [$(pgrep -af "tee -a" | tr "\n" " ")]"
 fi
 : > "$SUMMARY"
 PATH="$SHIM" GITHUB_STEP_SUMMARY=$SUMMARY sh bin/sdlc ci > "$RUN/out" 2>&1 || true
