@@ -1,0 +1,4 @@
+STEP 3/5: RUN git clone https://git.example.com/example/widget-extras.git /src/extras
+Cloning into '/src/extras'...
+fatal: unable to access 'https://git.example.com/example/widget-extras.git/': CONNECT tunnel failed, response 403
+Error: building at STEP "RUN git clone https://git.example.com/example/widget-extras.git /src/extras": exit status 128

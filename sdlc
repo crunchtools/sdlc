@@ -37,18 +37,23 @@ import argparse
 import errno
 import fcntl
 import hashlib
+import http.client
 import importlib
 import itertools
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
 import types
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -563,6 +568,7 @@ RESERVED = (
     "codeql-baseline",
     "scan-rootfs",
     "npm-install",
+    "egress-refused",
 )
 
 
@@ -4000,6 +4006,207 @@ def t_event(job: str | None) -> int:
         cannot(str(exc))
 
 
+# ------------------------------------------------------------ egress refusals
+#
+# A seat reaches the internet only through the Trentina gateway, an HTTPS proxy
+# that answers a CONNECT it will not carry with `403` and an `X-Trentina-Reason`
+# header (and its git route with a `refused by Trentina: <reason>` body). A build
+# that died on one never got its inputs, and a seat reading only "FAILED" chases
+# a bug in code that was fine. So a failed `podman build` log is read here for
+# what to look at first.
+#
+# It is only ever a SUSPICION, and the build stays FAILED. Each tool says "403"
+# its own way, some (curl -f, npm) the way an upstream 403 does, and the log is
+# the build's own output. Asking the gateway again does not settle it either:
+# it denies by default, so it confirms any host a line can name, not that this
+# build reached it. So the lines read are only the failing step's, and a host is
+# named only when the gateway, asked now, denies it: its proxy with its header,
+# or its git route (TRENTINA_GIT_URL) with its body. Without them (CI) nothing
+# is asked and nothing is named.
+
+EGRESS_SUSPECTS = re.compile(
+    r"CONNECT tunnel failed, response 403"  # curl, git (libcurl)
+    r"|Received HTTP code 403 from proxy after CONNECT"  # older curl, git
+    r"|Tunnel connection failed: 403"  # pip, requests, urllib
+    r"|tunnel error: unsuccessful"  # uv (reqwest)
+    r"|\": Forbidden\b"  # podman, buildah, skopeo (Go)
+    r"|curl: \(22\) The requested URL returned error: 403"  # curl -f
+    r"|npm (?:error|ERR!) 403 403 Forbidden"  # npm
+)
+EGRESS_BODY = re.compile(r"refused by Trentina: (\S+)")
+EGRESS_URL = re.compile(r"https?://[^\s'\"<>()\[\]]+")
+EGRESS_POOL_HOST = re.compile(r"host='([^']+)'")  # urllib3's ProxyError
+EGRESS_GIT_ROUTE = re.compile(r"/proxy/git/github/([^/\s'\"]+/[^/\s'\"]+?)(?:\.git)?/?$")
+EGRESS_MAX_PROBES = 20
+EGRESS_LOOKBACK = 3  # lines above a suspect naming no host that may name it
+EGRESS_STEP = re.compile(r"^STEP \d+/\d+: ")  # podman/buildah, opening a step
+EGRESS_HEAD_MAX = 8192  # a CONNECT answer's headers, read no further
+
+
+def egress_hosts(line: str) -> list[str]:
+    """The hosts a log line names, in order."""
+    hosts = [m.group(1) for m in EGRESS_POOL_HOST.finditer(line)]
+    for m in EGRESS_URL.finditer(line):
+        try:
+            host = urllib.parse.urlsplit(m.group(0)).hostname
+        except ValueError:
+            continue
+        if host:
+            hosts.append(host)
+    return list(dict.fromkeys(hosts))
+
+
+def egress_proxy() -> tuple[str, int] | None:
+    """The HTTPS proxy this container was given, as (host, port), or None."""
+    value = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+    if not value:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(value if "://" in value else f"http://{value}")
+        port = parts.port or 80
+    except ValueError:
+        return None
+    return (parts.hostname, port) if parts.hostname else None
+
+
+def egress_bypassed(host: str) -> bool:
+    """True when NO_PROXY sends `host` around the proxy, so it was never refused."""
+    value = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    for raw in (e.strip().lstrip(".").lower() for e in value.split(",")):
+        # An entry may carry a port, `host:443` or `[::1]:443`; a bare IPv6
+        # address has more than one colon and none.
+        entry = raw
+        if raw.startswith("["):
+            entry = raw[1:].partition("]")[0]
+        elif raw.count(":") == 1:
+            entry = raw.partition(":")[0]
+        if entry == "*" or (entry and (host == entry or host.endswith("." + entry))):
+            return True
+    return False
+
+
+def egress_probe(proxy: tuple[str, int], host: str) -> str | None:
+    """The gateway's reason for refusing a CONNECT to `host`, or None.
+
+    None also when the proxy cannot be asked: a probe that fails says nothing
+    about the build, and the build stays a finding.
+    """
+    request = f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode()
+    try:
+        with socket.create_connection(proxy, timeout=5) as conn:
+            conn.sendall(request)
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < EGRESS_HEAD_MAX:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+    except OSError:
+        return None
+    lines = head.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+    if lines[0].split()[1:2] in ([], ["200"]):
+        return None
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "x-trentina-reason":
+            return value.strip() or "refused"
+    return None
+
+
+def egress_route(url: str) -> str | None:
+    """The git route's reason for refusing the repo at `url`, or None.
+
+    Asked only when `url` is under TRENTINA_GIT_URL, the gateway's own git
+    route: a body the build printed, or one from any other server, is not the
+    gateway's word. None also when the route cannot be asked.
+    """
+    gateway = (os.environ.get("TRENTINA_GIT_URL") or "").rstrip("/")
+    if not gateway.startswith(("http://", "https://")) or not url.startswith(gateway + "/"):
+        return None
+    refs = url.rstrip("/") + "/info/refs?service=git-upload-pack"
+    try:
+        with urllib.request.urlopen(refs, timeout=5) as resp:  # noqa: S310 -- http(s), checked above
+            body = resp.read(EGRESS_HEAD_MAX)
+    except urllib.error.HTTPError as exc:
+        body = exc.read(EGRESS_HEAD_MAX)
+    except OSError, ValueError, http.client.HTTPException:
+        # HTTPException: http.client's InvalidURL and BadStatusLine are neither.
+        return None
+    m = EGRESS_BODY.search(body.decode("utf-8", "replace"))
+    return m.group(1) if m else None
+
+
+def egress_suspect_hosts(lines: list[str], i: int) -> list[str]:
+    """The hosts suspect line `i` is about.
+
+    A line naming no host (curl) is about the command just above it, not every
+    host the log ever named.
+    """
+    hosts = egress_hosts(lines[i])
+    for above in reversed(lines[max(0, i - EGRESS_LOOKBACK) : i]):
+        if hosts:
+            break
+        hosts = egress_hosts(above)
+    return hosts
+
+
+def egress_failing_step(lines: list[str]) -> list[str]:
+    """The failing step's output: from the last `STEP n/m:` on, or every line."""
+    starts = [i for i, line in enumerate(lines) if EGRESS_STEP.match(line)]
+    return lines[starts[-1] :] if starts else lines
+
+
+def egress_scan(lines: list[str]) -> tuple[dict[str, str], list[str]]:
+    """({github.com/<repo>: its route URL}, [host]) the suspect lines name.
+
+    Routes stop at EGRESS_MAX_PROBES, each one a request to come.
+    """
+    routes: dict[str, str] = {}
+    named: list[str] = []
+    for i, line in enumerate(lines):
+        if EGRESS_BODY.search(line):
+            # git says what it was fetching on the next line.
+            for url in EGRESS_URL.findall(" ".join(lines[i : i + 2])):
+                if (m := EGRESS_GIT_ROUTE.search(url)) and len(routes) < EGRESS_MAX_PROBES:
+                    routes.setdefault(f"github.com/{m.group(1)}", url)
+        elif EGRESS_SUSPECTS.search(line):
+            named += egress_suspect_hosts(lines, i)
+    return routes, named
+
+
+def egress_refusals(log: str) -> dict[str, str]:
+    """host -> the gateway's reason, for each host the failing step names that
+    the gateway, asked now, denies. Suspects only: never a verdict."""
+    routes, named = egress_scan(egress_failing_step(log.splitlines()))
+    refused: dict[str, str] = {}
+    for repo, url in routes.items():
+        reason = egress_route(url)
+        if reason is not None:
+            refused[repo] = reason
+    proxy = egress_proxy()
+    if proxy is None:
+        return refused
+    candidates = [h for h in dict.fromkeys(named) if h != proxy[0] and not egress_bypassed(h)]
+    for host in candidates[:EGRESS_MAX_PROBES]:
+        reason = egress_probe(proxy, host)
+        if reason is not None:
+            refused.setdefault(host, reason)
+    return refused
+
+
+def t_egress_refused() -> int:
+    """Read a failed build's log on stdin; print `host<TAB>reason` per suspect.
+
+    Prints nothing when the failing step names no host the gateway denies.
+    Always 0 when it could read the log: the launcher only notes what is
+    printed, and the build stays FAILED.
+    """
+    log = sys.stdin.buffer.read().decode("utf-8", "replace")
+    for host, reason in egress_refusals(log).items():
+        print(f"{plain(host, 'egress-refused')}\t{plain(reason, 'egress-refused')}")
+    return CLEAN
+
+
 TOOL_COMMANDS = {
     "tiers": t_tiers,
     "list": t_list,
@@ -4008,6 +4215,7 @@ TOOL_COMMANDS = {
     "scan-rootfs": t_scan_rootfs,
     "pytest-deps": t_pytest_deps,
     "codeql-baseline": t_codeql_baseline,
+    "egress-refused": t_egress_refused,
 }
 
 

@@ -1,0 +1,6 @@
+STEP 1/3: FROM registry.example.com/example/base:latest
+STEP 3/3: RUN curl -fsSL https://archive.example.com/example/widget/4.10.0.tar.gz -o /tmp/x
+curl: (22) The requested URL returned error: 403
+subprocess exited with status 22
+subprocess exited with status 22
+Error: building at STEP "RUN curl -fsSL https://archive.example.com/example/widget/4.10.0.tar.gz -o /tmp/x": exit status 22

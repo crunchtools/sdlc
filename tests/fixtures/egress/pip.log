@@ -1,0 +1,2 @@
+STEP 2/4: RUN pip install https://archive.example.com/example/widget/4.10.0.tar.gz
+pip._vendor.requests.exceptions.ProxyError: HTTPSConnectionPool(host='archive.example.com', port=443): Max retries exceeded with url: /example/widget/4.10.0.tar.gz (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden')))

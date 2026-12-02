@@ -1,0 +1,3 @@
+Cloning into '/src/widget'...
+remote: refused by Trentina: repo_not_listed
+fatal: unable to access 'http://192.0.2.1:8019/proxy/git/github/example/widget.git/': The requested URL returned error: 403

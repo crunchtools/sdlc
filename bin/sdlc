@@ -738,6 +738,7 @@ now_s() { date +%s 2>/dev/null || printf 0; }
 
 SD_LIVE=               # the systemd container a host-systemd step has up
 CMD_TOKEN=             # the open ::stop-commands:: token, on Actions
+BUILD_LOG=             # a host build's output, kept to be read if it fails
 
 on_exit() {            # command -> run however this shell ends, a signal included
   # A signal exits, so that the EXIT trap is the one place cleanup is written
@@ -753,7 +754,14 @@ step_cleanup() {       # -> nothing left up by the step that was running
     podman rm -f -v -t 10 "$SD_LIVE" >/dev/null 2>&1 || :
     SD_LIVE=
   fi
+  drop_build_log
   commands_resume
+}
+
+drop_build_log() {     # -> the kept build log, gone
+  [ -n "$BUILD_LOG" ] || return 0
+  rm -f "$BUILD_LOG" "$BUILD_LOG.rc"
+  BUILD_LOG=
 }
 
 commands_stop() {      # -> on Actions, workflow commands stopped until resumed
@@ -1176,6 +1184,25 @@ systemd_steps() {      # container timeout options probe steps -> 0, 1 or 2
   return 0
 }
 
+egress_note() {        # build-log -> a note naming hosts the gateway denies; no verdict
+  # The image's `sdlc egress-refused` reads the failing step's output and prints
+  # each host it names that the gateway denies now. That is a suspicion, not a
+  # refusal: a deny-by-default gateway denies any host a line can name, so the
+  # build stays FAILED and this only says what to look at first.
+  # Every variable is _eg_-prefixed: shell variables are global.
+  _eg_rc=0
+  _eg_out=$( (run_in_image ro stdin ${TRENTINA_GIT_URL:+-e TRENTINA_GIT_URL} -i "$IMAGE" egress-refused < "$1") 2>/dev/null) || _eg_rc=$?
+  if [ "$_eg_rc" -ne 0 ]; then
+    printf '%s: could not ask whether the gateway refused this build (exit %s); it stays FAILED\n' "$ME" "$_eg_rc" >&2
+    return 0
+  fi
+  [ -n "$_eg_out" ] || return 0
+  printf '\n' >&2
+  printf '%s\n' "$_eg_out" | while IFS=$TAB read -r _eg_host _eg_why; do
+    printf '%s: suspected gateway refusal: %s (the gateway denies it now: %s; this log mentions it)\n' "$ME" "$_eg_host" "$_eg_why" >&2
+  done
+}
+
 run_host() {           # argv [seconds] -> the step's verdict
   # With seconds, the step is a `podman run` that may be a service: run_up
   # judges it by its state.
@@ -1214,13 +1241,23 @@ run_host() {           # argv [seconds] -> the step's verdict
   # Not `_rc`: shell variables are global, and run_serial reads its own after
   # this returns, so a status set here would survive into the caller.
   _hrc=0
-  podman "$@" </dev/null || _hrc=$?
-  # A failed build is a finding: the code does not produce an image. A run
-  # that podman could not start (125-127) never ran, so it is a 2, and so is a
-  # pytest status above 1 (interrupted, usage error, internal error, no tests).
+  if [ "$_sub" = build ]; then
+    # Kept as well as shown, because a failed build is read again below. The
+    # status travels in a file: a pipeline's is its last command's.
+    BUILD_LOG=$(mktemp) || die "cannot create a scratch file for the build log"
+    { podman "$@" </dev/null 2>&1 || echo "$?" > "$BUILD_LOG.rc"; } | tee "$BUILD_LOG"
+    [ ! -s "$BUILD_LOG.rc" ] || _hrc=$(cat "$BUILD_LOG.rc")
+  else
+    podman "$@" </dev/null || _hrc=$?
+  fi
+  # A failed build is a finding: the code does not produce an image. Its log
+  # may also show a download the gateway denies (egress_note), noted beside
+  # the finding and never instead of it. A run that podman could not start
+  # (125-127) never ran, so it is a 2, and so is a pytest status above 1
+  # (interrupted, usage error, internal error, no tests).
   case "$_sub:$_hrc" in
-    *:0) return 0 ;;
-    build:*) return 1 ;;
+    *:0) drop_build_log; return 0 ;;
+    build:*) egress_note "$BUILD_LOG"; drop_build_log; return 1 ;;
     run:1) return 1 ;;
     *) printf '%s: podman %s exited %s; nothing was judged\n' "$ME" "$_sub" "$_hrc" >&2; return 2 ;;
   esac

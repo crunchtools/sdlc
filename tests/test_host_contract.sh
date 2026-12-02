@@ -67,7 +67,7 @@ done
 # stops checking for, and checking for them is the whole job. What this file's
 # own helpers use is irrelevant: they run with the real PATH, not the shim's.
 POSIX_UTILS="sh awk sed tr grep basename dirname nproc cat mktemp rm ln head id
-             cut sleep date wc mkdir"
+             cut sleep date wc mkdir tee"
 for prog in $POSIX_UTILS; do
   if full=$(command -v "$prog" 2>/dev/null); then ln -sf "$full" "$SHIM/$prog"; fi
 done
@@ -150,6 +150,27 @@ case " \$* " in
     sed "s|^LAUNCHED_FROM=\$|LAUNCHED_FROM='\$_last'|" "$PWD/bin/sdlc"
     exit 0 ;;
 esac
+# A host build the gateway starves: with $SHIM/egresscase present, build prints
+# what a refused download looks like and exits 22, unless the case is pass.
+# The gate image's egress-refused is handed that log on stdin, which is kept,
+# and answers as the case says: refuse names a host the gateway denies, none
+# names nothing and crash is podman failing to run it.
+case " \$* " in
+  *" build "*)
+    case "\$(cat "$SHIM/egresscase" 2>/dev/null)" in
+      ""|pass) ;;
+      *) printf 'curl: (22) The requested URL returned error: 403\n'; exit 22 ;;
+    esac ;;
+esac
+case "\$_last" in
+  egress-refused)
+    cat > "$SHIM/egress-stdin"; : > "$SHIM/egress-called"
+    case "\$(cat "$SHIM/egresscase" 2>/dev/null)" in
+      refuse) printf 'archive.example.com${TAB}host_not_listed\n' ;;
+      crash)  exit 125 ;;
+    esac
+    exit 0 ;;
+esac
 case " \$* " in
   *" plan sarif "*)
     # A repo that runs neither CodeQL nor semgrep plans nothing.
@@ -193,6 +214,8 @@ case " \$* " in
   *" plan lanes-budget "*)
     printf 'p${TAB}one${TAB}host${TAB}podman${US}build${US}-t${US}localhost/x:sdlc${US}.\n'
     printf 'q${TAB}two${TAB}image-ro${TAB}quiet-ok\n' ;;
+  *" plan egress-build "*)
+    printf 'egress-build${TAB}main${TAB}host${TAB}podman${US}build${US}-t${US}localhost/x:sdlc${US}.\n' ;;
   *" plan gate-word "*)
     printf 'gate-word${TAB}main${TAB}host${TAB}podman${US}run${US}--rm${US}--${US}@sdlc-image${US}scan-rootfs\n' ;;
   *" plan inject-up "*)
@@ -670,6 +693,57 @@ for case_ in inject-up inject-run inject-comma inject-nodd; do
     bad "$case_ exited $rc: $(grep -E 'privileged|a,b| -x$' "$RUN/podman.log" | tail -1)"
   fi
 done
+
+printf '\n== a build the gateway starves\n\n'
+
+# A host `podman build` that fails is a finding, whatever the image says about
+# its log. A host the gateway denies is a note beside it: a deny-by-default
+# gateway denies any host a log line can name, forged or not, so it is never a
+# verdict. The image answering nothing, or not at all, notes nothing.
+for case_ in refuse:1 none:1 crash:1 pass:0; do
+  name=${case_%:*}; want=${case_#*:}
+  printf '%s\n' "$name" > "$SHIM/egresscase"
+  rm -f "$SHIM/egress-called" "$SHIM/egress-stdin"
+  rc=0
+  PATH="$SHIM" sh bin/sdlc egress-build > "$RUN/out" 2>&1 || rc=$?
+  if [ "$rc" -eq "$want" ]; then
+    ok "a build with egress case $name exits $want"
+  else
+    bad "a build with egress case $name exited $rc, want $want: $(tail -3 "$RUN/out")"
+  fi
+  case "$name" in
+    refuse)
+      if grep -q 'suspected gateway refusal: archive.example.com (the gateway denies it now: host_not_listed; this log mentions it)' "$RUN/out" \
+         && ! grep -q 'COULD NOT RUN\|allowed\|allowlist' "$RUN/out" \
+         && grep -q 'error: 403' "$RUN/out" \
+         && grep -q 'error: 403' "$SHIM/egress-stdin"; then
+        ok "a suspected refusal stays FAILED with a note naming the host, no allowlist advice, its own output, and the log handed to the image"
+      else
+        bad "a suspected refusal said the wrong thing: $(tail -4 "$RUN/out")"
+      fi ;;
+    none|crash)
+      if [ -e "$SHIM/egress-called" ] && ! grep -q 'suspected gateway refusal\|COULD NOT RUN' "$RUN/out" \
+         && grep -q 'error: 403' "$RUN/out"; then
+        ok "a build the image does not call refused stays a finding, with its output"
+      else
+        bad "a $name answer from egress-refused noted something: $(tail -3 "$RUN/out")"
+      fi
+      # podman's 125 is run_in_image's die, a 2, inside the subshell.
+      said=0; grep -q 'could not ask whether the gateway refused this build (exit 2); it stays FAILED' "$RUN/out" || said=$?
+      if { [ "$name" = crash ] && [ "$said" -eq 0 ]; } || { [ "$name" = none ] && [ "$said" -ne 0 ]; }; then
+        ok "an egress-refused that cannot run says so; one that answers nothing does not"
+      else
+        bad "the $name case said the wrong thing about asking the image: $(tail -3 "$RUN/out")"
+      fi ;;
+    pass)
+      if [ ! -e "$SHIM/egress-called" ]; then
+        ok "a passing build never asks the image about egress"
+      else
+        bad "a passing build invoked egress-refused"
+      fi ;;
+  esac
+done
+rm -f "$SHIM/egresscase"
 
 printf '\n== a check deferred to CI\n\n'
 

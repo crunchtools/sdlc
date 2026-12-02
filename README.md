@@ -489,7 +489,9 @@ tests = ["tests/image/"]
 ### Kinds, for a repo's own checks
 
 **`image-build`** — `podman build`, leaving the image at a known tag for the
-next check and for a CI publish step.
+next check and for a CI publish step. A failed build is FAILED. When its
+failing step names a host the Trentina gateway denies, a `suspected gateway
+refusal` note names it beside the finding; the verdict does not change.
 
 | Setting | Type | Default |
 |---|---|---|

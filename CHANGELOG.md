@@ -27,6 +27,18 @@ All notable changes to this project are documented here, following
   image job's smoke check no longer sleeps real seconds in its tests, which took
   them from 3.5 minutes to seconds (a2187).
 
+- A failed container build whose failing step names a host the Trentina
+  gateway denies now carries a `suspected gateway refusal: <host>` note, so a
+  seat can tell a blocked download from broken code. It stays FAILED: the
+  gateway denies by default, so it confirms any host a log line can name, and
+  a note is all a log can support. The launcher hands the failed build's log to
+  the new `sdlc egress-refused`, which reads curl, git, pip, uv, npm and
+  podman's ways of saying 403 in the failing step only, and names a host only
+  when the gateway, asked now, denies it: its proxy with an
+  `X-Trentina-Reason` header, or its git route (`TRENTINA_GIT_URL`) with its
+  body. Probes are deduplicated and capped; with no proxy (CI) nothing is
+  asked (a2164).
+
 ## [0.26.0] - 2026-12-02
 
 ### Changed

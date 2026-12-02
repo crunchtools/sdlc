@@ -1,0 +1,3 @@
+STEP 2/3: RUN curl -fsSL https://downloads.example.org/private/sdk.tgz -o /tmp/sdk.tgz
+curl: (22) The requested URL returned error: 403
+Error: building at STEP "RUN curl -fsSL https://downloads.example.org/private/sdk.tgz -o /tmp/sdk.tgz": exit status 22

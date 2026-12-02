@@ -1,0 +1,4 @@
+STEP 4/6: RUN curl -sSL https://archive.example.com/example/widget/4.10.0.tar.gz -o /tmp/widget.tgz
+curl: (7) CONNECT tunnel failed, response 403
+subprocess exited with status 7
+Error: building at STEP "RUN curl -sSL https://archive.example.com/example/widget/4.10.0.tar.gz -o /tmp/widget.tgz": exit status 7
