@@ -642,6 +642,93 @@ def test_r2_holds_web_applications() -> None:
     assert got == ["R2: Containerfile says 0.0.9, CHANGELOG.md says 1.2.0"], got
 
 
+# K6: rotv's shape, the app built FROM a base the same repo publishes.
+APP_ON_OWN_BASE = """[tool.sdlc]
+repo-kinds = ["web-application"]
+
+[tool.sdlc.image]
+build-args = "BASE_IMAGE=quay.io/crunchtools/x-base:latest\\n"
+
+[[tool.sdlc.images]]
+name = "x-base"
+containerfile = "Containerfile.base"
+"""
+ARG_FROM = (
+    "ARG BASE_IMAGE=quay.io/crunchtools/ubi10-core:latest\n"
+    'FROM ${BASE_IMAGE}\nLABEL version="1.2.0"\n'
+)
+
+
+def warnings(setup, *breaks) -> tuple[list[str], list[str]]:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        setup(root)
+        for b in breaks:
+            b(root)
+        report = c.check(root)
+        return report.findings, report.warnings
+
+
+def test_k6_app_built_on_its_own_base_warns() -> None:
+    config = write("sdlc.toml", APP_ON_OWN_BASE)
+    own_base = (drop("pyproject.toml"), config, write("Containerfile", ARG_FROM))
+    got, warned = warnings(mcp_server, *own_base)
+    assert got == [], got
+    assert len(warned) == 1 and warned[0].startswith(
+        "K6: Containerfile builds FROM quay.io/crunchtools/x-base:latest"
+    ), warned
+    assert f"from sdlc {c.BASE_BLOCKS_IN}" in warned[0], warned
+    # A direct FROM is the same base.
+    direct = write(
+        "Containerfile", 'FROM quay.io/crunchtools/x-base@sha256:00\nLABEL version="1.2.0"\n'
+    )
+    assert len(warnings(mcp_server, *own_base, direct)[1]) == 1
+    # The default base, from another repository, passes.
+    unset = write(
+        "sdlc.toml",
+        APP_ON_OWN_BASE.replace(
+            'build-args = "BASE_IMAGE=quay.io/crunchtools/x-base:latest\\n"', ""
+        ),
+    )
+    assert warnings(mcp_server, *own_base, unset) == ([], [])
+    # Not publishing the root image means no app here is built on it.
+    off = write(
+        "sdlc.toml",
+        APP_ON_OWN_BASE.replace("[tool.sdlc.image]\n", "[tool.sdlc.image]\npublish = false\n"),
+    )
+    assert warnings(mcp_server, *own_base, off) == ([], [])
+    # An app's dev variant, built FROM the app from the same source, may share its repo.
+    dev = APP_ON_OWN_BASE.replace('"x-base"', '"x-dev"').replace(".base", ".dev")
+    variant = (
+        write("sdlc.toml", dev),
+        write("Containerfile.dev", "FROM quay.io/crunchtools/x:latest\n"),
+    )
+    assert warnings(mcp_server, *own_base, *variant) == ([], [])
+    # Any image here built on another of its images is built on a base.
+    images = (
+        APP_ON_OWN_BASE + '\n[[tool.sdlc.images]]\nname = "x-images"\ncontainerfile = "C.images"\n'
+    )
+    on_sibling = (
+        write(
+            "sdlc.toml",
+            images.replace('build-args = "BASE_IMAGE=quay.io/crunchtools/x-base:latest\\n"', ""),
+        ),
+        write("C.images", "FROM quay.io/crunchtools/x-base:1.0\n"),
+    )
+    warned = warnings(mcp_server, *own_base, *on_sibling)[1]
+    assert len(warned) == 1 and warned[0].startswith("K6: C.images builds FROM"), warned
+    # A warning prints but never fails the check (G5).
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mcp_server(root)
+        for b in own_base:
+            b(root)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert c.main(["check", str(root)]) == c.CLEAN
+        assert "WARN K6: " in out.getvalue(), out.getvalue()
+
+
 def test_sdlc_toml_without_pyproject() -> None:
     got = findings(
         mcp_server,
