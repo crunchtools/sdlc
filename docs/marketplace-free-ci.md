@@ -1310,8 +1310,8 @@ the container gates stay in `check`. A repo with more images lists each one:
 
 ```toml
 [[tool.sdlc.images]]
-name = "rotv-base"                 # quay.io/crunchtools/rotv-base
-containerfile = "Containerfile.base"
+name = "rotv-dev"                  # quay.io/crunchtools/rotv-dev
+containerfile = "Containerfile.dev"
 # context = ".", and any [tool.sdlc.image] setting, for this image alone
 ```
 

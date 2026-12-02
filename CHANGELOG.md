@@ -8,6 +8,12 @@ All notable changes to this project are documented here, following
 
 ### Changed
 
+- rotv-base is no longer one of crunchtools/rotv's extra images: it moved to its
+  own repository, crunchtools/rotv-base, so it is published and signed as that
+  repo's own image, and a build FROM it verifies it as that repo's (a2158).
+
+### Changed
+
 - The constitution's R2 holds web-application (K5) repos' version files to the
   CHANGELOG at release, as the pull-request check already did. K5 was exempt
   at release only, so the two checks disagreed about web apps (a2158).
