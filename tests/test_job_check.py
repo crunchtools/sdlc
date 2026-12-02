@@ -25,8 +25,6 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _bootstrap, _core, check
@@ -952,15 +950,17 @@ def test_gourmand_verdict_joins_the_gates() -> None:
         assert launched(t) == ["ci", check.REVIEW]  # a failed gate still gets reviewed
 
 
-def test_a_failed_check_ends_with_what_failed(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_failed_check_ends_with_what_failed() -> None:
     """a2175: the gates' summary is far above the end once Gourmand has printed."""
     t = FakeTools(gate_rc=1)
     t.review_rc = 2
     t.kept = {
         "ci": "\nsdlc: ---- ci: what failed ----\n  | CVE-0000-1\nsdlc: ci FAILED: container-scan\n"
     }
-    rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
-    tail = capsys.readouterr().out.splitlines()[-5:]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
+    tail = out.getvalue().splitlines()[-5:]
     assert rc == 2
     assert tail == [
         "sdlc: ---- ci: what failed ----",
@@ -971,10 +971,12 @@ def test_a_failed_check_ends_with_what_failed(capsys: pytest.CaptureFixture[str]
     ], tail
 
 
-def test_a_passing_check_prints_no_failed_summary(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_passing_check_prints_no_failed_summary() -> None:
     t = FakeTools()
-    rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
-    assert rc == 0 and "what failed" not in capsys.readouterr().out
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
+    assert rc == 0 and "what failed" not in out.getvalue()
 
 
 def test_a_repo_that_skips_gourmand_on_push_is_not_reviewed() -> None:
