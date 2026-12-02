@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- The constitution's R2 holds web-application (K5) repos' version files to the
+  CHANGELOG at release, as the pull-request check already did. K5 was exempt
+  at release only, so the two checks disagreed about web apps (a2158).
+
 ## [0.25.0] - 2026-12-01
 
 ### Changed

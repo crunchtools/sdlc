@@ -630,16 +630,16 @@ def test_skill() -> None:
 
 
 def test_kinds_relax() -> None:
-    # A forked server keeps the upstream license; a web app's tags are deploy markers.
+    # A forked server keeps the upstream license.
     assert findings(mcp_server, kinds('["forked-mcp-server"]'), drop("LICENSE")) == []
-    assert (
-        findings(
-            mcp_server,
-            kinds('["web-application"]'),
-            write("Containerfile", 'FROM x\nLABEL version="0.0.9"\n'),
-        )
-        == []
-    )
+
+
+def test_r2_holds_web_applications() -> None:
+    # A web app's versions agree with its changelog at release like any other kind's.
+    web = (kinds('["web-application"]'),)
+    assert findings(mcp_server, *web) == []
+    got = findings(mcp_server, *web, write("Containerfile", 'FROM x\nLABEL version="0.0.9"\n'))
+    assert got == ["R2: Containerfile says 0.0.9, CHANGELOG.md says 1.2.0"], got
 
 
 def test_sdlc_toml_without_pyproject() -> None:
