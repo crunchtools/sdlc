@@ -759,6 +759,7 @@ now_s() { date +%s 2>/dev/null || printf 0; }
 SD_LIVE=               # the systemd container a host-systemd step has up
 CMD_TOKEN=             # the open ::stop-commands:: token, on Actions
 BUILD_LOG=             # a host build's output, kept to be read if it fails
+TEE_DIR=               # the fifo a kept serial step is writing through
 
 on_exit() {            # command -> run however this shell ends, a signal included
   # A signal exits, so that the EXIT trap is the one place cleanup is written
@@ -775,6 +776,8 @@ step_cleanup() {       # -> nothing left up by the step that was running
     SD_LIVE=
   fi
   drop_build_log
+  [ -z "$TEE_DIR" ] || rm -rf "$TEE_DIR"
+  TEE_DIR=
   commands_resume
 }
 
@@ -824,6 +827,8 @@ state_init() {         # command
   rm -f "$LOGS"/*.log 2>/dev/null || true
   set -f
   PART="$STATE/last-$1.json.part"
+  # A passing run leaves no summary behind, so the one there is this run's.
+  rm -f "$STATE/last-$1.failed" 2>/dev/null || true
   : > "$PART" 2>/dev/null || { PART=; return 0; }
   RECORD_FOR=$1
 }
@@ -863,6 +868,59 @@ record_finish() {      # worst status
     END { printf "\n  ]\n}\n" }
   ' "$PART" > "$STATE/last-$RECORD_FOR.json" 2>/dev/null || true
   rm -f "$PART" 2>/dev/null || true
+}
+
+# A failing run ENDS with what failed. Each check's FAILED line is printed when
+# it fails, which on a long run is thousands of lines above the end, and the
+# readers that matter most are handed only the tail: an agent's failed-job log
+# tool, a CI view cut short (rotv's container-scan FAILED sat at line 5150 of
+# 8787). So the last lines name every failed check with the last lines of its
+# own output, Actions' step summary gets the same, and the text is kept beside
+# the record for the check job, whose own steps print after this.
+KEY_LINES=8
+
+key_lines() {          # log -> a check's last lines of output, each one prefixed
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  # Colour and a progress bar's carriage returns go, and so do this script's
+  # own footers and every `::` line. The prefix keeps a line of the repo's
+  # output from being read as a workflow command when it is printed again.
+  _esc=$(printf '\033')
+  sed "s/${_esc}\[[0-9;]*[A-Za-z]//g" "$1" | awk -v me="$ME: " -v n="$KEY_LINES" '
+    { sub(/.*\r/, "") }
+    /^[[:space:]]*$/ || /^[[:space:]]*::/ { next }
+    index($0, me) == 1 && / (FAILED|COULD NOT RUN) after [0-9]+s$/ { next }
+    { buf[c++ % n] = substr($0, 1, 200) }
+    END { for (i = (c > n ? c - n : 0); i < c; i++) print "  | " buf[i % n] }'
+}
+
+failed_summary() {     # -> the failed checks, printed last, when any failed
+  [ -n "$PART" ] && [ -f "$PART" ] || return 0
+  # Exit 1 found something and 2 could not run. A deferral, a skip and an
+  # advisory finding gate nothing, so they are not failures here either.
+  _fs=$(awk -F'\t' '$2 == 1 || $2 == 2' "$PART")
+  [ -n "$_fs" ] || return 0
+  _fsout="$STATE/last-$RECORD_FOR.failed"
+  _fsnames=$(printf '%s\n' "$_fs" | cut -f1 | tr '\n' ' ')
+  _fsnames=${_fsnames% }
+  {
+    printf '\n%s: ---- %s: what failed ----\n' "$ME" "$RECORD_FOR"
+    printf '%s\n' "$_fs" | while IFS="$TAB" read -r _fsc _fsrc _fssecs _fslog; do
+      printf '%s: %s %s after %ss%s\n' "$ME" "$_fsc" \
+        "$([ "$_fsrc" -eq 2 ] && echo 'COULD NOT RUN' || echo 'FAILED')" "$_fssecs" \
+        "${_fslog:+; full output: $_fslog}"
+      key_lines "$_fslog"
+    done
+    printf '%s: %s FAILED: %s\n' "$ME" "$RECORD_FOR" "$_fsnames"
+  } > "$_fsout" 2>/dev/null || _fsout=
+  [ -n "$_fsout" ] || return 0
+  cat "$_fsout"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  # Backticks are flattened so no line of output closes the fence early.
+  {
+    printf '### sdlc %s: FAILED\n\n```text\n' "$RECORD_FOR"
+    sed '1d; s/`/'"'"'/g' "$_fsout"
+    printf '```\n\n'
+  } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || :
 }
 
 # --------------------------------------------------------------------- the plan
@@ -1342,6 +1400,44 @@ _run_step() {
   esac
 }
 
+tee_step() {           # log mode payload -> the step's status, shown and kept
+  # Through a fifo, so the step still runs in THIS shell: in a pipeline it
+  # would be a subshell, and a `die` in it, or a container it left up, would
+  # never reach this shell's cleanup.
+  TEE_DIR=$(mktemp -d 2>/dev/null) || TEE_DIR=
+  if [ -z "$TEE_DIR" ] || ! mkfifo "$TEE_DIR/fifo" 2>/dev/null; then
+    [ -z "$TEE_DIR" ] || rm -rf "$TEE_DIR"
+    TEE_DIR=
+    run_step "$2" "$3"
+    return
+  fi
+  # tee's own pid is kept so a timeout below can stop it.
+  {
+    tee -a "$1" < "$TEE_DIR/fifo" &
+    printf '%s\n' "$!" > "$TEE_DIR/pid"
+    wait "$!"
+    : > "$TEE_DIR/done"
+  } &
+  _tsbg=$!
+  _tsrc=0
+  run_step "$2" "$3" > "$TEE_DIR/fifo" 2>&1 || _tsrc=$?
+  # tee ends when the last writer closes the fifo. Anything the step left
+  # running that still holds it gets five seconds, not a wait forever: then
+  # tee is stopped, so no step leaves one behind.
+  _tsn=0
+  while [ ! -f "$TEE_DIR/done" ] && [ "$_tsn" -lt 50 ]; do
+    sleep 0.1
+    _tsn=$((_tsn + 1))
+  done
+  if [ ! -f "$TEE_DIR/done" ]; then
+    kill "$(cat "$TEE_DIR/pid" 2>/dev/null)" 2>/dev/null || :
+  fi
+  wait "$_tsbg" 2>/dev/null || :
+  rm -rf "$TEE_DIR"
+  TEE_DIR=
+  return "$_tsrc"
+}
+
 _close_serial() {      # the open check is finished: footer and record
   [ -n "${_scur:-}" ] || return 0
   # Only a PASS prints here. A failure has already said so, at the moment it
@@ -1349,7 +1445,7 @@ _close_serial() {      # the open check is finished: footer and record
   [ "$_scur_rc" -eq 0 ] && printf '\n== %s passed in %ss\n' "$_scur" "$_scur_took"
   [ "$_scur_rc" -eq 4 ] && printf '\n== %s SKIPPED, not judged, after %ss\n' "$_scur" "$_scur_took"
   [ "$_scur_rc" -eq 5 ] && advisory "$_scur" "$_scur_took"
-  record_check "$_scur" "$_scur_rc" "$_scur_took" ""
+  record_check "$_scur" "$_scur_rc" "$_scur_took" "$_scur_log"
   _scur=
 }
 
@@ -1359,6 +1455,7 @@ run_serial() {         # the plan -> its worst step status
   _scur=
   _scur_rc=0
   _scur_took=0
+  _scur_log=
   _sidx=0
   _ifs=$IFS
   IFS='
@@ -1381,10 +1478,20 @@ run_serial() {         # the plan -> its worst step status
       _scur=$_check
       _scur_rc=0
       _scur_took=0
+      # Kept for the failed summary only where nobody is watching: through a
+      # pipe a tool stops treating its output as a terminal, and a person at
+      # one keeps the colour and the progress. `s` keeps it apart from a lane's.
+      _scur_log=
+      [ -t 1 ] || _scur_log=$(check_log "s$_sidx" "$_check")
+      if [ -n "$_scur_log" ]; then : > "$_scur_log" 2>/dev/null || _scur_log=; fi
     fi
     _t0=$(now_s)
     _rc=0
-    run_step "$_mode" "$_payload" || _rc=$?
+    if [ -n "$_scur_log" ]; then
+      tee_step "$_scur_log" "$_mode" "$_payload" || _rc=$?
+    else
+      run_step "$_mode" "$_payload" || _rc=$?
+    fi
     _scur_took=$(( _scur_took + $(now_s) - _t0 ))
     if [ "$_rc" -eq 3 ]; then
       _failed="$_failed $_check"
@@ -1833,6 +1940,7 @@ run_plan() {           # commit | push | ci | <check>
   fi
 
   trap - EXIT HUP INT TERM
+  [ "$_plan_rc" -eq 0 ] || failed_summary
   record_finish "$_plan_rc"
   unpin_hook_index
   return "$_plan_rc"

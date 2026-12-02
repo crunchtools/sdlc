@@ -187,12 +187,58 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     )
     drifted = event_name == "pull_request" and version_refused(root)
     stale = event_name in ("pull_request", "push") and bootstrap_refused(root)
-    rc = max(gates(tools, env, root, skip=skip, base=base), review(tools, env, root))
+    gate_rc = gates(tools, env, root, skip=skip, base=base)
+    review_rc = review(tools, env, root)
+    rc = max(gate_rc, review_rc)
     if frozen or drifted or stale:
         rc = max(rc, FOUND)
     if default_push:
         rescan(tools, env, root, repo)
+    failed_tail(
+        root,
+        [c for c, r in (("ci", gate_rc), (REVIEW, review_rc)) if r != CLEAN],
+        [
+            w
+            for w, hit in (("changelog", frozen), ("version", drifted), ("bootstrap", stale))
+            if hit
+        ],
+    )
     return rc
+
+
+def git_dir(root: Path) -> Path:
+    """Where `git rev-parse --git-path` resolves in `root`: a linked worktree's `.git` is a file."""
+    dot = root / ".git"
+    if dot.is_file():
+        line = dot.read_text(encoding="utf-8", errors="replace").strip()
+        if line.startswith("gitdir:"):
+            return root / line.removeprefix("gitdir:").strip()
+    return dot
+
+
+def failed_tail(root: Path, commands: Sequence[str], refusals: Sequence[str]) -> None:
+    """What failed, again, as this job's last lines.
+
+    `sdlc` ends a failing run with each failed check and its last lines of output,
+    but Gourmand and the rescan print after the gates, so on a long run that is far
+    from the end of this log -- and a reader handed only the tail (an agent's
+    failed-job log tool, a view cut short) never sees it. The launcher keeps the
+    summary beside its record, <git-dir>/sdlc/last-<command>.failed, and a run
+    that passed removes it, so each failed command's is printed here once more.
+    `refusals` are this job's own (changelog, version, bootstrap), whose
+    `::error::` lines lead the log.
+    """
+    names = [f"sdlc {c}" for c in commands] + list(refusals)
+    if not names:
+        return
+    step("what failed")
+    for command in commands:
+        kept = git_dir(root) / "sdlc" / f"last-{command}.failed"
+        if kept.is_file():
+            print(kept.read_text(encoding="utf-8", errors="replace").strip("\n"), flush=True)
+        else:
+            print(f"sdlc {command} failed before it could say which check", flush=True)
+    print(f"check: FAILED: {', '.join(names)}", flush=True)
 
 
 def release_refused(

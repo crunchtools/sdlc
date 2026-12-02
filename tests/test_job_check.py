@@ -72,6 +72,7 @@ class FakeTools(Tools):
         self.calls: list[tuple[str, str, bytes | None]] = []
         self.gate_rc = gate_rc
         self.review_rc = 0  # what the launcher's `gourmand` exits with
+        self.kept: dict[str, str] = {}  # command -> the failed summary its run keeps
         self.prs = prs if prs is not None else []
         self.audit_rc = 0
         self.audit_out: str | None = None  # None: the report for audit_rc
@@ -132,6 +133,10 @@ class FakeTools(Tools):
     ) -> subprocess.CompletedProcess[str]:
         """The launcher's targets: the gates, Gourmand, the SARIF scan, the audit."""
         self.launched.append((argv[1], dict(env or {})))
+        if argv[1] in self.kept:
+            state = Path(self.cwds[-1] or ".") / ".git" / "sdlc"
+            state.mkdir(parents=True, exist_ok=True)
+            (state / f"last-{argv[1]}.failed").write_text(self.kept[argv[1]])
         if argv[1] == "ci":
             return cp(self.gate_rc)
         if argv[1] == check.REVIEW:
@@ -975,6 +980,46 @@ def test_gourmand_verdict_joins_the_gates() -> None:
         rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
         assert rc == want, (gate_rc, review_rc)
         assert launched(t) == ["ci", check.REVIEW]  # a failed gate still gets reviewed
+
+
+def test_a_failed_check_ends_with_what_failed() -> None:
+    """a2175: the gates' summary is far above the end once Gourmand has printed."""
+    t = FakeTools(gate_rc=1)
+    t.review_rc = 2
+    t.kept = {
+        "ci": "\nsdlc: ---- ci: what failed ----\n  | CVE-0000-1\nsdlc: ci FAILED: container-scan\n"
+    }
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
+    tail = out.getvalue().splitlines()[-5:]
+    assert rc == 2
+    assert tail == [
+        "sdlc: ---- ci: what failed ----",
+        "  | CVE-0000-1",
+        "sdlc: ci FAILED: container-scan",
+        "sdlc gourmand failed before it could say which check",
+        "check: FAILED: sdlc ci, sdlc gourmand",
+    ], tail
+
+
+def test_the_kept_summary_is_found_in_a_linked_worktree() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "wt"
+        root.mkdir()
+        assert check.git_dir(root) == root / ".git"
+        (root / ".git").write_text(f"gitdir: {tmp}/main/.git/worktrees/wt\n")
+        assert check.git_dir(root) == Path(tmp) / "main" / ".git" / "worktrees" / "wt"
+        (root / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n")
+        assert check.git_dir(root) == root / "../main/.git/worktrees/wt"
+
+
+def test_a_passing_check_prints_no_failed_summary() -> None:
+    t = FakeTools()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
+    assert rc == 0 and "what failed" not in out.getvalue()
 
 
 def test_a_repo_that_skips_gourmand_on_push_is_not_reviewed() -> None:

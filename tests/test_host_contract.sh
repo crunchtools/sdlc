@@ -67,7 +67,7 @@ done
 # stops checking for, and checking for them is the whole job. What this file's
 # own helpers use is irrelevant: they run with the real PATH, not the shim's.
 POSIX_UTILS="sh awk sed tr grep basename dirname nproc cat mktemp rm ln head id
-             cut sleep date wc mkdir tee"
+             cut sleep date wc mkdir tee mkfifo"
 for prog in $POSIX_UTILS; do
   if full=$(command -v "$prog" 2>/dev/null); then ln -sf "$full" "$SHIM/$prog"; fi
 done
@@ -198,6 +198,11 @@ case " \$* " in
     printf 'w${TAB}one${TAB}image-ro${TAB}after-the-failure\n'
     printf 'y${TAB}two${TAB}image-ro${TAB}other-lane-first\n'
     printf 'z${TAB}two${TAB}image-ro${TAB}other-lane-second\n' ;;
+  *" plan fail-early "*)
+    printf 'early${TAB}main${TAB}image-ro${TAB}noisy-fail\n'
+    printf 'later${TAB}main${TAB}image-ro${TAB}after-the-failure\n' ;;
+  *" plan holds-output "*)
+    printf 'holder${TAB}main${TAB}image-ro${TAB}leave-holder\n' ;;
   *" plan lanes-two-step "*)
     printf 'solo${TAB}one${TAB}image-ro${TAB}quiet-ok\n'
     printf 'pair${TAB}two${TAB}image-ro${TAB}step-one\n'
@@ -314,6 +319,13 @@ case "\$_last" in
     printf '%s\n' "\$_last" > "$SHIM/upcase"
     case "\$_last" in go-up-podman) exit 125 ;; go-up-127) exit 127 ;; esac ;;
   rc-one)      printf 'RAN rc-one\n'; exit 1 ;;
+  # A step that leaves a child holding its output open after it has ended.
+  leave-holder) (sleep 12) & printf 'RAN leave-holder\n'; exit 1 ;;
+  # Twenty lines of noise, a workflow command, then the line that says why.
+  noisy-fail)
+    _i=0; while [ "\$_i" -lt 20 ]; do printf 'noise %s\n' "\$_i"; _i=\$((_i + 1)); done
+    printf '::warning::forged by the repo\n'
+    printf 'CAUSE: the scan found CVE-0000-1\n' >&2; exit 1 ;;
   rc-two)      printf 'RAN rc-two\n'; exit 2 ;;
   rc-three)    printf 'RAN rc-three\n'; exit 3 ;;
   exit-four)   printf 'RAN exit-four\n'; exit 4 ;;
@@ -1086,6 +1098,68 @@ for marker in after-the-failure other-lane-first other-lane-second; do
     bad "$marker was skipped because another check failed"
   fi
 done
+
+printf '\n== a failing run ends with what failed\n\n'
+
+# The FAILED line is printed when a check fails, which on a long run is far
+# above the end, and the readers that matter get only the tail. So the run's
+# last lines name each failed check with its own last lines, and Actions' step
+# summary gets the same (a2175).
+if [ "$(tail -1 "$RUN/out")" = "sdlc: lanes-keeps-going FAILED: x" ] \
+   && grep -q '^  | RAN rc-one$' "$RUN/out"; then
+  ok "a failing lane run ends naming the failed check, with its output"
+else
+  bad "a failing lane run does not end with what failed: $(tail -3 "$RUN/out")"
+fi
+
+SUMMARY=$RUN/step-summary
+: > "$SUMMARY"
+rc=0
+PATH="$SHIM" GITHUB_STEP_SUMMARY=$SUMMARY sh bin/sdlc fail-early > "$RUN/out" 2>&1 || rc=$?
+STATE_DIR=$(git rev-parse --git-path sdlc)
+tail -12 "$RUN/out" > "$RUN/tail"
+if [ "$rc" -eq 1 ] && grep -q 'RAN after-the-failure' "$RUN/out" \
+   && [ "$(tail -1 "$RUN/out")" = "sdlc: fail-early FAILED: early" ] \
+   && grep -q '^sdlc: early FAILED after [0-9]*s; full output: ' "$RUN/tail" \
+   && grep -q '^  | CAUSE: the scan found CVE-0000-1$' "$RUN/tail"; then
+  ok "a sequential run ends with the failed check and the line that says why"
+else
+  bad "a sequential run does not end with what failed (exit $rc): $(tail -5 "$RUN/out")"
+fi
+if [ "$(grep -c '^  | ' "$RUN/tail")" -eq 8 ] && ! grep -q '^  | noise 1[01]$' "$RUN/tail" \
+   && ! grep -q 'forged' "$RUN/tail"; then
+  ok "only a check's last lines are repeated, and never a workflow command"
+else
+  bad "the summary's key lines are wrong: $(grep '^  | ' "$RUN/tail" | tr '\n' ' ')"
+fi
+if grep -q '^### sdlc fail-early: FAILED$' "$SUMMARY" \
+   && grep -q '^  | CAUSE: the scan found CVE-0000-1$' "$SUMMARY" \
+   && grep -q '^sdlc: fail-early FAILED: early$' "$SUMMARY" \
+   && [ "$(tail -n +2 "$STATE_DIR/last-fail-early.failed")" = "$(tail -n 11 "$RUN/out")" ]; then
+  ok "the step summary and the kept record carry the same summary"
+else
+  bad "the step summary or kept summary is missing: $(cat "$SUMMARY")"
+fi
+# A step that leaves something holding its output gets five seconds, and the
+# tee keeping that output is stopped rather than left behind.
+_t0=$(date +%s)
+rc=0
+PATH="$SHIM" sh bin/sdlc holds-output > "$RUN/out" 2>&1 || rc=$?
+_took=$(( $(date +%s) - _t0 ))
+if [ "$rc" -eq 1 ] && [ "$_took" -lt 11 ] && grep -q '^  | RAN leave-holder$' "$RUN/out" \
+   && ! pgrep -f "tee -a .*s1-holder.log" >/dev/null 2>&1; then
+  ok "a step that holds its output open is waited on for seconds, and leaves no tee"
+else
+  bad "a held output hung the run or left a tee (exit $rc, ${_took}s): $(tail -3 "$RUN/out") [$(pgrep -af "tee -a" | tr "\n" " ")]"
+fi
+: > "$SUMMARY"
+PATH="$SHIM" GITHUB_STEP_SUMMARY=$SUMMARY sh bin/sdlc ci > "$RUN/out" 2>&1 || true
+if ! grep -q 'what failed' "$RUN/out" && [ ! -s "$SUMMARY" ] \
+   && [ ! -e "$STATE_DIR/last-ci.failed" ]; then
+  ok "a passing run prints, writes and keeps no failed summary"
+else
+  bad "a passing run printed a failed summary"
+fi
 
 # The CPU budget is for the whole gate, not for each container: two lanes out
 # of a budget of 4 get 2 each, so a laptop running `sdlc ci` is no worse off
