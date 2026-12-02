@@ -1278,7 +1278,7 @@ ln -s "$(command -v git)" "$EMPTY/bin/git"
   git init -q --bare "$EMPTY/origin.git"
   git clone -q "$EMPTY/origin.git" "$EMPTY/clone"
   cd "$EMPTY/clone"
-  git config user.name t; git config user.email t@t
+  git config user.name t; git config user.email t@example.com
   git checkout -q -b main
   printf 'first file\n' > a; git add a; git commit -q -m first
   printf 'second file\n' > b; git add b; git commit -q -m second
@@ -1306,6 +1306,18 @@ if grep -q "SDLC_DEFAULT_BRANCH=$(git hash-object -t tree /dev/null)" "$RUN/podm
   ok "against an empty remote, secret-scan is given the empty tree as its base"
 else
   bad "secret-scan was not given the empty tree against an empty remote"
+  sed 's/^/       /' "$RUN/out"
+fi
+# A remote with a branch this clone has not fetched is not empty: still a 2.
+( cd "$EMPTY/clone" && git push -q origin main:main \
+    && git update-ref -d refs/remotes/origin/main \
+    && PATH="$EMPTY/bin" GATEHOUSE_ENV="$ENVFILE" \
+      PRE_COMMIT_REMOTE_URL=https://github.com/crunchtools/x \
+      sh "$OLDPWD/bin/sdlc" gatehouse-direct ) > "$RUN/out" 2>&1 && rc=0 || rc=$?
+if [ "$rc" -eq 2 ] && grep -q 'cannot determine the default branch' "$RUN/out"; then
+  ok "a remote with refs this clone has not fetched is not taken for an empty one"
+else
+  bad "a non-empty remote with no local refs exited $rc"
   sed 's/^/       /' "$RUN/out"
 fi
 # A remote that cannot be reached is no evidence it is empty: still a 2.
