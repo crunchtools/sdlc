@@ -35,6 +35,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sdlc_jobs import _core as core
 from sdlc_jobs import _tools as tools
 from sdlc_jobs import constitution_checks as rules
 from sdlc_jobs._bump import CONTAINERFILE_VERSION
@@ -97,6 +98,15 @@ VERSION_FILES: tuple[tuple[str, str], ...] = (
     ("src/*/server.py", r'^\s*version\s*=\s*"([^"]+)"'),
     ("package.json", r'^  "version"\s*:\s*"([^"]+)"'),
 )
+# K6, S4: an image that other images build on lives in a repository of its own.
+# The release from which check_base_image fails instead of warning (G5); rotv's
+# base moves to its own repository first (a2158).
+BASE_BLOCKS_IN = "0.27.0"
+# sdlc's own pyproject.toml: the checkout's root, or beside the package in the image
+# (Containerfile). Its version is the release running, which a release PR moves.
+SDLC_PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+OWN_IMAGE = re.compile(r"quay\.io/crunchtools/([a-z0-9]+(?:[._-][a-z0-9]+)*)(?:[:@]|$)")
+
 RELEASED = re.compile(r"^##\s*\[(\d+\.\d+\.\d+)\]", re.MULTILINE)
 RELEASE_VALUE = re.compile(r"\d+\.\d+\.\d+(?:[-+][\w.]+)?")
 
@@ -138,7 +148,8 @@ COVERAGE: dict[str, str] = {
     # Partial rules stay "review" while the rest of the principle is judged:
     # K1's size bound and read-only test, K11's credential literal
     # (constitution_checks). K12's "private" needs the GitHub API, so
-    # it is review with the rest of K12.
+    # it is review with the rest of K12. K6's base in a repository of its own
+    # (check_base_image) warns until BASE_BLOCKS_IN.
     **dict.fromkeys((f"K{n}" for n in range(1, 16)), "review"),
     "G1": "rule",
     "G2": "rule",
@@ -213,9 +224,15 @@ def readme_section(text: str) -> str:
 @dataclass
 class Report:
     findings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # G5: a new check, not yet blocking
 
     def add(self, principle: str, message: str) -> None:
         self.findings.append(f"{principle}: {message}")
+
+    def warn(self, principle: str, message: str) -> None:
+        """Record a finding of a check that does not block yet (G5): it prints, and
+        leaves the exit code alone."""
+        self.warnings.append(f"{principle}: {message}")
 
 
 def check_kinds(root: Path, report: Report) -> list[Kind]:
@@ -267,6 +284,73 @@ def check_from(root: Path, kind: Kind, report: Report) -> None:
     ]
     if not any(re.search(kind.containerfile_from, line) for line in froms):
         report.add(kind.id, f"no Containerfile FROM matches `{kind.containerfile_from}`")
+
+
+def sdlc_release() -> tuple[int, ...]:
+    """The sdlc release this is, from SDLC_PYPROJECT, as (major, minor, patch, final):
+    a prerelease's `final` is 0, so it sorts below its release; or the check cannot run."""
+    try:
+        version = tomllib.loads(SDLC_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
+        core_part, pre, _ = version.split("+")[0].partition("-")
+        return (*(int(n) for n in core_part.split(".")), 0 if pre else 1)
+    except (
+        OSError,
+        tomllib.TOMLDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as err:
+        raise CannotRunError(
+            f"sdlc's own version is unreadable in {SDLC_PYPROJECT}: {err}"
+        ) from err
+
+
+def built_images(root: Path) -> list[tuple[str, object, dict]]:
+    """(name, Containerfile as given, settings) of each image the repo publishes; "" is
+    the root's."""
+    table = sdlc_table(root)
+    image, entries = table.get("image", {}), table.get("images", [])
+    if not isinstance(image, dict) or not isinstance(entries, list):
+        return []
+    out = [
+        (e["name"], e.get("containerfile"), e)
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("name"), str)
+    ]
+    if image.get("publish", True) is not False:
+        own = next((f for f in ("Containerfile", "Dockerfile") if (root / f).is_file()), None)
+        out.insert(0, ("", own, image))
+    return out
+
+
+def check_base_image(root: Path, report: Report) -> None:
+    """K6, S4: no image here is built FROM another `[[tool.sdlc.images]]` image.
+
+    That image is a base, and a base kept beside what is built on it deadlocks:
+    a fix to the base waits on checks that scan its children on the unfixed base,
+    and the base publishes only once they pass. An image built FROM the root image
+    (an app's dev variant) is the same product from the same source, and passes.
+    """
+    images = built_images(root)
+    bases = {name for name, _, _ in images if name}
+    for name, path, settings in images:
+        if not isinstance(path, str) or not (root / path).is_file():
+            continue
+        text = core.containerfile_text(root / path)
+        found = core.final_stage(text, strict=False, overrides=core.build_arg_map(settings))
+        if found is None:
+            continue
+        parent = OWN_IMAGE.match(found[1])
+        if parent and parent.group(1) in bases - {name}:
+            blocks = sdlc_release() >= (*(int(n) for n in BASE_BLOCKS_IN.split(".")), 1)
+            (report.add if blocks else report.warn)(
+                "K6",
+                f"{path} builds FROM {found[1]}, which this repository also publishes: "
+                f"an image others build on lives in a repository of its own, so a fix "
+                f"to it is never held by the images built on it (S4)"
+                + ("" if blocks else f". This warning fails the check from sdlc {BASE_BLOCKS_IN}"),
+            )
 
 
 def check_tests_contain(root: Path, kind: Kind, report: Report) -> None:
@@ -409,6 +493,7 @@ def check(root: Path) -> Report:
     check_changelog(root, report)
     check_release(root, report)
     check_version_sync(root, report)
+    check_base_image(root, report)
     rules.check_locked_install(root, report)
     rules.check_renovate_overrides(root, report)
     ids = {k.id for k in kinds}
@@ -482,9 +567,11 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(context(text, Path(args.text)))
             return CLEAN
         report = check(root)
-    except CannotRunError as err:
+    except (CannotRunError, core.CannotRunError) as err:
         print(f"GATE CANNOT RUN: {err}", file=sys.stderr)
         return CANNOT_RUN
+    for warning in report.warnings:
+        print(f"WARN {warning}")
     for finding in report.findings:
         print(f"FAIL {finding}")
     if report.findings:

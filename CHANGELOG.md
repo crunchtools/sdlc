@@ -6,6 +6,17 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- The constitution check warns (K6, S4) when an image is built FROM another
+  image the same repo publishes, as rotv did with rotv-base. A fix inside such
+  a base waits on the checks of the images built on it, which still scan them on
+  the old base, so the fix can never publish. An image built FROM the repo's own
+  app, such as its dev variant, still passes. The warning names the release it
+  starts failing in, 0.27.0, and from that release it fails without another
+  change: the image now keeps sdlc's pyproject.toml beside its package, so the
+  check knows which release it is (a2176).
+
 ## [0.26.0] - 2026-12-02
 
 ### Changed
