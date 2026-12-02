@@ -51,15 +51,16 @@ repos:
         stages: [pre-commit, pre-merge-commit]
 
   # The type check and the test suites CI's `sdlc / check` runs through
-  # `sdlc ci`, from this repo's own lock, with the same flags `sdlc` passes
-  # (t_mypy, t_pytest). Without them a push here ran nothing, and a broken
-  # assertion and a mypy error each cost a CI round on #318. Host-side, so a
-  # push needs uv, not the image this repo builds.
+  # `sdlc ci`, run here by the same entry point from the released image
+  # IMAGE_TAG pins (C5), against this repo's own lock. Without them a push here
+  # ran nothing, and a broken assertion and a mypy error each cost a CI round
+  # on #318. The released image, not the one this tree builds: pre-push never
+  # builds, and the checks judge the tree, not the image.
   - repo: local
     hooks:
       - id: mypy
         name: mypy ([tool.mypy] files)
-        entry: uv run --locked --all-extras mypy --show-traceback
+        entry: bin/sdlc mypy
         language: system
         pass_filenames: false
         always_run: true
@@ -67,7 +68,7 @@ repos:
 
       - id: pytest
         name: pytest (tests/test_suites.py)
-        entry: uv run --locked --all-extras pytest -p no:cacheprovider -q -rfE -n auto
+        entry: bin/sdlc pytest
         language: system
         pass_filenames: false
         always_run: true
