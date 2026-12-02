@@ -19,6 +19,11 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- The first push to an empty repository runs Gatehouse and the secret scan
+  over the whole tree instead of exiting 2: with no default branch on the
+  remote yet, the base is the empty tree, so a new repo no longer has to start
+  with `SDLC_SKIP`. A remote that cannot be reached still exits 2 (a2179).
+
 - The fleet template's `check` job may read pull requests, and a push whose
   token lacks the permission to list the pushed commit's pull requests (a private repo still on
   the old template) runs every gate and plans no release instead of exiting 2

@@ -463,6 +463,30 @@ def test_the_check_diffs_from_where_the_branch_left_the_default_branch(tmp_path)
         assert sdlc.t_secret_scan({}) == sdlc.CLEAN
 
 
+def test_against_an_empty_remote_the_check_scans_the_whole_tree(tmp_path):
+    # a2179: bin/sdlc names the empty tree when the remote has no branch yet,
+    # so the planted token is found though no commit is its base.
+    with _check(tmp_path) as (sdlc, repo, env, _):
+        empty = _git(repo, env, "hash-object", "-t", "tree", os.devnull).strip()
+        assert empty in sdlc.EMPTY_TREES
+        os.environ["SDLC_DEFAULT_BRANCH"] = empty
+        assert sdlc.t_secret_scan({}) == sdlc.FOUND
+
+
+def test_the_empty_trees_are_what_git_names_in_either_hash(tmp_path):
+    sdlc = _planner()
+    for fmt in ("sha1", "sha256"):
+        repo = tmp_path / fmt
+        subprocess.run(["git", "init", "-q", f"--object-format={fmt}", str(repo)], check=True)
+        empty = subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-t", "tree", os.devnull],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert empty in sdlc.EMPTY_TREES, (fmt, empty)
+
+
 def test_with_no_base_the_check_says_so_and_passes(tmp_path):
     with _check(tmp_path) as (sdlc, *_), contextlib.redirect_stdout(io.StringIO()) as out:
         assert sdlc.t_secret_scan({}) == sdlc.CLEAN
