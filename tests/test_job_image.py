@@ -1973,11 +1973,16 @@ def test_build_args_choose_the_parent_that_is_verified() -> None:
 
 
 def test_a_parent_another_repo_publishes_is_verified_as_that_repo() -> None:
-    t = FakeTools()
-    rc, _ = go(t, "FROM quay.io/crunchtools/rotv-base:latest\n")
-    assert rc == 0, t.log
-    verify = next(a for a in t.argvs if a[:2] == ["cosign", "verify"])
-    assert verify[verify.index("-a") + 1] == "repo=crunchtools/rotv", verify
+    # rotv-dev is one of rotv's extra images; rotv-base has its own repo (a2158).
+    for parent, signer in (
+        ("rotv-dev", "crunchtools/rotv"),
+        ("rotv-base", "crunchtools/rotv-base"),
+    ):
+        t = FakeTools()
+        rc, _ = go(t, f"FROM quay.io/crunchtools/{parent}:latest\n")
+        assert rc == 0, t.log
+        verify = next(a for a in t.argvs if a[:2] == ["cosign", "verify"])
+        assert verify[verify.index("-a") + 1] == f"repo={signer}", verify
 
 
 # ------------------------------------------------------------------ disk (#273)
