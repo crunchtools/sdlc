@@ -1,0 +1,8 @@
+STEP 3/6: LABEL org.opencontainers.image.source=https://source.example.com/example/widget
+STEP 4/6: RUN pip install --no-cache-dir -r requirements.txt
+Collecting numpy==2.1.0 (from -r requirements.txt (line 1))
+  Downloading https://pypi.example.org/packages/numpy-2.1.0.tar.gz (18.9 MB)
+  error: subprocess-exited-with-error
+  × Building wheel for numpy (pyproject.toml) did not run successfully.
+  ERROR: Unknown compiler(s): [['cc'], ['gcc'], ['clang']]
+Error: building at STEP "RUN pip install --no-cache-dir -r requirements.txt": exit status 1
