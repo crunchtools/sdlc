@@ -293,7 +293,14 @@ def sdlc_release() -> tuple[int, ...]:
         version = tomllib.loads(SDLC_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
         core_part, pre, _ = version.split("+")[0].partition("-")
         return (*(int(n) for n in core_part.split(".")), 0 if pre else 1)
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as err:
+    except (
+        OSError,
+        tomllib.TOMLDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as err:
         raise CannotRunError(
             f"sdlc's own version is unreadable in {SDLC_PYPROJECT}: {err}"
         ) from err

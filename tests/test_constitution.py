@@ -746,6 +746,14 @@ def test_k6_blocks_from_the_release_it_names() -> None:
             for before in ("0.26.9", f"{c.BASE_BLOCKS_IN}-rc.1"):
                 sdlc.write_text(f'[project]\nversion = "{before}"\n')
                 assert len(warnings(mcp_server, *own_base)[1]) == 1, before
+            # A version that is not a string cannot be judged either.
+            sdlc.write_text("[project]\nversion = 27\n")
+            raised = ""
+            try:
+                c.sdlc_release()
+            except c.CannotRunError as err:
+                raised = str(err)
+            assert "sdlc's own version is unreadable" in raised, raised
             # A repo with no base of its own never needs the version.
             sdlc.unlink()
             assert findings(mcp_server) == []
