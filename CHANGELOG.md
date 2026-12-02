@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-02
+
 ### Changed
 
 - rotv-base is no longer one of crunchtools/rotv's extra images: it moved to its
