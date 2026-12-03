@@ -21,7 +21,8 @@ to review:
     an env of GITHUB_TOKEN and `image`'s result alone, `check`'s runner, and an
     `if:` that wants check and image to have succeeded and the plan to say `boot`
   - `promote` needs `boot`, its `if:` admits a boot that succeeded (or was skipped
-    with none planned), and its env maps SDLC_BOOT
+    with none planned), and its env maps SDLC_BOOT; it names cosign-signing
+    whenever the plan has an image, the cosign key's only home
   - `write` needs `image` and `boot`, maps their results, and its `if:` holds a
     release back until each succeeded or was skipped with none planned, so no
     vX.Y.Z is tagged without an image (a1667); sdlc's own `write` waits on its
@@ -35,8 +36,8 @@ to review:
     defines them in a different first job. Parsed, they are equal too. `write`
     parses the same but for `needs`, `if` and `env`: sdlc has no `boot` job
   - and of the fleet file: no `uses:` at all, top-level `permissions: {}`,
-    no environment but pypi's, renovate's and pages-signing's (every other
-    secret is an org secret), and every job that holds a secret runs on
+    no environment but pypi's, renovate's, pages-signing's and promote's
+    cosign-signing (every other secret is an org secret), and every job that holds a secret runs on
     crunchtools-uncached only while the variable names exactly that (never the
     cached class), a fork's pull_request_target on ubuntu-latest, and `check`
     and `gate` hold none
@@ -331,6 +332,16 @@ check(
     in promote_if,
     promote_if,
 )
+# An expression, as pages' is: cosign-signing whenever the plan has an image,
+# which is the only time promote runs; the key is in no org or repo secret.
+PROMOTE_ENVIRONMENT = (
+    "${{ fromJSON(needs.check.outputs.result || '{}').image && 'cosign-signing' || '' }}"
+)
+check(
+    "fleet: promote's cosign key is in the cosign-signing environment",
+    fleet["promote"].get("environment") == PROMOTE_ENVIRONMENT,
+    str(fleet["promote"].get("environment")),
+)
 check(
     "fleet: promote's env maps SDLC_BOOT",
     fleet["promote"]["env"].get("SDLC_BOOT") == "${{ needs.boot.result }}",
@@ -465,14 +476,16 @@ check("fleet: pages shares the secret jobs' runner", pages_job.get("runs-on") ==
 
 check("fleet: no `uses:` anywhere", not re.search(r"^\s*-?\s*uses:", fleet_text, re.M))
 check("fleet: top-level permissions are {}", parsed.get("permissions") == {})
-# Every secret is an org secret: no environment to provision in any repo.
-# pypi's names PyPI's trusted publisher and holds no secret; renovate's and
-# pages-signing's each run in one repo, and pages-signing is the GPG key's only home.
+# Every secret but the cosign key is an org secret. pypi's names PyPI's trusted
+# publisher and holds no secret; renovate's and pages-signing's each run in one
+# repo, and pages-signing is the GPG key's only home; cosign-signing is the cosign key's.
 NAMED_ENVIRONMENTS = {"pypi", "renovate", "pages-signing"}
+EXPRESSED_ENVIRONMENTS = {None, PAGES_ENVIRONMENT, PROMOTE_ENVIRONMENT}
 for job_id, job in fleet.items():
     check(
-        f"fleet: {job_id} names no environment but pypi, renovate or pages-signing",
-        job.get("environment") in {None, PAGES_ENVIRONMENT} | NAMED_ENVIRONMENTS,
+        f"fleet: {job_id} names no environment but pypi, renovate, pages-signing or cosign-signing",
+        job.get("environment")
+        in {None, PAGES_ENVIRONMENT, PROMOTE_ENVIRONMENT} | NAMED_ENVIRONMENTS,
         str(job.get("environment")),
     )
     holds = SECRET.search(yaml.safe_dump(job)) or job.get("environment") == "pypi"
