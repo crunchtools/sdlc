@@ -825,6 +825,19 @@ def test_a_pull_request_on_a_base_that_already_broke_the_rule_is_refused() -> No
     assert "Move it to ## [Unreleased]." in out, out
 
 
+def test_a_pull_request_with_no_base_is_still_refused_against_the_tag() -> None:
+    """With no base to diff, the tag alone finds the entry and diffs nothing else."""
+    t = FakeTools()
+    t.base_log = MOVED  # `ls-tree` answers that a commit holds CHANGELOG.md
+    t.tag_log = RELEASED
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "CHANGELOG.md").write_text(MOVED)
+        found = check.pr_refrozen(t, {}, Path(tmp), None)
+    assert found == {"1.2.3": ["- moved by a rebase (#979)"]}, found
+    assert ["git", "show", f"{DEFAULT_TIP}:CHANGELOG.md"] in t.argvs
+    assert not any(a[:2] == ["git", "show"] and a[2].startswith(BASE_SHA) for a in t.argvs)
+
+
 def test_a_pull_request_with_no_changelog_fetches_no_tag() -> None:
     t = FakeTools()
     rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
