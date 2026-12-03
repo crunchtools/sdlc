@@ -38,6 +38,12 @@ All notable changes to this project are documented here, following
   remote yet, the base is the empty tree, so a new repo no longer has to start
   with `SDLC_SKIP`. A remote that cannot be reached still exits 2 (a2179).
 
+- The pypi job's nested `uv build` runs as the checkout's owner. On a GitHub
+  runner the checkout belongs to the runner's user, and the build ran as root
+  with every capability dropped, so it could not create `dist/` (EACCES) and no
+  release reached PyPI from CI; mcp-nagios 0.11.0 and mcp-pcloud 3.4.0 were
+  uploaded by scripts/local-release.sh, whose root-owned checkout hid it (a2245).
+
 - The fleet template's `check` job may read pull requests, and a push whose
   token lacks the permission to list the pushed commit's pull requests (a private repo still on
   the old template) runs every gate and plans no release instead of exiting 2

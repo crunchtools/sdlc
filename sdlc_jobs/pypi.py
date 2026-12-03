@@ -97,6 +97,9 @@ def build(tools: Tools, env: Mapping[str, str], root: Path, version: str, name: 
         cannot(
             "dist/ already exists in the checkout: refusing to publish what the build did not make"
         )
+    # As the checkout's owner: on a runner it is the runner's user, not root, and
+    # root with no capabilities cannot write into a directory it does not own (a2245).
+    owner = root.stat()
     must(
         tools,
         [
@@ -106,6 +109,8 @@ def build(tools: Tools, env: Mapping[str, str], root: Path, version: str, name: 
             "--log-driver=none",
             "--cap-drop=all",
             *no_new_privileges(env, tools.run),
+            "--user",
+            f"{owner.st_uid}:{owner.st_gid}",
             "-v",
             f"{host}:/repo:rw,z",
             "-w",
@@ -114,6 +119,13 @@ def build(tools: Tools, env: Mapping[str, str], root: Path, version: str, name: 
             "/tmp:rw,exec,size=4g,mode=1777",  # noqa: S108 -- inside the nested container
             "-e",
             "HOME=/tmp",
+            # .git is root's, made by fetch_tree; git refuses a repository the user does not own.
+            "-e",
+            "GIT_CONFIG_COUNT=1",
+            "-e",
+            "GIT_CONFIG_KEY_0=safe.directory",
+            "-e",
+            "GIT_CONFIG_VALUE_0=/repo",
             "--entrypoint",
             "uv",
             image,

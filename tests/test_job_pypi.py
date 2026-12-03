@@ -195,6 +195,9 @@ def test_happy_path() -> None:
         build = next(a for a in tools.argvs if a[:2] == ["podman", "run"])
         assert "--cap-drop=all" in build and "/host/ws/ws:/repo:rw,z" in build
         assert "--entrypoint" in build and "imgid" in build
+        st = Path(env["GITHUB_WORKSPACE"]).stat()  # the checkout's owner, never root by default
+        assert build[build.index("--user") + 1] == f"{st.st_uid}:{st.st_gid}"
+        assert "GIT_CONFIG_VALUE_0=/repo" in build
         assert not any(a.startswith("-e") and "TOKEN" in a for a in build)
         assert "/var/run/docker.sock" not in " ".join(build)
         i = tools.publish()
