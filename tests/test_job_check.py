@@ -96,6 +96,7 @@ class FakeTools(Tools):
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
         self.base_log: str | None = None  # CHANGELOG.md at the diff base; None: it has none
+        self.tag_log: str | None = None  # CHANGELOG.md at the newest tag; None: base_log's
         self.pr_files: list[dict] | None = [{"filename": "src/x.py"}]  # None: the API refuses
         self.sarif: dict[str, str] = {}  # what `sdlc sarif` writes, file name -> text
         self.sarif_rc = 0
@@ -178,6 +179,8 @@ class FakeTools(Tools):
         if argv[:2] == ["git", "ls-tree"]:
             return cp(0, "" if self.base_log is None else "CHANGELOG.md\n")
         if argv[:2] == ["git", "show"]:
+            if self.tag_log is not None and argv[2].startswith(DEFAULT_TIP):
+                return cp(0, self.tag_log)  # the tag, which FETCH_HEAD names
             return cp(0, self.base_log or "")
         return cp(0)
 
@@ -789,6 +792,43 @@ def test_a_pull_request_adding_to_a_released_section_is_refused() -> None:
     assert "this pull request adds to ## [1.2.3], which v1.2.3 released" in out, out
     assert "- moved by a rebase (#979). Move it to ## [Unreleased]." in out, out
     assert ["git", "show", f"{BASE_SHA}:CHANGELOG.md"] in t.argvs
+
+
+def test_a_pull_request_whose_base_predates_the_release_is_refused_against_the_tag() -> None:
+    """a2254: trentina's #1010 was opened before v6.37.0 and merged after it.
+
+    Its base had no 6.37.0 section, so the base diff alone saw an Unreleased entry;
+    the merge dropped it under the released heading and the next release refused.
+    Against the tag only the late entry is named, not the ones v1.2.3 shipped.
+    """
+    t = FakeTools()
+    t.base_log = "# Changelog\n\n## [Unreleased]\n\n- shipped\n"
+    t.tag_log = RELEASED
+    rc, out = frozen("pull_request", t, MOVED, ref="refs/pull/1/merge")
+    assert rc == 1 and gated(t), out
+    assert (
+        "this pull request adds to ## [1.2.3], which v1.2.3 released, and a released "
+        "section is frozen: - moved by a rebase (#979). Move it to ## [Unreleased]."
+    ) in out, out
+    fetch = ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", "refs/tags/v1.2.3"]
+    assert fetch in t.argvs and ["git", "show", f"{DEFAULT_TIP}:CHANGELOG.md"] in t.argvs
+
+
+def test_a_pull_request_on_a_base_that_already_broke_the_rule_is_refused() -> None:
+    """a2254: #1005 landed under 6.36.0; every pull request after it diffed clean."""
+    t = FakeTools()
+    t.base_log = MOVED
+    t.tag_log = RELEASED
+    rc, out = frozen("pull_request", t, MOVED, ref="refs/pull/1/merge")
+    assert rc == 1 and gated(t), out
+    assert "adds to ## [1.2.3]" in out and "- moved by a rebase (#979)" in out, out
+    assert "Move it to ## [Unreleased]." in out, out
+
+
+def test_a_pull_request_with_no_changelog_fetches_no_tag() -> None:
+    t = FakeTools()
+    rc, _ = go("pull_request", t, ref="refs/pull/1/merge")
+    assert rc == 0 and not any(a[-1].startswith("refs/tags/") for a in t.argvs)
 
 
 def test_a_pull_request_may_add_to_unreleased_or_an_untagged_section() -> None:
@@ -1452,8 +1492,7 @@ def test_fetch_tree_trusts_only_the_workspace_and_keeps_git_config() -> None:
         ["git", "init"],
         ["git", "remote"],
         ["git", "fetch"],
-        ["git", "checkout"],
-        ["git", "ls-remote"],  # release_tags, for the pull request's frozen sections
+        ["git", "checkout"],  # no CHANGELOG.md here, so no release_tags (a2254)
     ]
     for env in fetched:
         assert env["GIT_CONFIG_COUNT"] == "3"

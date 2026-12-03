@@ -6,6 +6,17 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- `check` on a pull request compares the CHANGELOG with the newest release
+  tag's as well as with the pull request's base, the comparison a release
+  dispatch makes. A pull request opened before a release and merged after it
+  diffed against a base with no section for that release, so its entry, which
+  the merge dropped under the released heading, passed as Unreleased and then
+  blocked the next release (trentina's #1005 and #1010). A base that already
+  carries such an entry fails too. The error names the entry and the fix: move
+  it to `## [Unreleased]` (a2254).
+
 ## [0.26.1] - 2026-12-03
 
 ### Added

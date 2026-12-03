@@ -177,13 +177,8 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         if not touches_image(tools, env, repo, event, extra):
             skip = CONTAINER_GATES
     base = diff_base(tools, env, root, event_name, event)
-    frozen = (
-        event_name == "pull_request"
-        and bool(base)
-        and frozen_refusal(
-            refrozen(tools, env, root, str(base), release_tags(tools, env, root)),
-            "this pull request",
-        )
+    frozen = event_name == "pull_request" and frozen_refusal(
+        pr_refrozen(tools, env, root, base), "this pull request"
     )
     drifted = event_name == "pull_request" and version_refused(root)
     stale = event_name in ("pull_request", "push") and bootstrap_refused(root)
@@ -334,11 +329,31 @@ def frozen_refusal(found: Mapping[str, list[str]], what: str) -> bool:
     return bool(found)
 
 
-def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
-    """`refrozen` for a release: this tree's CHANGELOG against the newest tag's."""
+def pr_refrozen(
+    tools: Tools, env: Mapping[str, str], root: Path, base: str | None
+) -> dict[str, list[str]]:
+    """`refrozen` for a pull request: against its base, and against the newest tag.
+
+    The base alone misses a release cut while the pull request was open: its base
+    predates the release, so an entry a merge drops under the new section reads as
+    added to Unreleased, merges green, and blocks the next release (trentina's
+    #1005 and #1010). The newest tag is what that release dispatch compares with,
+    so the pull request is asked the same question; where both find a section, the
+    tag's entries are the precise ones.
+    """
+    if not (root / CHANGELOG).is_file():
+        return {}
     tags = release_tags(tools, env, root)
+    found = refrozen(tools, env, root, base, tags) if base else {}
+    return {**found, **newest_refrozen(tools, env, root, tags)[1]}
+
+
+def newest_refrozen(
+    tools: Tools, env: Mapping[str, str], root: Path, tags: set[str]
+) -> tuple[str, dict[str, list[str]]]:
+    """The newest of `tags`, and `refrozen` against its CHANGELOG; ("", {}) for no tags."""
     if not tags:
-        return False
+        return "", {}
     newest = max(tags, key=lambda v: tuple(int(p) for p in v.split(".")))
     genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
     must(
@@ -350,7 +365,12 @@ def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> 
     tip = must(tools, ["git", "rev-parse", "FETCH_HEAD"], cwd=str(root), env=genv).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", tip):
         cannot(f"v{newest} resolved to {tip!r}, not a commit sha")
-    found = refrozen(tools, env, root, tip, tags)
+    return newest, refrozen(tools, env, root, tip, tags)
+
+
+def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
+    """`refrozen` for a release: this tree's CHANGELOG against the newest tag's."""
+    newest, found = newest_refrozen(tools, env, root, release_tags(tools, env, root))
     return frozen_refusal(found, f"the default branch since v{newest}")
 
 
