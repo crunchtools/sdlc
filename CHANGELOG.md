@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-03
+
 ### Added
 
 - The constitution check warns (K6, S4) when an image is built FROM another
