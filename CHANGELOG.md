@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-03
+
 ### Fixed
 
 - `check` on a pull request compares the CHANGELOG with the newest release
