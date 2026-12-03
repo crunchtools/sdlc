@@ -971,6 +971,35 @@ def test_a_pull_request_with_no_base_changelog_or_no_tag_is_not_compared() -> No
     assert rc == 0 and not any(a[:2] == ["git", "show"] for a in t.argvs)
 
 
+def test_a_default_push_that_lands_in_a_released_section_turns_main_red() -> None:
+    """a2254: trentina's #1010 passed its check before v6.37.0 and merged after it.
+
+    Its pull request's check never saw the merged tree, so the push asks, gated by
+    that pull request or not, and main is red at once instead of at the next release.
+    """
+    for t in (merged("c" * 40), FakeTools()):
+        rc, out = frozen("push", t, MOVED)
+        assert rc == 1, out
+        assert "the default branch since v1.2.3 adds to ## [1.2.3]" in out, out
+        assert "- moved by a rebase (#979). Move it to ## [Unreleased]." in out, out
+        assert "check: FAILED: changelog" in out, out
+        fetch = ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", "refs/tags/v1.2.3"]
+        assert fetch in t.argvs and ["git", "show", f"{DEFAULT_TIP}:CHANGELOG.md"] in t.argvs
+        assert gated(t) != bool(t.trees), "a push its pull request gated runs no gates"
+
+
+def test_a_default_push_in_order_or_a_topic_push_is_not_refused() -> None:
+    t = merged("c" * 40)
+    rc, out = frozen("push", t, RELEASED)
+    assert rc == 0 and not gated(t) and "::error" not in out, out
+    t = FakeTools()
+    rc, out = frozen("push", t, MOVED, ref="refs/heads/topic")
+    assert rc == 0 and not any(a[-1].startswith("refs/tags/") for a in t.argvs), out
+    t = merged("c" * 40)
+    rc, _ = go("push", t)
+    assert rc == 0 and not any(a[:2] == ["git", "ls-remote"] for a in t.argvs)
+
+
 def test_a_version_dispatch_refuses_an_entry_added_to_a_released_section() -> None:
     """a2017: the release would ship an entry its section says shipped in v1.2.3."""
     t = FakeTools()
