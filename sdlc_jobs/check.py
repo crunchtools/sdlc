@@ -22,10 +22,12 @@ It does four things, in this order, because a failed check still prints its plan
 
 One build per release: the plan says `image` on the release merge, and on the weekly
 or parent rebuild only when a release tagged the commit being rebuilt, so unreleased
-code is never published. A pull request runs the container gates only when it changes
-a Containerfile or a lockfile (IMAGE_INPUTS); its other changes wait for the release
-build. A default-branch push whose tree is the tree its merged pull request passed
-`check` on runs no gates: they already judged these exact bytes.
+code is never published. A `promote_tag` dispatch plans it for that tag's commit, which
+this job gates in place of the default branch's head (sdlc_jobs/_tagged.py). A pull
+request runs the container gates only when it changes a Containerfile or a lockfile
+(IMAGE_INPUTS); its other changes wait for the release build. A default-branch push
+whose tree is the tree its merged pull request passed `check` on runs no gates: they
+already judged these exact bytes.
 
 An exit that is not a verdict (the launcher's 2 or 3, an unreadable digest, an API
 that refused) is a 2. A 3 is "CI will judge it", and here we are CI.
@@ -46,7 +48,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bootstrap, _bump, pages
+from sdlc_jobs import _bootstrap, _bump, _tagged, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -143,6 +145,8 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     """
     if event_name not in EVENTS:
         cannot(f"check runs on {', '.join(EVENTS)}, not {event_name!r}")
+    env = _tagged.pinned(event_name, event, env, tools, planned=False)
+    tag = _tagged.requested(event_name, event)
     root = workspace(env)
     repo = env.get("GITHUB_REPOSITORY", "")
     fetch_tree(tools, env, root, repo)
@@ -150,16 +154,12 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
     )
     cron = event.get("schedule") if event_name == "schedule" else None
-    bare = (
-        event_name == "workflow_dispatch"
-        and env.get("GITHUB_REF")
-        == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
-        and not str((event.get("inputs") or {}).get("version") or "").strip()
-    )
+    bare = is_bare_dispatch(event_name, event, env) and tag is None
     made = make_plan(tools, env, root, default_push, cron)
+    made |= tag_plan(env, root, repo, tag)
     made["pages"] = pages_plan(tools, env, root, now=default_push or bare, cron=cron)
     set_output(env, "result", fit(made))
-    if event_name == "workflow_dispatch" and release_refused(tools, env, event, root):
+    if event_name == "workflow_dispatch" and dispatch_refused(tools, env, event, root, tag):
         return FOUND
 
     if event_name == "schedule":
@@ -289,6 +289,48 @@ def release_refused(
         return True
     print(f"{repo}: no branch {source}; write will make the release commit", flush=True)
     return False
+
+
+def is_bare_dispatch(event_name: str, event: Mapping[str, Any], env: Mapping[str, str]) -> bool:
+    """Whether this is a dispatch from the default branch that names no `version`."""
+    return (
+        event_name == "workflow_dispatch"
+        and env.get("GITHUB_REF")
+        == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
+        and not str((event.get("inputs") or {}).get("version") or "").strip()
+    )
+
+
+def dispatch_refused(
+    tools: Tools, env: Mapping[str, str], event: Mapping[str, Any], root: Path, tag: str | None
+) -> bool:
+    """Whether a dispatch is a release `write` would refuse or a `promote_tag` refused."""
+    return release_refused(tools, env, event, root) or tag_refused(tools, env, root, tag)
+
+
+def tag_plan(env: Mapping[str, str], root: Path, repo: str, tag: str | None) -> dict[str, Any]:
+    """A `promote_tag` dispatch's plan: an image of the tag's commit, which `env` names.
+
+    Empty for any other event.
+    """
+    if tag is None:
+        return {}
+    sha = env.get("GITHUB_SHA", "")
+    return {
+        "image": bool(images(root, repo)),
+        _tagged.INPUT: {"version": _tagged.version_of(tag), "sha": sha},
+    }
+
+
+def tag_refused(tools: Tools, env: Mapping[str, str], root: Path, tag: str | None) -> bool:
+    """Whether a `promote_tag` dispatch is refused (`_tagged.refused`), or has no image."""
+    if tag is None:
+        return False
+    repo = env.get("GITHUB_REPOSITORY", "")
+    if not images(root, repo):
+        print(f"::error::{_tagged.INPUT} {tag} refused: {repo} publishes no image", flush=True)
+        return True
+    return _tagged.refused(tools, env, root, tag)
 
 
 def release_tags(tools: Tools, env: Mapping[str, str], root: Path) -> set[str]:

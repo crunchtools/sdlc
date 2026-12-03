@@ -22,11 +22,13 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _core, _disk, promote
 from sdlc_jobs._core import CannotRunError, Response, Tools
+from sdlc_jobs._github import APP_LOGIN
 from sdlc_jobs.image import FLEET_PUBLIC_KEY
 
 REPO = "crunchtools/demo"
@@ -78,6 +80,12 @@ class FakeTools(Tools):
         self.misdirect: dict[str, str] = {}  # tag -> what a copy to it lands as, over the source
         self.stdin: list[str | None] = []
         self.cwds: list[str | None] = []
+        # What the `promote_tag` dispatch reads from GitHub (sdlc_jobs/_tagged.py).
+        self.activity: list[dict] | None = None  # the ref's activity; None: the App pushed it
+        self.release_author: str | None = None  # the tag's GitHub Release author; None: no Release
+        self.roles: dict[str, str] = {}  # login -> role_name; absent: a 404
+        self.more_tags: list[str] = []  # tag names the repo lists besides release_tags/annotated
+        self.paths: list[str] = []
 
     def run(
         self,
@@ -154,6 +162,9 @@ class FakeTools(Tools):
         if self.api_status is not None:
             return Response(self.api_status, b"{}")
         path = url.removeprefix("https://api.github.com")
+        self.paths.append(path)
+        if (answer := self.tagged(path)) is not None:
+            return answer
         tag_object = f"/repos/{REPO}/git/tags/"
         if path.startswith(tag_object):  # the hop an annotated tag takes to its commit
             sha = path.removeprefix(tag_object)
@@ -170,6 +181,32 @@ class FakeTools(Tools):
             return Response(200, json.dumps({"object": tag}).encode())
         return Response(200, json.dumps({"object": {"type": "commit", "sha": commit}}).encode())
 
+    def tagged(self, path: str) -> Response | None:
+        """The answers a `promote_tag` dispatch asks for beyond the tag's own ref."""
+        root = f"/repos/{REPO}"
+        if path.startswith(f"{root}/activity?ref=refs%2Ftags%2Fv"):
+            version = path.partition("%2Fv")[2].partition("&")[0]
+            events = self.activity
+            if events is None:
+                now = f"tag-{version}" if version in self.annotated else self.release_tags[version]
+                events = [{"after": now, "actor": {"login": APP_LOGIN}}]
+            return Response(200, json.dumps(events).encode())
+        if path.startswith(f"{root}/releases/tags/v"):
+            if self.release_author is None:
+                return Response(404, b"{}")
+            return Response(200, json.dumps({"author": {"login": self.release_author}}).encode())
+        if path.startswith(f"{root}/collaborators/"):
+            role = self.roles.get(path.removeprefix(f"{root}/collaborators/").partition("/")[0])
+            body = {} if role is None else {"role_name": role}
+            return Response(404 if role is None else 200, json.dumps(body).encode())
+        if path.startswith(f"{root}/tags?per_page=100&page="):
+            names = [f"v{v}" for v in (*self.release_tags, *self.annotated)] + self.more_tags
+            page = int(path.rpartition("=")[2])
+            return Response(
+                200, json.dumps([{"name": n} for n in names[(page - 1) * 100 :][:100]]).encode()
+            )
+        return None
+
     def copies(self) -> list[str]:
         return [a[-1].rpartition(":")[2] for a in self.argvs if a[:2] == ["skopeo", "copy"]]
 
@@ -184,17 +221,28 @@ def go(
     plan_version: str | None = None,
     write: str = "success",
     result: dict | None = None,
-    **extra: str,
+    **extra: Any,
 ) -> int:
     planned = plan_version or release
     event_name = extra.pop("event_name", "push")  # the job's event, not an env var
+    promote_tag: str | None = extra.pop("promote_tag", None)  # a dispatch of this tag
+    plan_tag = extra.pop("plan_tag", "auto")  # what check's plan says of it; None: nothing
+    event: dict = {}
+    check: dict = {"image": True, "release": {"version": planned} if planned else None}
+    if promote_tag:  # the dispatch: its head is not the tag's commit, which the job must pin
+        event_name = "workflow_dispatch"
+        event = {"inputs": {"promote_tag": promote_tag}, "repository": {"default_branch": "main"}}
+        extra = {"GITHUB_REF": "refs/heads/main", **extra}
+        version = promote_tag.removeprefix("v")
+        if plan_tag == "auto":
+            plan_tag = {"version": version, "sha": SHA}
+        if plan_tag is not None:
+            check["promote_tag"] = plan_tag
     env = {
         "GITHUB_REPOSITORY": REPO,
-        "GITHUB_SHA": SHA,
+        "GITHUB_SHA": OTHER_SHA if promote_tag else SHA,
         "GITHUB_TOKEN": "tok",
-        "SDLC_CHECK": json.dumps(
-            {"image": True, "release": {"version": planned} if planned else None}
-        ),
+        "SDLC_CHECK": json.dumps(check),
         "SDLC_IMAGE_RESULT": json.dumps(
             result or {"ref": REF, "digest": NEW, "sha": SHA, "tag": f"gated-{SHA}", "parent": ""}
         ),
@@ -208,7 +256,7 @@ def go(
     }
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
         env["RUNNER_TEMP"] = tmp
-        return promote.run(event_name, {}, env, tools=tools)
+        return promote.run(event_name, event, env, tools=tools)
 
 
 def refused(
@@ -218,7 +266,7 @@ def refused(
     plan_version: str | None = None,
     write: str = "success",
     result: dict | None = None,
-    **extra: str,
+    **extra: Any,
 ) -> str:
     """The message of the refusal (exit 2) `promote.run` raises, or a failed assertion."""
     try:
@@ -972,6 +1020,152 @@ def test_a_disk_without_an_image_sbom_is_a_2() -> None:
         msg = str(exc)
     assert "no verified SBOM" in msg, msg
     assert not any(a[:2] == ["cosign", "attest"] and a[-1].endswith(disk) for a in t.argvs)
+
+
+# ------------------------------------------------------------------ promote_tag
+
+TAGGED = {"promote_tag": "v1.2.3"}
+
+
+def tagged_tools() -> FakeTools:
+    """v1.2.3 is at SHA, which is also the commit the image was built from."""
+    t = FakeTools()
+    t.release_tags["1.2.3"] = SHA
+    return t
+
+
+def test_promote_tag_publishes_the_version_and_latest_from_the_tags_commit() -> None:
+    t = tagged_tools()
+    assert go(t, **TAGGED) == 0  # GITHUB_SHA is OTHER_SHA: only the pin makes SHA this run's
+    assert t.tags == {"1.2.3": NEW, "latest": NEW} and t.copies() == ["1.2.3", "latest"]
+    (sign,) = t.signs()
+    assert "version=1.2.3" in {sign[i + 1] for i, a in enumerate(sign) if a == "-a"}
+    assert t.attested == {(NEW, "spdxjson"), (NEW, "slsaprovenance1")}
+    assert f"/repos/{REPO}/git/ref/tags/v1.2.3" in t.paths
+
+
+def test_promote_tag_keeps_the_latest_it_replaces_as_rollback() -> None:
+    t = tagged_tools()
+    t.tags["latest"] = OLD
+    t.labels[OLD] = {"org.opencontainers.image.version": "1.2.2"}
+    assert go(t, **TAGGED) == 0
+    assert t.copies() == ["1.2.3", "rollback-latest", "latest"]
+    assert t.tags["rollback-latest"] == OLD and t.tags["latest"] == NEW
+
+
+def test_promote_tag_through_an_annotated_tag_and_a_maintainer() -> None:
+    t = FakeTools()
+    t.annotated["1.2.3"] = SHA
+    t.activity = [{"after": "tag-1.2.3", "actor": {"login": "scott"}}]
+    t.roles["scott"] = "maintain"
+    assert go(t, **TAGGED) == 0 and t.tags["1.2.3"] == NEW
+    t = tagged_tools()  # a GitHub Release made by an admin counts, and so does the push
+    t.activity = []
+    t.release_author = "scott"
+    t.roles["scott"] = "admin"
+    assert go(t, **TAGGED) == 0 and t.tags["1.2.3"] == NEW
+
+
+def test_promote_tag_a_rerun_with_the_version_already_this_digest_is_a_no_op() -> None:
+    t = tagged_tools()
+    assert go(t, **TAGGED) == 0
+    before = dict(t.tags)
+    t.argvs.clear()
+    assert go(t, **TAGGED) == 0
+    assert t.tags == before and not t.signs() and not t.copies()
+    t = tagged_tools()  # the version is there and latest is not: only latest moves
+    t.tags["1.2.3"] = NEW
+    assert go(t, **TAGGED) == 0 and t.copies() == ["latest"]
+
+
+def test_promote_tag_never_moves_a_version_held_by_another_digest() -> None:
+    t = tagged_tools()
+    t.tags["1.2.3"] = OLD
+    assert "never moved" in refused(t, **TAGGED)
+    assert t.tags["1.2.3"] == OLD
+
+
+def test_promote_tag_refuses_an_image_not_labelled_that_version() -> None:
+    for labelled in ("1.2.4", None):
+        t = tagged_tools()
+        labels = built_labels()
+        if labelled is None:
+            del labels["org.opencontainers.image.version"]
+        else:
+            labels["org.opencontainers.image.version"] = labelled
+        t.labels[NEW] = labels
+        assert "not labelled version 1.2.3" in refused(t, **TAGGED), labelled
+        assert not t.attested and not t.tags
+
+
+def test_promote_tag_refuses_a_tag_no_trusted_account_made() -> None:
+    t = tagged_tools()
+    t.activity = [{"after": SHA, "actor": {"login": "someone"}}]
+    t.roles["someone"] = "write"
+    assert "not the App or a maintainer" in refused(t, **TAGGED)
+    for role in ("read", "triage"):
+        t = tagged_tools()
+        t.activity = [{"after": SHA, "actor": {"login": "someone"}}]
+        t.roles["someone"] = role
+        assert "someone" in refused(t, **TAGGED), role
+    t = tagged_tools()  # a stranger who is no collaborator at all
+    t.activity = [{"after": SHA, "actor": {"login": "stranger"}}]
+    assert "stranger" in refused(t, **TAGGED)
+    t = tagged_tools()  # a trusted pusher does not cover a Release an untrusted one published
+    t.release_author = "someone"
+    t.roles["someone"] = "write"
+    assert "its Release" in refused(t, **TAGGED)
+
+
+def test_promote_tag_refuses_when_nothing_records_who_made_it() -> None:
+    for activity in ([], [{"after": OTHER_SHA, "actor": {"login": APP_LOGIN}}]):
+        t = tagged_tools()  # no push, or only one that set the tag to something it no longer names
+        t.activity = activity
+        assert "nothing records who made" in refused(t, **TAGGED)
+
+
+def test_promote_tag_refuses_a_tag_that_moved_since_check() -> None:
+    t = tagged_tools()
+    t.release_tags["1.2.3"] = OTHER_SHA  # the plan gated SHA; the tag names another commit now
+    assert "check gated" in refused(t, **TAGGED)
+    assert not t.argvs
+
+
+def test_promote_tag_refuses_a_plan_that_does_not_carry_it() -> None:
+    for plan_tag in (None, {"version": "1.2.4", "sha": SHA}, "v1.2.3"):
+        t = tagged_tools()
+        assert "does not name promote_tag" in refused(t, plan_tag=plan_tag, **TAGGED), plan_tag
+        assert not t.argvs
+    t = tagged_tools()  # the right version with no commit gated is no gate at all
+    assert "check gated" in refused(t, plan_tag={"version": "1.2.3"}, **TAGGED)
+    assert not t.argvs
+
+
+def test_promote_tag_and_a_release_in_one_run_is_refused() -> None:
+    t = tagged_tools()
+    assert "in one run" in refused(t, release="1.2.3", **TAGGED)
+    t = tagged_tools()  # the plan alone, with nothing from write, is refused too
+    assert refused(t, plan_version="1.2.3", **TAGGED)
+
+
+def test_promote_tag_leaves_latest_when_a_newer_release_exists() -> None:
+    t = tagged_tools()
+    t.more_tags = ["v1.3.0", "v0.9.0", "not-a-version"]
+    t.tags["latest"] = OLD
+    assert go(t, **TAGGED) == 0
+    assert t.copies() == ["1.2.3"] and t.tags["latest"] == OLD
+    assert "rollback-latest" not in t.tags
+    t = tagged_tools()  # an older tag does not hold it back
+    t.more_tags = ["v1.2.2", "v0.9.0"]
+    assert go(t, **TAGGED) == 0 and t.tags["latest"] == NEW
+
+
+def test_promote_tag_only_from_the_default_branch_and_a_strict_tag() -> None:
+    t = tagged_tools()
+    assert "default branch" in refused(t, GITHUB_REF="refs/heads/other", **TAGGED)
+    for bad in ("v1.2", "1.2.3", "v01.2.3"):
+        t = tagged_tools()
+        assert "not vX.Y.Z" in refused(t, promote_tag=bad), bad
 
 
 def main() -> int:

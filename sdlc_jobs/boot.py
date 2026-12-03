@@ -40,6 +40,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sdlc_jobs import _tagged
 from sdlc_jobs._boot import TIMEOUT, boot_settings
 from sdlc_jobs._core import (
     CLEAN,
@@ -99,11 +100,13 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     SDLC_IMAGE_RESULT (image's output) and RUNNER_ENVIRONMENT. A secret in `env` is a
     2: this job is the one place repo shell meets the socket, so it must hold none.
     """
-    del event  # the job contract passes it; boot reads only the environment
     if event_name not in EVENTS:
         cannot(f"boot does not run on {event_name!r}, only on {', '.join(EVENTS)}")
     if held := sorted(k for k in SECRETS if k not in OWN_TOKENS and env.get(k)):
         cannot(f"boot runs repo shell and must hold no secret; it was given {', '.join(held)}")
+    # A `promote_tag` dispatch boots the tag's commit; event is read for nothing else.
+    # Unplanned: boot gets no plan, and refuses an image result for any other commit.
+    env = _tagged.pinned(event_name, event, env, tools, planned=False)
     repo, sha = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", "")
     if repo.count("/") != 1 or not SHA.fullmatch(sha):
         cannot("GITHUB_REPOSITORY and GITHUB_SHA are required, and the SHA is 40 hex digits")

@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,7 @@ class FakeTools(Tools):
         self.lint_rc = 0  # what `sdlc containerfile-lint` exits
         self.policy: dict | None = None
         self.built_file = ""
+        self.payload: dict = {}  # the event's JSON the job is run with
         self.plan = ""  # the plan `sdlc plan ci` prints; empty is the stock one
         self.ci_skip: set[str] = set()  # checks `sdlc plan ci` leaves out; by name, planned
         self.stdin: list[str | None] = []
@@ -148,6 +150,9 @@ class FakeTools(Tools):
 
         self.packed = f"{'d' * 64} 1234\n"  # what PACK prints
         self.disk_digest: str | None = None  # what the PUSH helper prints; None, the manifest's
+        self.tag_sha: str | None = None  # the commit refs/tags/v1.2.3 names; None, no tag served
+        self.registry_has: set[str] = set()  # X.Y.Z version tags the registry already holds
+        self.probe_err = ""  # what a version tag's `skopeo inspect` says when it is not held
 
     def run(self, argv: list[str], **kw: Unpack[RunOptions]) -> subprocess.CompletedProcess[str]:
         done = self._answer(argv, **kw)
@@ -295,6 +300,10 @@ class FakeTools(Tools):
                 rc = self.verify_rc
             case "inspect" if "--raw" in argv and "@sha256:" in argv[-1]:
                 out = self.image_manifest
+            case "inspect" if re.search(r":\d+\.\d+\.\d+$", argv[-1]):  # promote_tag's probe
+                if argv[-1].rsplit(":", 1)[1] in self.registry_has:
+                    return cp(0, PUSHED + "\n")
+                return cp(1, "", self.probe_err or "manifest unknown")
             case "inspect" if f"{OWN}:gated-" in argv[-1] or f"{OWN}-base:gated-" in argv[-1]:
                 out = self.landed
             case "inspect":
@@ -306,6 +315,9 @@ class FakeTools(Tools):
     ) -> Response:
         del method, headers, payload
         self.http_calls.append(url)
+        if self.tag_sha is not None and url.endswith(f"/repos/{REPO}/git/ref/tags/v1.2.3"):
+            doc = {"object": {"type": "commit", "sha": self.tag_sha}}
+            return Response(200, json.dumps(doc).encode())
         raise AssertionError(f"image called the API: {url}")
 
     def pushed(self) -> bool:
@@ -364,7 +376,10 @@ def go(
         try:
             with contextlib.redirect_stdout(log):
                 rc = image.run(
-                    event, {}, {k: v for k, v in env.items() if v is not None}, tools=tools
+                    event,
+                    dict(tools.payload),
+                    {k: v for k, v in env.items() if v is not None},
+                    tools=tools,
                 )
         finally:
             tools.log = log.getvalue()
@@ -2276,6 +2291,68 @@ def test_git_and_sdlc_trust_the_mounted_workspace() -> None:
         n = int(env["GIT_CONFIG_COUNT"]) - 1
         assert env[f"GIT_CONFIG_KEY_{n}"] == "safe.directory"
         assert Path(env[f"GIT_CONFIG_VALUE_{n}"]).name == "ws"  # the workspace, never `*`
+
+
+TAG_SHA = "fedcba9876543210fedcba9876543210fedcba98"  # a release tag's commit, not the head
+DISPATCH = {"inputs": {"promote_tag": "v1.2.3"}, "repository": {"default_branch": "main"}}
+
+
+def promote_go(t: FakeTools, *, said: str = TAG_SHA) -> tuple[int, dict | None]:
+    """A promote_tag dispatch of the default branch, check's plan naming `said` for the tag."""
+    plan = {"promote_tag": {"version": "1.2.3", "sha": said}}
+    extra = {"GITHUB_REF": "refs/heads/main", "SDLC_CHECK": json.dumps(plan)}
+    t.payload = DISPATCH
+    return go(t, QUAY_PARENT, event="workflow_dispatch", extra=extra)
+
+
+def promote_refused(t: FakeTools, *, said: str = TAG_SHA) -> str:
+    """The message of the refusal (exit 2) a promote_tag dispatch raises."""
+    try:
+        promote_go(t, said=said)
+    except CannotRunError as exc:
+        return str(exc)
+    raise AssertionError("expected a refusal (exit 2)")
+
+
+def test_a_promote_tag_dispatch_builds_the_tags_commit() -> None:
+    t = FakeTools()
+    t.tag_sha = TAG_SHA
+    rc, result = promote_go(t)
+    assert rc == 0, t.log
+    assert result is not None
+    assert result["sha"] == TAG_SHA and result["tag"] == f"gated-{TAG_SHA}", result
+    assert SHA not in json.dumps(result)
+    assert t.built() and t.pushed()
+    probe = next(a for a in t.argvs if a[:2] == ["skopeo", "inspect"] and a[-1].endswith(":1.2.3"))
+    assert probe[-1] == f"docker://{OWN}:1.2.3" and "--authfile" in probe
+    assert t.argvs.index(probe) < t.argvs.index(t.build_argv())  # asked before anything is built
+
+
+def test_a_promote_tag_already_in_the_registry_is_refused_before_a_build() -> None:
+    t = FakeTools()
+    t.tag_sha = TAG_SHA
+    t.registry_has = {"1.2.3"}
+    rc, result = promote_go(t)
+    assert rc == 1 and result is None, t.log
+    assert f"::error::promote_tag refused: {OWN}:1.2.3 is already promoted" in t.log
+    assert not t.built() and not t.pushed()
+
+
+def test_a_promote_tag_probe_that_fails_for_another_reason_is_a_refusal() -> None:
+    t = FakeTools()
+    t.tag_sha = TAG_SHA
+    t.probe_err = "unauthorized: authentication required"
+    msg = promote_refused(t)
+    assert "cannot read" in msg and "unauthorized" in msg, msg
+    assert not t.built() and not t.pushed()
+
+
+def test_a_promote_tag_the_plan_gated_at_another_commit_is_refused() -> None:
+    t = FakeTools()
+    t.tag_sha = TAG_SHA
+    msg = promote_refused(t, said=SHA)  # check gated the head; the tag names another commit
+    assert "check gated" in msg, msg
+    assert not t.built() and not t.pushed()
 
 
 def main() -> int:

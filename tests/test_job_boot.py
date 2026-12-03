@@ -20,14 +20,14 @@ import json
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Unpack, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _core, boot
-from sdlc_jobs._core import NNP, TIMED_OUT, CannotRunError, RunOptions, Tools
+from sdlc_jobs._core import NNP, TIMED_OUT, CannotRunError, Response, RunOptions, Tools
 
 
 def no_container_id(mountinfo: str = "") -> str:
@@ -41,6 +41,7 @@ _core.own_container_id = no_container_id
 
 REPO = "crunchtools/demo"
 SHA = "0123456789abcdef0123456789abcdef01234567"
+TAG_SHA = "fedcba9876543210fedcba9876543210fedcba98"  # a release tag's commit, not the head
 DIGEST = "sha256:" + "a" * 64
 REF = "quay.io/crunchtools/demo"
 LIMIT = 42
@@ -66,11 +67,23 @@ class FakeTools(Tools):
         self.socket = True  # whether the job container has the runner's socket mounted
         self.inherited = False  # the socket comes by --volumes-from, as podman lists it
         self.image = SELF  # the job's own image, as inspect reports it
+        self.event: dict = {}  # the event payload the job is run with
         self.log = io.StringIO()  # what the job printed, in order with the argvs
         self.marks: list[tuple[int, str]] = []  # (argv count, printed text) at each shell
         self.apparmor = ""  # what `podman info` says of .Host.Security.AppArmorEnabled
         self.policies: list[dict] = []  # the policy each skopeo copy was given, read at the call
         self.loaded = DIGEST  # the digest the engine reports for the loaded image
+        self.tag_sha = TAG_SHA  # the commit refs/tags/v1.2.3 names
+        self.http_calls: list[str] = []
+
+    def http(
+        self, method: str, url: str, headers: Mapping[str, str], payload: bytes | None = None
+    ) -> Response:
+        del method, headers, payload
+        self.http_calls.append(url)
+        assert url.endswith(f"/repos/{REPO}/git/ref/tags/v1.2.3"), url
+        doc = {"object": {"type": "commit", "sha": self.tag_sha}}
+        return Response(200, json.dumps(doc).encode())
 
     def run(self, argv: list[str], **kw: Unpack[RunOptions]) -> subprocess.CompletedProcess[str]:
         env, stream, timeout = kw.get("env"), kw.get("stream"), kw.get("timeout")
@@ -170,7 +183,7 @@ def go(
         out = io.StringIO()
         sys.stdout = tools.log = out  # the fake reads what was printed so far
         try:
-            rc = boot.run(event_name, {}, env, tools=tools)
+            rc = boot.run(event_name, tools.event, env, tools=tools)
         finally:
             sys.stdout = sys.__stdout__
         return rc, out.getvalue(), ws
@@ -633,6 +646,32 @@ def test_stop_commands_surround_the_shell() -> None:
 def test_boot_does_not_run_on_another_event() -> None:
     msg = refused(FakeTools(), CONTRACT, event_name="issues")
     assert "'issues'" in msg, msg
+
+
+DISPATCH = {"inputs": {"promote_tag": "v1.2.3"}, "repository": {"default_branch": "main"}}
+
+
+def test_a_promote_tag_dispatch_boots_the_tags_commit() -> None:
+    t = FakeTools()
+    t.event = DISPATCH
+    result = {**MERGE, "sha": TAG_SHA, "tag": f"gated-{TAG_SHA}"}
+    rc, out, _ = go(
+        t, CONTRACT, event_name="workflow_dispatch", result=result,
+        GITHUB_REF="refs/heads/main",
+    )  # fmt: skip
+    assert rc == 0, out
+    assert t.http_calls and t.shells() == ["make contract"]
+
+
+def test_a_promote_tag_dispatch_refuses_an_image_built_at_the_dispatch_head() -> None:
+    t = FakeTools()
+    t.event = DISPATCH
+    msg = refused(
+        t, CONTRACT, event_name="workflow_dispatch", result=MERGE,
+        GITHUB_REF="refs/heads/main",
+    )  # fmt: skip
+    assert "not this run's commit" in msg and SHA in msg, msg
+    assert not t.shells()
 
 
 def main() -> int:

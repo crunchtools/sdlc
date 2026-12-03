@@ -270,6 +270,22 @@ check(
     dispatch_inputs.get("includes") == {"type": "string"}
     and fleet["write"]["env"].get("SDLC_INCLUDES") == "${{ inputs.includes }}",
 )
+check(
+    "fleet: a dispatch's optional promote_tag is a string input",
+    dispatch_inputs.get("promote_tag") == {"type": "string"},
+    str(dispatch_inputs),
+)
+check("fleet: write's if: has !inputs.promote_tag", "!inputs.promote_tag" in write_if, write_if)
+check(
+    "fleet: renovate's if: has !inputs.promote_tag",
+    "!inputs.promote_tag" in str(fleet["renovate"]["if"]),
+    str(fleet["renovate"]["if"]),
+)
+check(
+    "fleet: image reads check's plan as SDLC_CHECK",
+    fleet["image"]["env"].get("SDLC_CHECK") == "${{ needs.check.outputs.result }}",
+    str(fleet["image"]["env"]),
+)
 # Outside the two triage events, the only way in is through a successful check.
 triage, _, planned = write_if.partition(CHECK_OK)
 check("fleet: write's if: requires a successful check outside triage", bool(planned), write_if)
@@ -405,6 +421,52 @@ check(
 check(
     "fleet: write still runs on pull_request_target with image and boot skipped",
     runs_write(write_if, "pull_request_target", {}, "skipped", "skipped"),
+)
+
+# promote_tag: a dispatch publishes an existing tag's image; no release PR, no write.
+TAGGED = {"image": True, "boot": True, "promote_tag": {"version": "1.2.3", "sha": "f" * 40}}
+tagged_ctx = event(
+    "workflow_dispatch",
+    **{
+        "inputs.promote_tag": "v1.2.3",
+        "needs.check.result": "success",
+        "needs.check.outputs.result": json.dumps(TAGGED),
+        "needs.image.result": "success",
+        "needs.boot.result": "success",
+        "needs.write.result": "skipped",
+    },
+)
+for job_id, want in (
+    ("check", True),
+    ("image", True),
+    ("boot", True),
+    ("promote", True),
+    ("write", False),
+    ("pages", False),
+):
+    check(
+        f"fleet: a promote_tag dispatch {'runs' if want else 'does not run'} {job_id}",
+        bool(evaluate(str(fleet[job_id]["if"]), tagged_ctx)) is want,
+    )
+check(
+    "fleet: a promote_tag dispatch runs promote without a boot the plan did not ask for",
+    bool(
+        evaluate(
+            str(fleet["promote"]["if"]),
+            {
+                **tagged_ctx,
+                "needs.check.outputs.result": json.dumps({**TAGGED, "boot": False}),
+                "needs.boot.result": "skipped",
+            },
+        )
+    ),
+)
+check(
+    "fleet: a promote_tag dispatch does not run renovate, even in the constitution",
+    not evaluate(
+        str(fleet["renovate"]["if"]),
+        {**tagged_ctx, "github.repository": "crunchtools/constitution"},
+    ),
 )
 
 # assets: a release's package files, with the job's own token and no stored secret.

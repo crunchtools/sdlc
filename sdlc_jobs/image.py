@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sdlc_jobs import _disk as disk_mod
-from sdlc_jobs import _prs
+from sdlc_jobs import _prs, _tagged
 from sdlc_jobs._boot import Boot, boot_gate, boot_settings
 from sdlc_jobs._core import (
     BOOT_JOB,
@@ -102,6 +102,8 @@ RH_REKOR = "/etc/pki/sigstore/REKOR-signing-key"
 sleep: Callable[[float], None] = time.sleep  # the suites make it instant
 US = "\x1f"  # the plan's argv separator
 SHA = re.compile(r"[0-9a-f]{40}")
+# What skopeo says of a tag that does not exist, as promote.py reads it.
+MANIFEST_UNKNOWN = re.compile(r"manifest unknown|not found|no such|name unknown", re.IGNORECASE)
 GATES = ("container-smoke", "container-scan", "bootc-lint")
 IMAGE_CHECKS = ("container-build", "container-smoke", "container-scan")
 BOOTC_CHECKS = ("container-build", "container-scan", "bootc-lint")  # the bootc stack's
@@ -173,6 +175,7 @@ class Job:
     bootc: bool = False  # the plan has bootc-lint: build OCI
     tree: str = ""  # the git tree of `sha`, stamped as a label
     event: str = ""
+    promote_tag: str = ""  # the X.Y.Z a `promote_tag` dispatch publishes, "" for none
     nnp: list[str] = field(default_factory=lambda: [NNP])  # [] on an AppArmor engine
     disks: dict[str, Disk] = field(default_factory=dict)  # image name -> the disk it declares
 
@@ -205,9 +208,11 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     (a fake in the suites). Raises CannotRunError, which is exit 2, when an input is
     malformed, the parent does not verify, or a step that is not a gate fails.
     """
-    del event  # the job contract passes it; image reads only the environment
     if event_name not in EVENTS:
         cannot(f"image does not run on {event_name!r}, only on {', '.join(EVENTS)}")
+    # A `promote_tag` dispatch builds the tag's commit; event is read for nothing else.
+    env = _tagged.pinned(event_name, event, env, tools, planned=True)
+    tag = _tagged.requested(event_name, event)
     repo = env.get("GITHUB_REPOSITORY", "")
     sha = env.get("GITHUB_SHA", "")
     if repo.count("/") != 1 or not SHA.fullmatch(sha):
@@ -249,6 +254,7 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         safe_directory(job.child_env, root)
     )  # git and `sdlc` in the workspace: #157
     job.event = event_name
+    job.promote_tag = _tagged.version_of(tag) if tag else ""
     try:
         job.tree = job.must(["git", "rev-parse", "HEAD^{tree}"]).strip()
         return build_and_push(job)
@@ -287,6 +293,8 @@ def build_and_push(job: Job) -> int:
     finds something stops the run there: nothing after it is built or pushed.
     """
     login(job)
+    if job.promote_tag and published(job):
+        return FOUND
     plan: dict[str, tuple[str, str]] | None = None
     found = False
     for img in job.images:
@@ -302,6 +310,29 @@ def build_and_push(job: Job) -> int:
             return FOUND
     hand_on(job)
     return CLEAN
+
+
+def published(job: Job) -> bool:
+    """Does an image already hold the version a `promote_tag` dispatch would publish?
+
+    Asked before anything is built: promote would refuse to move the tag anyway, and
+    a build is the expensive half of the run.
+    """
+    found = False
+    for img in job.images:
+        target = f"docker://{img.ref}:{job.promote_tag}"
+        argv = ["skopeo", "inspect", "--authfile", str(job.auth), "--format", "{{.Digest}}"]
+        proc = job.run([*argv, target])
+        if proc.returncode == 0:
+            print(
+                f"::error::{_tagged.INPUT} refused: {img.ref}:{job.promote_tag} is already "
+                f"promoted ({proc.stdout.strip()}); a version tag is never moved",
+                flush=True,
+            )
+            found = True
+        elif not MANIFEST_UNKNOWN.search(proc.stderr or ""):
+            cannot(f"cannot read {img.ref}:{job.promote_tag}: {(proc.stderr or '').strip()}")
+    return found
 
 
 def hand_on(job: Job) -> None:
