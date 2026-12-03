@@ -154,21 +154,12 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
     )
     cron = event.get("schedule") if event_name == "schedule" else None
-    bare = (
-        event_name == "workflow_dispatch"
-        and env.get("GITHUB_REF")
-        == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
-        and not str((event.get("inputs") or {}).get("version") or "").strip()
-        and tag is None
-    )
+    bare = is_bare_dispatch(event_name, event, env) and tag is None
     made = make_plan(tools, env, root, default_push, cron)
-    if tag is not None:
-        made |= tag_plan(env, root, repo, tag)
+    made |= tag_plan(env, root, repo, tag)
     made["pages"] = pages_plan(tools, env, root, now=default_push or bare, cron=cron)
     set_output(env, "result", fit(made))
-    if event_name == "workflow_dispatch" and (
-        release_refused(tools, env, event, root) or tag_refused(tools, env, root, tag)
-    ):
+    if event_name == "workflow_dispatch" and dispatch_refused(tools, env, event, root, tag):
         return FOUND
 
     if event_name == "schedule":
@@ -300,8 +291,30 @@ def release_refused(
     return False
 
 
-def tag_plan(env: Mapping[str, str], root: Path, repo: str, tag: str) -> dict[str, Any]:
-    """A `promote_tag` dispatch's plan: an image of the tag's commit, which `env` names."""
+def is_bare_dispatch(event_name: str, event: Mapping[str, Any], env: Mapping[str, str]) -> bool:
+    """Whether this is a dispatch from the default branch that names no `version`."""
+    return (
+        event_name == "workflow_dispatch"
+        and env.get("GITHUB_REF")
+        == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
+        and not str((event.get("inputs") or {}).get("version") or "").strip()
+    )
+
+
+def dispatch_refused(
+    tools: Tools, env: Mapping[str, str], event: Mapping[str, Any], root: Path, tag: str | None
+) -> bool:
+    """Whether a dispatch is a release `write` would refuse or a `promote_tag` refused."""
+    return release_refused(tools, env, event, root) or tag_refused(tools, env, root, tag)
+
+
+def tag_plan(env: Mapping[str, str], root: Path, repo: str, tag: str | None) -> dict[str, Any]:
+    """A `promote_tag` dispatch's plan: an image of the tag's commit, which `env` names.
+
+    Empty for any other event.
+    """
+    if tag is None:
+        return {}
     sha = env.get("GITHUB_SHA", "")
     return {
         "image": bool(images(root, repo)),
