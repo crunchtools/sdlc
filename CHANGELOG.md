@@ -16,6 +16,12 @@ All notable changes to this project are documented here, following
   blocked the next release (trentina's #1005 and #1010). A base that already
   carries such an entry fails too. The error names the entry and the fix: move
   it to `## [Unreleased]` (a2254).
+- `check` on a push to the default branch compares the CHANGELOG with the
+  newest release tag's too, even when the merged pull request's gates stand in
+  for its own. A pull request checked before a release and merged after it was
+  never checked on the merged tree, so an entry that landed under the released
+  section only failed at the next release dispatch; main now turns red on the
+  push itself, with the same fix in the error (a2254).
 
 ## [0.26.1] - 2026-12-03
 

@@ -166,19 +166,27 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         # The weekly run rescans what is already on the default branch: new queries
         # and new semgrep rules find old code, which no pull request will revisit.
         return scan(tools, env, root, repo, strict=True) if made["weekly"] else CLEAN
+    # A pull request checked before a release and merged after it can land an entry
+    # under the released section; its own check never saw that tree. The push asks
+    # the release's question at once, gated or not, so main turns red now and not
+    # at the next release dispatch (a2254).
+    landed = default_push and since_release_refrozen(tools, env, root)
     if default_push and gated_on_pr(tools, env, repo):
         # The pull request's gates judged this tree; the scan only keeps the Security
         # tab current, so nothing it says, a 2 included, holds the release (see `rescan`).
         rescan(tools, env, root, repo)
-        return CLEAN
+        if landed:
+            failed_tail(root, [], ["changelog"])
+        return FOUND if landed else CLEAN
     skip: tuple[str, ...] = ()
     if event_name == "pull_request":
         extra = pr_build_paths(image_settings(root, repo))
         if not touches_image(tools, env, repo, event, extra):
             skip = CONTAINER_GATES
     base = diff_base(tools, env, root, event_name, event)
-    frozen = event_name == "pull_request" and frozen_refusal(
-        pr_refrozen(tools, env, root, base), "this pull request"
+    frozen = landed or (
+        event_name == "pull_request"
+        and frozen_refusal(pr_refrozen(tools, env, root, base), "this pull request")
     )
     drifted = event_name == "pull_request" and version_refused(root)
     stale = event_name in ("pull_request", "push") and bootstrap_refused(root)
@@ -369,7 +377,9 @@ def newest_refrozen(
 
 
 def since_release_refrozen(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
-    """`refrozen` for a release: this tree's CHANGELOG against the newest tag's."""
+    """`refrozen` for a release or a default-branch push: against the newest tag's CHANGELOG."""
+    if not (root / CHANGELOG).is_file():
+        return False
     newest, found = newest_refrozen(tools, env, root, release_tags(tools, env, root))
     return frozen_refusal(found, f"the default branch since v{newest}")
 
