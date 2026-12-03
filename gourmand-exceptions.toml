@@ -416,3 +416,52 @@ justification = """
   silhouette of most short Python functions, with no line, call or \
   identifier in common. There is no helper to extract.
 """
+
+# The same blind spot as GitHub above: Desk and Reach are built in gate.main,
+# an entry point `sdlc event` calls, which no production module imports.
+[[exceptions]]
+check = "DC004-dead_structs"
+path = "sdlc_jobs/_scott_rules.py"
+classification = "gourmand_bug"
+justification = """
+  Desk is constructed in sdlc_jobs/gate.py's main whenever a test has not \
+  handed one in: `reach.desk or Desk(env)`. gate.main is an entry point \
+  `sdlc event` dispatches to by name, so no production module imports it and \
+  the class looks test-only. It is the only way the gate reaches the Desk.
+"""
+
+[[exceptions]]
+check = "DC004-dead_structs"
+path = "sdlc_jobs/gate.py"
+classification = "gourmand_bug"
+justification = """
+  Reach is constructed in gate.main on every run (`reach or Reach()`), which \
+  `sdlc event` dispatches to by name, so no production module imports it and \
+  the class looks test-only. It carries the job's GitHub client, clock and \
+  Desk, so a test can hand in fakes through one argument.
+"""
+
+# Shape matches, not copies: short guard-then-return runs with no line, call or
+# identifier in common.
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/_scott_rules.py"
+classification = "gourmand_bug"
+justification = """
+  judge (compares the fenced passages of a file's two sides), Desk.token \
+  (mints an OIDC token) and Desk.ask (one GET, maybe one POST to the Desk) \
+  are matched with each other, renovate's Job.discover and _bump's \
+  release_edits on a silhouette of a few guards, assignments and returns. \
+  They share no call, identifier or line; the HTTP they do need is already \
+  the shared GitHub client.
+"""
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/_bump.py"
+classification = "gourmand_bug"
+justification = """
+  release_edits (the files a release of a version rewrites) is matched with \
+  _scott_rules' Desk.ask (asks the Desk about one head) on a run of guards and \
+  returns. Neither reads, calls or names anything the other does.
+"""

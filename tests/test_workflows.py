@@ -561,6 +561,12 @@ for label, ctx, want in key_routes:
     check(f"fleet: ai's model keys on {label} are {sorted(want)}", got == want, str(sorted(got)))
 for job_id in ("check", "gate"):
     check(f"fleet: {job_id} holds no secret", not SECRET.search(yaml.safe_dump(fleet[job_id])))
+# gate: its token comments and re-runs; its OIDC token asks the Desk about Scott's rules.
+check(
+    "fleet: gate's permissions are exactly read, PR and actions writes, and id-token",
+    fleet["gate"].get("permissions")
+    == {"contents": "read", "pull-requests": "write", "actions": "write", "id-token": "write"},
+)
 # check: the one job a fork's PR runs, and the only one on our runners.
 check_if, check_runner = str(fleet["check"]["if"]), str(fleet["check"]["runs-on"])
 admitted = {

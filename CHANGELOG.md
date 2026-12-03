@@ -6,6 +6,19 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- `gate`, the required check, now also asks **scott-rules**: a pull request
+  that edits a line inside a fenced Scott rule (`<!-- scott-rule -->` …
+  `<!-- /scott-rule -->` in Markdown, `# scott-rule` … `# /scott-rule`
+  elsewhere), adds or removes a marker, or touches a file marked
+  `scott-rule: whole-file` (deletion and rename included) fails with "Waiting
+  on Scott's approval of a rule change" until the Ashigaru Desk holds Scott's
+  approval of that exact head. The job asks the Desk with its own Actions OIDC
+  token, so the fleet file's `gate` gains `id-token: write`; a repo whose
+  ci.yml predates it passes unprotected changes and fails a protected one
+  closed. A Desk that cannot be reached fails closed too, as exit 2 (a2265).
+
 ## [0.27.0] - 2026-12-03
 
 ### Fixed

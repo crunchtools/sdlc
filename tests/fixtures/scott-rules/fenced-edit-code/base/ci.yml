@@ -1,0 +1,7 @@
+name: ci
+# scott-rule
+retries: 3
+timeout: 60
+# /scott-rule
+other: 1
+

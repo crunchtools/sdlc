@@ -30,6 +30,7 @@ from fake_github import FakeGitHub, check, finish
 
 from sdlc_jobs import gate
 from sdlc_jobs._github import APP_LOGIN, CANNOT_RUN, ApiError
+from sdlc_jobs._scott_rules import Desk
 
 REPO = "o/r"
 HEAD = "f" * 40
@@ -49,6 +50,7 @@ def pr_event(
             "number": 7,
             "user": {"login": author},
             "head": {"sha": head, "ref": ref, "repo": {"full_name": head_repo}},
+            "base": {"sha": "b" * 40},
         }
     }
 
@@ -105,18 +107,44 @@ def pull_api(**knobs: Any) -> FakeGitHub:
             "changed_files": knobs.get("changed_files", len(knobs.get("files") or []))
         },
         ("GET", "/repos/o/r/issues/7/comments"): knobs.get("issue_comments") or [],
+        # scott-rules reads both sides of each changed file; none here is fenced.
+        ("GET", "/repos/o/r/compare/*"): {"merge_base_commit": {"sha": "b" * 40}},
+        ("POST", "/graphql"): lambda body: {
+            "data": {
+                "repository": {
+                    f"f{k[1:]}": {"text": "", "isTruncated": False}
+                    for k in body["variables"]
+                    if k.startswith("e")
+                }
+            }
+        },
         ("POST", "/repos/o/r/issues/7/comments"): {},
     }
     return FakeGitHub(routes)
 
 
+class Approving(Desk):
+    """A Desk where Scott approved every head; tests/test_event_scott_rules.py asks the real one."""
+
+    def ask(self, repo: str, number: int, sha: str, passages: list[str]) -> str:
+        del repo, number, sha, passages
+        return "approved"
+
+
 def run(
-    api: FakeGitHub | None, name: str, event: dict[str, Any], env: dict[str, str] | None = None
+    api: FakeGitHub | None,
+    name: str,
+    event: dict[str, Any],
+    env: dict[str, str] | None = None,
+    desk: Desk | None = None,
 ) -> tuple[int, str]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
         code = gate.main(
-            name, event, OK_ENV if env is None else env, api=api, sleep=lambda _s: None
+            name,
+            event,
+            OK_ENV if env is None else env,
+            reach=gate.Reach(api=api, sleep=lambda _s: None, desk=desk),
         )
     return code, out.getvalue()
 
@@ -156,19 +184,30 @@ check("fork with ordinary files passes", gate_pr(pull_api(files=[{"filename": "a
 # GitHub's files endpoint stops at 3,000 entries: filler sorting before
 # .github/ would push ci.yml off the list. A short list is a rejection.
 capped = [{"filename": f"-{i:04d}"} for i in range(3000)]
-code, said = run(pull_api(files=capped, changed_files=3001), "pull_request_target", fork)
+# scott-rules cannot rule a rule change out of a capped list either, so it is
+# Scott's call: approved here, to judge the guard alone.
+approving = Approving({})
+code, said = run(
+    pull_api(files=capped, changed_files=3001), "pull_request_target", fork, desk=approving
+)
 check(
     "fork PR whose file list is capped short of changed_files fails the guard",
-    code == 1 and "lists only 3000" in said,
+    code == 1 and "gate guard: FAIL" in said and "lists only 3000" in said,
 )
+code, said = run(
+    pull_api(files=capped, changed_files=3001), "pull_request_target", pr_event(), desk=approving
+)
+check("a same-repo PR passes the guard, capped or not", code == 0 and "gate guard: ok" in said)
+code, said = run(pull_api(files=capped, changed_files=3001), "pull_request_target", pr_event())
 check(
-    "a same-repo PR is not read at all, capped or not",
-    gate_pr(pull_api(files=capped, changed_files=3001)) == 0,
+    "a capped list is Scott's call: without the Desk it fails closed",
+    code == CANNOT_RUN and "fails closed" in said,
 )
 api = pull_api(files=touch)
+code, said = run(api, "pull_request_target", pr_event())
 check(
     "same-repo head may change workflows",
-    gate_pr(api, pr_event()) == 0 and not api.made("GET", "*files"),
+    code == 0 and "head branch is in o/r; allowed" in said,
 )
 
 # --- needs ------------------------------------------------------------------
@@ -422,8 +461,7 @@ def reply_run(
             "pull_request_review_comment",
             event or comment_event(),
             OK_ENV,
-            api=api,
-            sleep=log.append,
+            reach=gate.Reach(api=api, sleep=log.append),
         )
 
 
