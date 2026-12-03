@@ -22,7 +22,9 @@ that trust level does for that event in this repo.
 # minimum version, and runs it on the runner's own podman (no `container:`, no
 # Docker): the same engine on GitHub's runners and ours. One image build per
 # release; a pull request test-builds only when a Containerfile or lockfile changes. Every
-# secret is an org secret: a fork's PR gets none, pull_request_target runs the
+# secret but the cosign key is an org secret; that key lives only in each signing
+# repo's cosign-signing environment, which the default branch and v*.*.* tags
+# alone may use. A fork's PR gets no secret, pull_request_target runs the
 # default branch's copy of this file, and only Prime's credential may change a
 # workflow. Every job that holds one runs on our uncached runners, or GitHub's
 # for a fork. The Claude token never reaches a model reading a fork's PR or an
@@ -114,6 +116,7 @@ jobs:
       && (needs.boot.result == 'success' || needs.boot.result == 'skipped' && !fromJSON(needs.check.outputs.result || '{}').boot)
     concurrency: { group: "promote-${{ github.repository }}", queue: max }
     runs-on: *secret
+    environment: ${{ fromJSON(needs.check.outputs.result || '{}').image && 'cosign-signing' || '' }}  # the cosign key's only home; an expression, as pages' is
     permissions: { contents: read }
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_CHECK: "${{ needs.check.outputs.result }}", SDLC_IMAGE_RESULT: "${{ needs.image.outputs.result }}", SDLC_BOOT: "${{ needs.boot.result }}", SDLC_WRITE: "${{ needs.write.result }}", SDLC_RELEASE: "${{ needs.write.outputs.release }}",
            QUAY_USERNAME: "${{ secrets.QUAY_USERNAME }}", QUAY_PASSWORD: "${{ secrets.QUAY_PASSWORD }}", COSIGN_PRIVATE_KEY: "${{ secrets.COSIGN_PRIVATE_KEY }}", COSIGN_PASSWORD: "${{ secrets.COSIGN_PASSWORD }}" }
@@ -508,7 +511,7 @@ and nothing triggers on `release` or a closed pull request. The App-only tag rul
 | `image` | | quay, RHSM, registry.redhat.io | when `check` plans an image; our **uncached** runners | the cosign key |
 | `write` | | Ashigaru App key; queued | `pull_request_target`, issues, a `version` dispatch; otherwise only when a successful `check` plans `write` (a release merge, the weekly audit); never a rollback dispatch; our **uncached** runners (a fork's `pull_request_target`, or an outsider's issue, on `ubuntu-latest`) | a model |
 | `boot` | | none; read token, the socket | when `check` plans `boot` and `image` succeeded; where the secret jobs run: our **uncached** runners while the variable names exactly them | any secret |
-| `promote` | | cosign key, quay; queued | after `image` and `boot`, and after `write` on a release; our **uncached** runners | an App key, a build |
+| `promote` | | `cosign-signing`: the cosign key; quay; queued | after `image` and `boot`, and after `write` on a release; our **uncached** runners | an App key, a build |
 | `pypi` | | none: OIDC, environment `pypi` for the publisher | a release merge that publishes to PyPI; our **uncached** runners | anything else |
 | `assets` | | none stored; `GITHUB_TOKEN` with `contents: write`, the socket; queued | a release merge whose tree has `[[tool.sdlc.assets]]`, after `write`; our **uncached** runners | an App key, a signing key |
 | `pages` | | `pages-signing`: the package site's GPG key; `contents` and `pages` write; queued | crunchtools/packages alone: a default-branch push, a bare dispatch, or a poll that found new releases; our **uncached** runners | an App key, repo code |
@@ -636,9 +639,13 @@ list needs an admin listing (`type=private`). The proposals, in order:
 3. Where a private repo needs no privacy, making it public moves it into the
    wave.
 
-**Every secret is an org secret, keyed once, and no fleet repo has an
-environment to set up** (Scott, 2026-11-23: nothing per repo, because every
-container build will be signed). What keeps a secret on the right code:
+**Every secret but the cosign key is an org secret, keyed once** (Scott,
+2026-11-23). The cosign key is the exception (Scott, 2026-12-03): it lives
+only in each signing repo's `cosign-signing` environment, which the default
+branch and `v*.*.*` tags alone may use, and `promote` names that environment
+whenever the plan has an image. `scripts/provision-cosign-env.py` in
+crunchtools/constitution provisions and rotates it for every repo in
+`cosign_signers`. What keeps every other secret on the right code:
 - a fork's `pull_request` gets no secret at all, org secrets included;
 - `pull_request_target`, `issues`, `schedule` and default-branch `push` run
   the default branch's copy of `ci.yml`;

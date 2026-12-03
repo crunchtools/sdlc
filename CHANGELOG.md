@@ -22,6 +22,15 @@ All notable changes to this project are documented here, following
   Gourmand. A check's FAILED line used to sit thousands of lines above the
   end, out of reach of anyone handed only the log's tail (a2175).
 
+### Changed
+
+- The fleet `promote` job takes the cosign key from the repo's
+  `cosign-signing` environment, which only the default branch and `v*.*.*`
+  tags may use, instead of an org secret any branch's job could read. The
+  environment is named only when the plan has an image, so a repo that never
+  signs gets none. Roll it out only to signers whose environment
+  `provision-cosign-env.py --check` passes (a2198).
+
 ### Fixed
 
 - The first push to an empty repository runs Gatehouse and the secret scan
