@@ -150,7 +150,7 @@ jobs:
     permissions: { contents: write, pages: write }
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_PAGES_GPG_KEY: "${{ secrets.PACKAGES_GPG_KEY }}" }
     steps: *event
-  gate:  # required: guard, review done on this head, every finding answered; no secret. A collaborator's reply re-runs it where it counts
+  gate:  # required: guard, review done on this head, every finding answered, a fenced Scott rule approved; no secret. A collaborator's reply re-runs it where it counts
     name: sdlc / gate (${{ github.event_name }})  # required as "(pull_request_target)"
     needs: [ai, write]
     if: >-
@@ -158,7 +158,7 @@ jobs:
       || github.event_name == 'pull_request_review_comment' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     concurrency: { group: "gate-${{ github.event.pull_request.number }}-${{ github.event_name }}" }
     runs-on: ${{ vars.UNCACHED_RUNNER_LABEL == 'crunchtools-uncached' && 'crunchtools-uncached' || 'ubuntu-latest' }}  # no repo code runs here, a fork's PR included
-    permissions: { contents: read, pull-requests: write, actions: write }
+    permissions: { contents: read, pull-requests: write, actions: write, id-token: write }  # id-token: the Desk alone, for scott-rules
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_AI: "${{ needs.ai.result }}", SDLC_WRITE: "${{ needs.write.result }}" }
     steps: *event
   renovate:  # the Renovate App key alone, no GITHUB_TOKEN; the constitution only: the weekly run for real, a bare dispatch dry
@@ -495,6 +495,8 @@ dependent job fails. The cases:
 - `promote` on a release merge fails if `write` did not succeed.
 - `pypi` fails if `write` did not succeed.
 - `gate` fails unless `ai` and `write` both succeeded for this head.
+- `gate` fails a change to a fenced Scott rule until the Desk holds Scott's
+  approval of that exact head, and fails closed when the Desk cannot answer.
 
 The `always()` in those `if:`s exists to make that judgement **run**, never to
 let it pass.
@@ -515,7 +517,7 @@ and nothing triggers on `release` or a closed pull request. The App-only tag rul
 | `pypi` | | none: OIDC, environment `pypi` for the publisher | a release merge that publishes to PyPI; our **uncached** runners | anything else |
 | `assets` | | none stored; `GITHUB_TOKEN` with `contents: write`, the socket; queued | a release merge whose tree has `[[tool.sdlc.assets]]`, after `write`; our **uncached** runners | an App key, a signing key |
 | `pages` | | `pages-signing`: the package site's GPG key; `contents` and `pages` write; queued | crunchtools/packages alone: a default-branch push, a bare dispatch, or a poll that found new releases; our **uncached** runners | an App key, repo code |
-| `gate` | `sdlc / gate (pull_request_target)` (required) | none; `pull-requests: write`, `actions: write` | `pull_request_target`; a collaborator's review comment; `ubuntu-latest` | any secret |
+| `gate` | `sdlc / gate (pull_request_target)` (required) | none; `pull-requests: write`, `actions: write`, `id-token: write` (the Desk's OIDC audience alone) | `pull_request_target`; a collaborator's review comment; `ubuntu-latest` | any secret |
 | `renovate` | | `renovate`: Renovate App key; no `GITHUB_TOKEN`; queued | crunchtools/constitution only: the weekly schedule, a bare dispatch from the default branch; our **uncached** runners | a token of this repo's, a build |
 
 This table is the fleet file. In crunchtools/sdlc alone, the required

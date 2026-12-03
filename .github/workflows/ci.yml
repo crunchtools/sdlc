@@ -78,7 +78,7 @@ jobs:
            SDLC_IMAGE: "${{ needs.image.result }}",
            SDLC_AI: "${{ needs.ai.result }}", SDLC_AI_0: "${{ needs.ai.outputs.p0 }}", SDLC_AI_1: "${{ needs.ai.outputs.p1 }}", SDLC_AI_2: "${{ needs.ai.outputs.p2 }}", SDLC_AI_3: "${{ needs.ai.outputs.p3 }}" }
     steps: *event
-  gate:  # required: guard, review done on this head, every finding answered; no secret. A collaborator's reply re-runs it where it counts
+  gate:  # required: guard, review done on this head, every finding answered, a fenced Scott rule approved; no secret. A collaborator's reply re-runs it where it counts
     name: sdlc / gate (${{ github.event_name }})  # required as "(pull_request_target)"
     needs: [ai, write]
     if: >-
@@ -86,7 +86,7 @@ jobs:
       || github.event_name == 'pull_request_review_comment' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     concurrency: { group: "gate-${{ github.event.pull_request.number }}-${{ github.event_name }}" }
     runs-on: ${{ vars.UNCACHED_RUNNER_LABEL == 'crunchtools-uncached' && 'crunchtools-uncached' || 'ubuntu-latest' }}  # no repo code runs here, a fork's PR included
-    permissions: { contents: read, pull-requests: write, actions: write }
+    permissions: { contents: read, pull-requests: write, actions: write, id-token: write }  # id-token: the Desk alone, for scott-rules
     env: { GITHUB_TOKEN: "${{ github.token }}", SDLC_AI: "${{ needs.ai.result }}", SDLC_WRITE: "${{ needs.write.result }}" }
     steps: *event
   image:  # a release build only: the release merge check planned (write tags it after), the version :<major> carries, weekly, or the approved bootstrap

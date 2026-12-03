@@ -112,6 +112,9 @@ every repo byte for byte, no `uses:` of any kind, nine jobs that are nine
 trust levels, each running `sdlc event` in the digest-pinned `sdlc-bootstrap`
 image (design: `docs/marketplace-free-ci.md`). Its two required checks are
 `sdlc / check (pull_request)` and `sdlc / gate (pull_request_target)`.
+`gate` also holds any change to a fenced Scott rule (`<!-- scott-rule -->`,
+`# scott-rule`, or `scott-rule: whole-file` near a file's top) until Scott
+approves that head on the Desk; see `sdlc_jobs/_scott_rules.py`.
 `tests/test_workflows.py` pins its guards. Its `boot` job runs a repo's
 `boot-command` and `contract-test` shell (and `free-disk`) on the pushed digest
 with no secret, so `promote` signs nothing whose boot proof failed; `image`

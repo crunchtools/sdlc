@@ -5,7 +5,7 @@ It holds a GITHUB_TOKEN with `contents: read`, `pull-requests: write` and
 required: nothing in it can be taken, and it runs the base definition of ci.yml
 and a released sdlc, never the pull request's tree.
 
-Three questions, all asked on every run so one run says everything wrong:
+Four questions, all asked on every run so one run says everything wrong:
 
   guard   a fork's pull request may not touch `.github/workflows/` or `.sdlc/`
   needs   `ai` and `write` both succeeded for this head. A skipped job is a
@@ -14,6 +14,10 @@ Three questions, all asked on every run so one run says everything wrong:
   triage  Gatehouse reviewed this head to the end, and every required finding
           has an answer in a form we can verify: `fixed in <sha>` or
           `not a bug: <reason>`
+  scott-rules  a change to a fenced Scott rule has Scott's approval of this
+          head on the Desk (sdlc_jobs/_scott_rules.py). Asking takes the job's
+          OIDC token, so this job also holds `id-token: write`, which reaches
+          the Desk alone
 
 Triage is a port of gatehouse's triage.yml, which was jq. Its judgements are
 kept as they were, because they were each paid for by a real pull request:
@@ -38,10 +42,22 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sdlc_jobs._findings import requires_answer
-from sdlc_jobs._github import APP_LOGIN, FOUND, OK, Api, ApiError, GitHub, contract, repo_of
+from sdlc_jobs._github import (
+    APP_LOGIN,
+    CANNOT_RUN,
+    FOUND,
+    OK,
+    Api,
+    ApiError,
+    GitHub,
+    contract,
+    repo_of,
+)
+from sdlc_jobs._scott_rules import Desk, verdict
 
 GATE_JOB = "sdlc / gate (pull_request_target)"
 WORKFLOW_PATH = ".github/workflows/ci.yml"
@@ -346,30 +362,46 @@ def _retriage(
     return OK
 
 
+@dataclass
+class Reach:
+    """What the job reaches outside itself through: GitHub, the clock and the Desk.
+
+    The job passes none and gets the real ones; a test passes fakes.
+    """
+
+    api: Api | None = None
+    sleep: Callable[[float], None] = time.sleep
+    desk: Desk | None = None
+
+
 @contract
 def main(
     event_name: str,
     event: dict[str, Any],
     env: Mapping[str, str],
     *,
-    api: Api | None = None,
-    sleep: Callable[[float], None] = time.sleep,
+    reach: Reach | None = None,
 ) -> int:
-    """`sdlc event`'s entry. `api` and `sleep` are for tests; the job passes neither."""
-    api = api or GitHub(env.get("GITHUB_TOKEN", ""))
+    """`sdlc event`'s entry."""
+    reach = reach or Reach()
+    api = reach.api or GitHub(env.get("GITHUB_TOKEN", ""))
     if event_name == "pull_request_review_comment":
-        return _retriage(api, event, env, sleep)
+        return _retriage(api, event, env, reach.sleep)
     if event_name != "pull_request_target":
         print(f"gate: nothing to do for {event_name}.")
         return OK
     repo, pr = repo_of(event, env), event["pull_request"]
+    rules, unreachable = verdict(api, repo, pr, reach.desk or Desk(env))
     failures = {
         "guard": _guard(api, repo, pr),
         "needs": "; ".join(_needs(env)) or None,
         "triage": "; ".join(_triage(api, repo, pr)) or None,
+        "scott-rules": rules,
     }
     for part, why in failures.items():
         print(f"gate {part}: {'FAIL: ' + why if why else 'ok'}")
         if why:
             print(f"::error::gate {part}: {_escape(why)}")
+    if unreachable:
+        return CANNOT_RUN  # the Desk never answered: fails closed, and says it could not run
     return FOUND if any(failures.values()) else OK
