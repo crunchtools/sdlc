@@ -3336,6 +3336,7 @@ def t_codeql(s: dict) -> int:
     except OSError as exc:
         cannot(f"cannot create the CodeQL database directory {db.parent}: {exc}")
     ram = f"--ram={codeql_ram_mb()}"
+    source = codeql_source_root(db)
 
     create = [
         "codeql",
@@ -3343,7 +3344,7 @@ def t_codeql(s: dict) -> int:
         "create",
         str(db),
         "--language=python",
-        "--source-root=.",
+        f"--source-root={source}",
         "--overwrite",
         f"--common-caches={caches}",
         ram,
@@ -3379,6 +3380,49 @@ def t_codeql(s: dict) -> int:
     if sarif_dir is not None:
         export_sarif(sarif, ignores, sarif_dir / "codeql-results.sarif")
     return report_sarif(sarif, ignores, baseline_path(s))
+
+
+def codeql_source_root(db: Path) -> Path:
+    """The tree CodeQL extracts: a copy of the files git tracks, beside `db`.
+
+    `--source-root=.` extracted everything under the worktree, gitignored or
+    not. On trentina a 2.9 GB `build/uvcache` went in with it and the analysis
+    was still at 2 of 55 queries after ten minutes (a2371). CI's checkout holds
+    only what the commit holds, so the tracked files -- as they are on disk,
+    like every other check sees them -- are both the fast tree and the one CI
+    judges. Paths inside the copy are the repo's own, so SARIF URIs, line
+    hashes, `paths-ignore` and the baseline are unchanged.
+
+    A tree git cannot list (not a checkout, or a linked worktree whose `.git`
+    points outside the mount) is extracted whole, as before, and says so.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "safe.directory=*", "ls-files", "-z"],
+            cwd=REPO,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"codeql: cannot run git ({exc}); extracting the whole tree", flush=True)
+        return REPO
+    if proc.returncode != 0:
+        print("codeql: git cannot list this tree's files; extracting the whole tree", flush=True)
+        return REPO
+    src = db.parent / f"{db.name}.src"
+    clear_database(src)
+    try:
+        for name in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
+            here = REPO / name
+            # A tracked file deleted in the worktree, or a submodule's
+            # directory, is not a file to copy; a symlink is copied as one.
+            if not name or not (here.is_file() or here.is_symlink()):
+                continue
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(here, src / name, follow_symlinks=False)
+    except OSError as exc:
+        cannot(f"cannot copy the tracked files for CodeQL into {src}: {exc}")
+    return src
 
 
 def path_ignored(artifact: str, ignores: list[str]) -> bool:

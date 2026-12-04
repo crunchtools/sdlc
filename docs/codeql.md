@@ -89,6 +89,17 @@ default branch is unknown and the trigger is filtered.
 `--no-verify` skips every gate, so refusing the push left it as the only way
 past one broken tool. A deferral leaves the other gates running.
 
+## It extracts what the commit holds
+
+The database is built from a copy of the files `git ls-files` lists, as the
+worktree has them, kept beside it as `<project>.src`. `--source-root=.` took
+everything under the worktree, gitignored or not: a 2.9 GB `build/uvcache` in
+a trentina clone left the analysis at 2 of 55 queries after ten minutes. CI's
+checkout never has those files, so the local database should not either. The
+copy keeps the repo's own paths, so nothing downstream of the SARIF changes.
+A tree git cannot list, such as a linked worktree whose `.git` is outside the
+mount, is extracted whole, as before.
+
 ## The config file
 
 `.github/codeql/codeql-config.yml` is the **Action's** format, not the CLI's.
