@@ -8,6 +8,33 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
+  build with no pull request, then keep it or throw it away. `start <name>`
+  branches `vibe/<name>` from origin's default branch, builds
+  `localhost/<repo>:vibe-<name>` and runs it as `<repo>-vibe-<name>`; `up`
+  rebuilds from the working tree, dirty included; `promote <type>/<slug>`
+  renames the branch, removes the container and image and runs the commit
+  tier over it; `discard` removes all three after printing the commit to
+  recover from. A repo's `[tool.sdlc.vibe]` declares `ports`, `env`, `args`
+  and `network`, parameters and never podman options, and every port is
+  published on 127.0.0.1 only. The launcher reads the created container's
+  network and bindings back before starting it, so a machine whose
+  containers.conf defaults to the host's network, where podman drops `-p`
+  silently, refuses (2) instead of listening on every address. The push hook
+  refuses a `vibe/*` ref (1), so a vibe reaches the forge only by promote
+  (a2341).
+
+- `sdlc test [--staged | --base <ref>] [--image | --no-image]`, the first
+  lifecycle command (docs/lifecycle.md, phase 2): the tests a diff touches,
+  then the image's boot when the diff reaches it. A changed test runs itself;
+  a module runs `tests/test_<name>.py` and every test whose imports name it (a
+  static `ast` scan, nothing imported); `[tool.sdlc.test] map` globs add tests;
+  conftest, pyproject, a lockfile or anything unplaceable runs the whole suite
+  and says why. A change never maps to no tests. For an image repo it builds
+  `localhost/<repo>:test` through a podman socket that lives as long as the
+  command and runs `boot-command` and `contract-test` against it, as the `boot`
+  job does. Advice for the inner loop: `sdlc push` stays the verdict (a2339).
+
 - A release no longer reruns gates that already passed on the same bytes
   (docs/lifecycle.md, phase 0; a2335). A `version` dispatch whose
   default-branch head has the tree its merged pull request's `sdlc / check`
@@ -49,36 +76,17 @@ All notable changes to this project are documented here, following
   coming `sdlc hotfix` (a2337). Provenance still verifies a release the old
   name built, under the same build type.
 
+### Fixed
+
+- Eight of `check`'s tests, the workspace trust and diff-base ones among them,
+  sat after their suite's `if __name__ == "__main__"` block and so never ran;
+  they run now, and pass. `tests/test_suites.py` fails any suite with a test
+  its runner never reaches, defined after that block or left out of the list
+  its `main()` calls (a2348).
+
 ## [0.28.0] - 2026-12-04
 
 ### Added
-
-- `sdlc test [--staged | --base <ref>] [--image | --no-image]`, the first
-  lifecycle command (docs/lifecycle.md, phase 2): the tests a diff touches,
-  then the image's boot when the diff reaches it. A changed test runs itself;
-  a module runs `tests/test_<name>.py` and every test whose imports name it (a
-  static `ast` scan, nothing imported); `[tool.sdlc.test] map` globs add tests;
-  conftest, pyproject, a lockfile or anything unplaceable runs the whole suite
-  and says why. A change never maps to no tests. For an image repo it builds
-  `localhost/<repo>:test` through a podman socket that lives as long as the
-  command and runs `boot-command` and `contract-test` against it, as the `boot`
-  job does. Advice for the inner loop: `sdlc push` stays the verdict (a2339).
-
-- `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
-  build with no pull request, then keep it or throw it away. `start <name>`
-  branches `vibe/<name>` from origin's default branch, builds
-  `localhost/<repo>:vibe-<name>` and runs it as `<repo>-vibe-<name>`; `up`
-  rebuilds from the working tree, dirty included; `promote <type>/<slug>`
-  renames the branch, removes the container and image and runs the commit
-  tier over it; `discard` removes all three after printing the commit to
-  recover from. A repo's `[tool.sdlc.vibe]` declares `ports`, `env`, `args`
-  and `network`, parameters and never podman options, and every port is
-  published on 127.0.0.1 only. The launcher reads the created container's
-  network and bindings back before starting it, so a machine whose
-  containers.conf defaults to the host's network, where podman drops `-p`
-  silently, refuses (2) instead of listening on every address. The push hook
-  refuses a `vibe/*` ref (1), so a vibe reaches the forge only by promote
-  (a2341).
 
 - `gate`, the required check, now also asks **scott-rules**: a pull request
   that edits a line inside a fenced Scott rule (`<!-- scott-rule -->` …
@@ -105,12 +113,6 @@ All notable changes to this project are documented here, following
   also gets `check`'s plan.
 
 ### Fixed
-
-- Eight of `check`'s tests, the workspace trust and diff-base ones among them,
-  sat after their suite's `if __name__ == "__main__"` block and so never ran;
-  they run now, and pass. `tests/test_suites.py` fails any suite with a test
-  its runner never reaches, defined after that block or left out of the list
-  its `main()` calls (a2348).
 
 - `acquacotta-base` is signed by its own repo again: the `EXTRA_IMAGES` entry naming `crunchtools/acquacotta` as its publisher is gone, since the image moved to `crunchtools/acquacotta-base` on 2026-12-02. The stale entry made every Acquacotta image build refuse its own parent (a2343).
 - `check` no longer dies "GATE CANNOT RUN: `git fetch -q` exited 128: fatal:
