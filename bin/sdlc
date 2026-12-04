@@ -1967,7 +1967,7 @@ case "${1:---help}" in
     STATE_HINT=$(git rev-parse --git-path sdlc 2>/dev/null) || STATE_HINT=
     [ -n "$STATE_HINT" ] || STATE_HINT='<git-dir>/sdlc'
     cat <<EOF
-usage: $ME commit | push | ci | sarif | <check> | tiers | stacks | list | versions | codeql-baseline
+usage: $ME commit | push | ci | sarif | test | <check> | tiers | stacks | list | versions | codeql-baseline
 
   commit            the pre-commit hook: seconds, offline, free
   push              the pre-push hook: every verdict, no container builds
@@ -1975,6 +1975,9 @@ usage: $ME commit | push | ci | sarif | <check> | tiers | stacks | list | versio
                     plus the repo's own
   sarif             ci's CodeQL and semgrep, writing SARIF to the directory
                     SDLC_HOST_SARIF names, for the check job to upload
+  test              the tests this diff touches, and the image's boot when
+                    the diff reaches it: [--staged | --base <ref>]
+                    [--image | --no-image]. Advice, never the verdict
   <check>           one check by name -- the inner loop
   <check> -- <args> one check, with arguments for the tool itself, as:
                       $ME pytest -- tests/test_x.py::test_y -n0
@@ -2009,6 +2012,97 @@ EOF
     ;;
   tiers|stacks|list|versions) run_in_image ro nostdin "$IMAGE" "$1" ;;
   codeql-baseline)     run_in_image rw nostdin "$IMAGE" "$1" ;;
+  test)
+    # `sdlc test` (docs/lifecycle.md): the tests this diff touches, then the
+    # image's boot when the diff reaches it. Advice for the inner loop, never a
+    # gate: `sdlc push` is the verdict. The diff is found here, because git sees
+    # this clone and the image sees only a mount; sdlc_jobs/life/test.py maps it
+    # to tests, and builds and boots the image through a podman socket that
+    # lives as long as this command does.
+    shift
+    _t_staged='' _t_base='' _t_want=''
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --staged) _t_staged=1 ;;
+        --base) [ $# -ge 2 ] || die "--base needs a ref"; _t_base=$2; shift ;;
+        --image|--no-image) _t_want=$1 ;;
+        *) die "unexpected argument '$1'; $ME test takes --staged, --base <ref>, --image or --no-image" ;;
+      esac
+      shift
+    done
+    _t_start=$(now_s)
+    [ -n "$_t_base" ] || _t_base=$(default_branch)
+    # Where this branch left the base, so the base's own later commits are not
+    # this change's. A new repo's base is the empty tree, which has no history.
+    _t_from=$(git merge-base "$_t_base" HEAD 2>/dev/null) || _t_from=$_t_base
+    if [ -n "$_t_staged" ]; then
+      _t_changed=$(git -c core.quotePath=false diff --cached --no-renames --name-only "$_t_from") \
+        || die "git cannot diff the index against $_t_base"
+    else
+      _t_changed=$(git -c core.quotePath=false diff --no-renames --name-only "$_t_from") \
+        || die "git cannot diff the working tree against $_t_base"
+      # Untracked files are part of the change too; git diff does not list them.
+      _t_new=$(git -c core.quotePath=false ls-files --others --exclude-standard --full-name) \
+        || die "git cannot list the untracked files"
+      _t_changed="$_t_changed${_t_new:+
+$_t_new}"
+    fi
+    # shellcheck disable=SC2086  # _t_want is one flag or nothing
+    _t_plan=$(printf '%s\n' "$_t_changed" \
+      | run_in_image ro stdin -i "$IMAGE" life test map $_t_want) \
+      || die "the image could not map this diff to tests; nothing was run"
+    _t_pytest='' _t_image='' SDLC_ARGS=''
+    while IFS="$TAB" read -r _t_k _t_v; do
+      case $_t_k in
+        pytest) _t_pytest=$_t_v ;;
+        test) SDLC_ARGS="${SDLC_ARGS:+$SDLC_ARGS$US}$_t_v" ;;
+        image) _t_image=$_t_v ;;
+        *) die "the image's test plan has a line this launcher does not know: '$_t_k'" ;;
+      esac
+    done <<EOF_PLAN
+$_t_plan
+EOF_PLAN
+    case $_t_pytest in all|files|none) ;; *) die "the image's test plan names no pytest run" ;; esac
+    [ "$_t_pytest" != none ] || [ "$_t_image" = yes ] \
+      || die "this repo has neither Python tests nor an image to boot; there is nothing to test"
+    _t_rc=0
+    if [ "$_t_pytest" = all ] || { [ "$_t_pytest" = files ] && [ -n "$SDLC_ARGS" ]; }; then
+      [ "$_t_pytest" = files ] || SDLC_ARGS=
+      export SDLC_ARGS
+      SDLC_DEPTH=0 run_plan pytest || _t_rc=$?
+    fi
+    if [ "$_t_rc" -eq 0 ] && [ "$_t_image" = yes ]; then
+      _t_svc=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/sdlc-test.XXXXXX") \
+        || die "cannot create a scratch directory for the podman socket"
+      mkdir "$_t_svc/tmp" || die "cannot create $_t_svc/tmp"
+      podman system service --time=0 "unix://$_t_svc/podman.sock" </dev/null >/dev/null 2>&1 &
+      _t_pid=$!
+      on_exit "kill $_t_pid 2>/dev/null; rm -rf '$_t_svc'"
+      _t_w=0
+      while [ ! -S "$_t_svc/podman.sock" ]; do
+        _t_w=$((_t_w + 1))
+        [ "$_t_w" -le 30 ] || die "podman system service did not open its socket in 30s"
+        sleep 1
+      done
+      # The socket is this user's engine, so the boot builds into the same
+      # store the developer's own `podman images` lists. label=disable, as the
+      # boot job's containers run: a confined container cannot reach the socket.
+      run_in_image ro nostdin --security-opt=label=disable \
+        -v "$_t_svc/podman.sock:/var/run/docker.sock" \
+        -e CONTAINER_HOST=unix:///var/run/docker.sock \
+        -e "SDLC_TEST_SOCKET=$_t_svc/podman.sock" -e "SDLC_TEST_TMP=$_t_svc/tmp" \
+        -e "SDLC_TEST_IMAGE=$IMAGE" \
+        "$IMAGE" life test boot || _t_rc=$?
+    elif [ "$_t_image" = yes ]; then
+      printf '%s test: the image was not built: a test failed first\n' "$ME"
+    fi
+    case $_t_rc in
+      0) printf '\n%s test: PASSED in %ss (advice: %s push is the verdict)\n' "$ME" "$(($(now_s) - _t_start))" "$ME" ;;
+      1) printf '\n%s test: FAILED in %ss\n' "$ME" "$(($(now_s) - _t_start))" ;;
+      *) printf '\n%s test: COULD NOT RUN (exit %s)\n' "$ME" "$_t_rc"; _t_rc=2 ;;
+    esac
+    exit "$_t_rc"
+    ;;
   *)
     _target=$1
     shift

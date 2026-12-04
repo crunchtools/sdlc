@@ -559,6 +559,7 @@ RESERVED = (
     SARIF_TARGET,
     "plan",
     "event",
+    "life",
     "tiers",
     "list",
     "versions",
@@ -592,13 +593,16 @@ def sdlc_config() -> dict:
             "publish",
             "repo-kinds",
             "version-files",
+            # `sdlc test`'s map, read by sdlc_jobs/life/test.py.
+            "test",
         }
     )
     if stray:
         cannot(
             f"[tool.sdlc] has {', '.join(stray)}; the only keys are "
             f"[tool.sdlc.commit], [tool.sdlc.push], [tool.sdlc.ci], `project`, "
-            f"`stacks`, `skip-stacks`, `image`, `publish`, `repo-kinds` and `version-files`"
+            f"`stacks`, `skip-stacks`, `image`, `publish`, `repo-kinds`, `version-files` "
+            f"and [tool.sdlc.test]"
         )
     if "publish" in cfg and cfg["publish"] not in PUBLISH_TARGETS:
         cannot(f'[tool.sdlc] publish must be "pypi", not {cfg["publish"]!r}')
@@ -4228,6 +4232,14 @@ TOOL_COMMANDS = {
 }
 
 
+def t_life(argv: list[str]) -> int:
+    """`sdlc life <command> [args]`: a lifecycle command's in-image half,
+    sdlc_jobs/life/<command>.py (docs/lifecycle.md)."""
+    if not argv or not JOB_NAME.fullmatch(argv[0]):
+        cannot("life needs a lifecycle command, as: sdlc life test map")
+    return int(job_module(f"life.{argv[0]}").main(argv[1:]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="sdlc",
@@ -4261,7 +4273,8 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        # A lifecycle command parses its own arguments, so it is not main()'s.
+        sys.exit(t_life(sys.argv[2:]) if sys.argv[1:2] == ["life"] else main())
     except CannotRunError as exc:
         print(f"GATE CANNOT RUN: {exc}", file=sys.stderr)
         sys.exit(CANNOT_RUN)

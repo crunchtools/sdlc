@@ -8,6 +8,17 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `sdlc test [--staged | --base <ref>] [--image | --no-image]`, the first
+  lifecycle command (docs/lifecycle.md, phase 2): the tests a diff touches,
+  then the image's boot when the diff reaches it. A changed test runs itself;
+  a module runs `tests/test_<name>.py` and every test whose imports name it (a
+  static `ast` scan, nothing imported); `[tool.sdlc.test] map` globs add tests;
+  conftest, pyproject, a lockfile or anything unplaceable runs the whole suite
+  and says why. A change never maps to no tests. For an image repo it builds
+  `localhost/<repo>:test` through a podman socket that lives as long as the
+  command and runs `boot-command` and `contract-test` against it, as the `boot`
+  job does. Advice for the inner loop: `sdlc push` stays the verdict (a2339).
+
 - `gate`, the required check, now also asks **scott-rules**: a pull request
   that edits a line inside a fenced Scott rule (`<!-- scott-rule -->` …
   `<!-- /scott-rule -->` in Markdown, `# scott-rule` … `# /scott-rule`
