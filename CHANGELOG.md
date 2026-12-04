@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-04
+
 ### Added
 
 - `gate`, the required check, now also asks **scott-rules**: a pull request
