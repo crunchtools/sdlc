@@ -547,20 +547,20 @@ def test_only_the_images_with_work_are_pulled() -> None:
         "Containerfile.base": "FROM quay.io/ubi/ubi10:latest\n",
         "pyproject.toml": (
             f"[tool.sdlc.image]\n{CONTRACT}"
-            '[[tool.sdlc.images]]\nname = "acquacotta-base"\ncontainerfile = "Containerfile.base"\n'
+            '[[tool.sdlc.images]]\nname = "rotv-dev"\ncontainerfile = "Containerfile.base"\n'
         ),
     }
     result = {
         "images": [
-            {**MERGE, "ref": "quay.io/crunchtools/acquacotta", "name": "acquacotta"},
-            {**MERGE, "ref": "quay.io/crunchtools/acquacotta-base", "name": "acquacotta-base"},
+            {**MERGE, "ref": "quay.io/crunchtools/rotv", "name": "rotv"},
+            {**MERGE, "ref": "quay.io/crunchtools/rotv-dev", "name": "rotv-dev"},
         ]
     }
     t = FakeTools()
     with contextlib.redirect_stdout(io.StringIO()):
-        rc = _run(t, files, result, "crunchtools/acquacotta")
+        rc = _run(t, files, result, "crunchtools/rotv")
     pulled = [a[-2] for a in t.argvs if a[0] == "skopeo"]
-    assert rc == 0 and pulled == [f"docker://quay.io/crunchtools/acquacotta@{DIGEST}"], pulled
+    assert rc == 0 and pulled == [f"docker://quay.io/crunchtools/rotv@{DIGEST}"], pulled
 
 
 def test_the_pull_is_skopeos_by_digest_under_a_policy_for_that_digest_alone() -> None:
