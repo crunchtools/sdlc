@@ -10,6 +10,7 @@ that passes here passes there.
 
 from __future__ import annotations
 
+import ast
 import shutil
 import subprocess
 import sys
@@ -39,3 +40,63 @@ def test_suite(suite: Path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def stranded(source: str) -> list[str]:
+    """The suite's test_* functions its main() can never call (a2348).
+
+    A suite runs as a script, so a def after the `if __name__ == "__main__"`
+    block is never reached, and one its runner (main() or the gate itself)
+    neither finds through globals() nor names is never called. Either way it
+    passes CI by not running.
+    """
+    body = ast.parse(source).body
+    gate = next(
+        (
+            i
+            for i, n in enumerate(body)
+            if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)
+        ),
+        None,
+    )
+    if gate is None:
+        return []
+    late = [
+        f"{getattr(n, 'name', ast.unparse(n).splitlines()[0])} (after __main__)"
+        for n in body[gate + 1 :]
+    ]
+    runners = [
+        body[gate],
+        *(n for n in body if isinstance(n, ast.FunctionDef) and n.name == "main"),
+    ]
+    called = {n.id for r in runners for n in ast.walk(r) if isinstance(n, ast.Name)}
+    unnamed = [
+        f"{n.name} (not run by main)"
+        for n in body[:gate]
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+        and n.name.startswith("test_")
+        and "globals" not in called
+        and n.name not in called
+    ]
+    return late + unnamed
+
+
+@pytest.mark.parametrize("suite", SUITES, ids=lambda p: p.name)
+def test_every_test_runs(suite: Path) -> None:
+    assert stranded(suite.read_text()) == []
+
+
+def test_a_stranded_test_is_caught() -> None:
+    by_globals = (
+        "def main():\n    return [f for n, f in globals().items()]\n"
+        "if __name__ == '__main__':\n    main()\n"
+        "def test_late():\n    pass\n"
+    )
+    assert stranded(by_globals) == ["test_late (after __main__)"]
+    by_name = (
+        "def test_listed():\n    pass\n"
+        "def test_forgotten():\n    pass\n"
+        "def main():\n    for t in (test_listed,):\n        t()\n"
+        "if __name__ == '__main__':\n    main()\n"
+    )
+    assert stranded(by_name) == ["test_forgotten (not run by main)"]

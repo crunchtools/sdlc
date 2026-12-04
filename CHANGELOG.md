@@ -36,6 +36,12 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- Eight of `check`'s tests, the workspace trust and diff-base ones among them,
+  sat after their suite's `if __name__ == "__main__"` block and so never ran;
+  they run now, and pass. `tests/test_suites.py` fails any suite with a test
+  its runner never reaches, defined after that block or left out of the list
+  its `main()` calls (a2348).
+
 - `acquacotta-base` is signed by its own repo again: the `EXTRA_IMAGES` entry naming `crunchtools/acquacotta` as its publisher is gone, since the image moved to `crunchtools/acquacotta-base` on 2026-12-02. The stale entry made every Acquacotta image build refuse its own parent (a2343).
 - `check` no longer dies "GATE CANNOT RUN: `git fetch -q` exited 128: fatal:
   shallow file has changed since we read it" (a2333). Every `git fetch` ends by
