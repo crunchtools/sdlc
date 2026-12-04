@@ -2217,6 +2217,8 @@ life_step() {          # command step names [args] -> the step's own 0, 1 or 2
   set -- "$IMAGE" life "$_lscmd" --step "$_lsstep" --run "$LIFE_RUN" "$@"
   [ -z "$LIFE_JOURNAL" ] || set -- -v "$LIFE_JOURNAL:/run/sdlc/journal:rw,z" "$@"
   [ -z "$LIFE_HOSTS_ON" ] || set -- -v "$LIFE_HOSTS:/run/sdlc/hosts.toml:ro,z" "$@"
+  # Not a credential: whether an agent runs it, so release can ask for its item.
+  [ -z "${JOSUI_NAME:-}" ] || set -- -e JOSUI_NAME "$@"
   _lifs=$IFS; IFS=,
   for _lsn in $_lsnames; do
     IFS=$_lifs

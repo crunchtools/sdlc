@@ -8,6 +8,24 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `sdlc release` cuts a release from a clone of the default branch, end to end
+  (docs/lifecycle.md, phase 4; a2357), replacing josui-land-release and every
+  hand dispatch. It identifies the repo from `origin` and GitHub, derives the
+  version from the Conventional Commits since the newest tag behind HEAD
+  (constitution R1 before 1.0.0) unless `--version` names one, and refuses in
+  seconds what `_bump.release_edits` would refuse at the App. It takes the
+  Desk's release lease (or prints `UNLEASED` without a `[desk]` in the hosts
+  file), dispatches `ci.yml` and identifies the one run it started, waits for
+  the App's `ashigaru/release-X.Y.Z` pull request and its required checks,
+  squash-merges it pinned to the head that passed, and verifies the landing:
+  the tag on the merge commit, the GitHub Release, and each image's `X.Y.Z`
+  and `latest` one digest signed by the fleet key. It refuses to merge when
+  the default branch moved after the cut, so an entry merged meanwhile never
+  lands in a section about to be frozen. Each step reads its state back from
+  the forge, so `--resume owner/repo#N` (the release PR) finishes a release on
+  another machine. An agent (`JOSUI_NAME` set, now passed into the step's
+  container) must name its `--item`.
+
 - `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
   build with no pull request, then keep it or throw it away. `start <name>`
   branches `vibe/<name>` from origin's default branch, builds
