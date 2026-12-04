@@ -97,7 +97,7 @@ class FakeTools(Tools):
         self.jobs: list[dict] = []  # the jobs of the merged PR head's ci.yml run
         self.runs: list[dict] = [{"id": 9}]  # the merged PR head's ci.yml runs, `jobs` run 9's
         self.run_jobs: dict[int, list[dict]] = {}  # another run's jobs
-        self.logs: dict[int, str] = {}  # job id -> its log; absent: 410, GitHub let it expire
+        self.logs: dict[int, str | int] = {}  # job id -> its log, or the status it answers
         self.checkout_tree = "7" * 40  # `git rev-parse HEAD^{tree}` in the workspace
         self.runs_status = 200  # what listing the merged PR head's Actions runs answers
         self.pulls_status = 200  # what listing the pushed commit's pull requests answers
@@ -246,8 +246,8 @@ class FakeTools(Tools):
         A tree is listed from `listings` and a blob read from `blobs`.
         """
         if method == "GET" and "/actions/jobs/" in path and path.endswith("/logs"):
-            log = self.logs.get(int(path.split("/")[-2]))
-            return Response(410, b"") if log is None else Response(200, log.encode())
+            log = self.logs.get(int(path.split("/")[-2]), 410)  # absent: GitHub let it expire
+            return Response(log, b"") if isinstance(log, int) else Response(200, log.encode())
         if method == "GET" and "/git/trees/" in path:
             tree = path.partition("/git/trees/")[2].removesuffix("?recursive=1")
             doc = {"tree": self.listings[tree], "truncated": tree in self.truncated}
@@ -1838,12 +1838,19 @@ def test_an_older_pass_behind_a_newer_failure_is_no_evidence() -> None:
 
 
 def test_a_check_with_no_single_record_is_no_evidence() -> None:
-    """A run from before the record, a log GitHub let expire, or a second line repo code printed."""
-    for log in (None, logged("== gates", "ok"), logged(*[tested_line("c" * 40, 7, "main")] * 2)):
+    """A run from before the record, a log GitHub let expire, would not show or cannot find,
+    or a second line repo code printed."""
+    for log in (
+        410,
+        403,
+        404,
+        logged("== gates", "ok"),
+        logged(*[tested_line("c" * 40, 7, "main")] * 2),
+    ):
 
-        def fake(log: str | None = log) -> FakeTools:
+        def fake(log: str | int = log) -> FakeTools:
             t = merged("c" * 40)
-            t.logs = {} if log is None else {90: log}
+            t.logs = {90: log}
             return t
 
         for t in push_and_dispatch(fake):
