@@ -8,7 +8,7 @@ config never reaches the host as anything but checked words.
 
     [tool.sdlc.vibe]
     ports = [8080, "9000:80"]     # each published on 127.0.0.1, and only there
-    env = { LOG_LEVEL = "debug" } # -e KEY=VALUE
+    env = { LOG_LEVEL = "debug" } # -e KEY=VALUE: committed config, never a secret
     args = ["serve"]              # after the image: the container's arguments
     network = true                # false: --network none, and no ports
     containerfile = "Containerfile"

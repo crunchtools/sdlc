@@ -2028,6 +2028,9 @@ vibe_podman() {        # build|run -> runs the planned argv, checked word by wor
   [ -z "$_vopt" ] || die "a vibe $_vsub step ends with '$_vopt' and no value"
   if [ "$_vsub" = run ]; then
     check_image_word "$@"
+    # The same budget every gate container gets, set here rather than by the
+    # plan: a vibe must not take the machine away from the person using it.
+    set -- --cpus "$GATE_CPUS" --memory "$GATE_MEMORY" "$@"
   else
     [ -n "$_vctx" ] || die "a vibe build names no context"
   fi

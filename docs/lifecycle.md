@@ -220,7 +220,7 @@ release or anyone's review, and a one-step way to turn it into real work.
 ```toml
 [tool.sdlc.vibe]
 ports = [8080, "9000:80"]       # each published on 127.0.0.1, and only there
-env = { LOG_LEVEL = "debug" }
+env = { LOG_LEVEL = "debug" }   # committed config, never a secret (P1, P2)
 args = ["serve"]                # the container's arguments, after the image
 network = true                  # false: --network none, and no ports
 containerfile = "Containerfile" # default: Containerfile, then Dockerfile
@@ -234,7 +234,8 @@ the machine's default network trusted: a containers.conf with `netns =
 drops `-p` without an error and the app listens on every address. So the
 launcher creates the container, reads its network and bindings back, and
 starts it only when every binding is there and on 127.0.0.1; otherwise it
-removes it and exits 2.
+removes it and exits 2. The launcher gives it the gates' own CPU and memory
+budget (O3).
 
 Refusals (1): pushing a `vibe/*` ref. The push hook refuses it, so a vibe
 branch can only reach the forge by being promoted. `start` on a name already

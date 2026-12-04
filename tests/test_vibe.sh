@@ -125,8 +125,9 @@ if [ -z "$(git config --get branch.vibe/idea.remote || :)" ]; then
   ok "start: the vibe tracks nothing"
 else bad "start: vibe/idea tracks a remote"; fi
 if grep -q -- '-p 127.0.0.1:8080:8080' "$FAKE/created" \
+   && grep -q -- '^create --cpus [0-9]* --memory [0-9]*[mg] ' "$FAKE/created" \
    && ! grep -q -- '--network' "$FAKE/created"; then
-  ok "start: created on the default network, published on loopback"
+  ok "start: created with the gate's budget, default network, published on loopback"
 else bad "start: created as $(cat "$FAKE/created")"; fi
 if grep -qx demo-vibe-idea "$FAKE/started" \
    && has 'reach it at  http://127.0.0.1:8080/'; then
