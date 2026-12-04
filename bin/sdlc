@@ -2058,7 +2058,10 @@ vibe_contained() {     # -> dies, the container removed, unless it is loopback-o
   [ -n "$_vwhy" ] || [ "$_vgot" -eq "$_vwant" ] \
     || _vwhy="podman kept $_vgot of its $_vwant port bindings on the network '$_vnet'"
   [ -n "$_vwhy" ] || return 0
-  podman rm -f --ignore "$VIBE_CONTAINER" >/dev/null || :
+  # Created, never started, so nothing listens either way; but a container
+  # that is still there is said to be, not called removed.
+  podman rm -f --ignore "$VIBE_CONTAINER" >/dev/null \
+    || die "$VIBE_CONTAINER was never started, and podman could not remove it: podman rm -f $VIBE_CONTAINER. Why it was refused: $_vwhy"
   die "$VIBE_CONTAINER was removed, never started: $_vwhy. A vibe listens on 127.0.0.1 only; on this machine, network = false in [tool.sdlc.vibe] runs it with no network"
 }
 

@@ -69,7 +69,7 @@ case "$1" in
     case $3 in *NetworkMode*) sed -n 1p "$FAKE/c/$4" ;; *) sed -n 2p "$FAKE/c/$4" ;; esac
     exit 0 ;;
   start) echo "$2" >> "$FAKE/started"; exit 0 ;;
-  rm) rm -f "$FAKE/c/$(last "$@")"; exit 0 ;;
+  rm) { [ -e "$FAKE/rm-fails" ] && [ -e "$FAKE/c/$(last "$@")" ]; } && exit 1; rm -f "$FAKE/c/$(last "$@")"; exit 0 ;;
   rmi) rm -f "$FAKE/i/$(key "$(last "$@")")"; exit 0 ;;
 esac
 # run_in_image: everything after the image is the in-image command.
@@ -105,6 +105,9 @@ git add -A && git commit -qm 'feat: demo' && git push -q origin main 2>/dev/null
 git remote set-head origin -a >/dev/null 2>&1 || :
 SDLC=$ROOT/bin/sdlc
 OUT=$WORK/out
+# A budget set by hand is used as given, so the create line can be held to it.
+SDLC_CPUS=3 SDLC_MEMORY=1536m
+export SDLC_CPUS SDLC_MEMORY
 
 run() {   # args -> RC, output in $OUT
   RC=0
@@ -126,7 +129,7 @@ if [ -z "$(git config --get branch.vibe/idea.remote || :)" ]; then
   ok "start: the vibe tracks nothing"
 else bad "start: vibe/idea tracks a remote"; fi
 if grep -q -- '-p 127.0.0.1:8080:8080' "$FAKE/created" \
-   && grep -q -- '^create --cpus [0-9]* --memory [0-9]*[mg] ' "$FAKE/created" \
+   && grep -q -- '^create --cpus 3 --memory 1536m ' "$FAKE/created" \
    && ! grep -q -- '--network' "$FAKE/created"; then
   ok "start: created with the gate's budget, default network, published on loopback"
 else bad "start: created as $(cat "$FAKE/created")"; fi
@@ -170,6 +173,15 @@ for case in "host:FAKE_NETNS=host:where -p is dropped" \
     ok "up ($_name): removed, never started (2)"
   else bad "up ($_name): rc=$RC started=$(cat "$FAKE/started") $(cat "$OUT")"; fi
 done
+
+# A refused container podman cannot remove is not called removed.
+: > "$FAKE/rm-fails"
+RC=0
+FAKE_NETNS=host "$SDLC" vibe up > "$OUT" 2>&1 || RC=$?
+if [ "$RC" -eq 2 ] && has 'could not remove it' && ! has 'was removed'; then
+  ok "up (host, rm fails): says the container is still there (2)"
+else bad "up (rm fails): rc=$RC $(cat "$OUT")"; fi
+rm -f "$FAKE/rm-fails" "$FAKE/c/demo-vibe-idea"
 
 # --- the launcher holds the line whatever the plan says ---
 _plan=$WORK/plan
