@@ -130,7 +130,7 @@ class Step:
     A step with no `done` always runs. `undo`, when there is one, runs after
     this step's `run` failed, to put back what it changed (a deploy's
     rollback); never when only `done` failed, because then nothing was changed.
-    Its own failure is the worse news. `secrets` names the credentials the step
+    Its own failure is the worse news. `needs` names the credentials the step
     reads, and the launcher mounts those and no others for it.
     """
 
@@ -138,7 +138,7 @@ class Step:
     run: Callable[[Run], None]
     done: Callable[[Run], bool] | None = None
     undo: Callable[[Run], None] | None = None
-    secrets: tuple[str, ...] = ()
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,7 @@ def _check(command: str, steps: list[Step], until: str | None) -> list[str]:
         raise CannotRunError(f"--until {until}: {command}'s steps are {', '.join(names)}")
     allowed = CREDENTIALS.get(command, ())
     for step in steps:
-        extra = sorted(set(step.secrets) - set(allowed))
+        extra = sorted(set(step.needs) - set(allowed))
         if extra:
             raise CannotRunError(
                 f"step {step.name} declares credentials {command} may not have: {extra}"
@@ -204,7 +204,7 @@ def plan(command: str, steps: list[Step], until: str | None) -> list[str]:
     """`step TAB credential,credential` for each step bin/sdlc is to run, in order."""
     names = _check(command, steps, until)
     last = names.index(until) + 1 if until is not None else len(names)
-    return [f"{s.name}\t{','.join(s.secrets)}" for s in steps[:last]]
+    return [f"{s.name}\t{','.join(s.needs)}" for s in steps[:last]]
 
 
 def run_steps(run: Run, steps: list[Step], only: str | None = None) -> int:
@@ -233,7 +233,7 @@ def run_steps(run: Run, steps: list[Step], only: str | None = None) -> int:
 
 def _attempt(run: Run, step: Step) -> tuple[str, list[tuple[int, str]]]:
     """The step's outcome and its failures, worst news included."""
-    run.current, run.declared = step.name, step.secrets
+    run.current, run.declared = step.name, step.needs
     try:
         if step.done is not None and step.done(run):
             run.say(f"== {step.name}: already done")

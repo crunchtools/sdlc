@@ -644,9 +644,9 @@ def test_wait_for_does_not_take_false_for_an_answer() -> None:
 
 def secret_steps() -> list[Step]:
     return [
-        Step("lease", lambda _r: None, secrets=("desk",)),
+        Step("lease", lambda _r: None, needs=("desk",)),
         Step("check", lambda _r: None),
-        Step("merge", lambda _r: None, secrets=("github",)),
+        Step("merge", lambda _r: None, needs=("github",)),
     ]
 
 
@@ -660,7 +660,7 @@ def test_plan_names_each_step_and_its_credentials_up_to_until() -> None:
 
 
 def test_a_step_may_not_declare_what_its_command_may_not_have() -> None:
-    steps = [Step("x", lambda _r: None, secrets=("rt",))]
+    steps = [Step("x", lambda _r: None, needs=("rt",))]
     assert "rt" in raises(CannotRunError, lambda: _runner.plan("release", steps, None))
 
 
@@ -676,7 +676,7 @@ def test_a_step_reads_only_the_credentials_it_declared() -> None:
         def merge(r: Run) -> None:
             read.append(r.credential("github"))
 
-        steps = [Step("check", check), Step("merge", merge, secrets=("github",))]
+        steps = [Step("check", check), Step("merge", merge, needs=("github",))]
         run = new_run()
         run.secrets_root = Path(tmp)
         assert _runner.run_steps(run, steps, only="merge") == 0

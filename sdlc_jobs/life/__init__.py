@@ -29,7 +29,7 @@ from sdlc_jobs.life import _hosts
 COMMANDS = ("hotfix", "test", "vibe", "release", "deploy")
 
 # The credentials each command may be handed; each step declares which of
-# them it reads (_runner.Step.secrets). A seat's `hotfix --until pr` needs none
+# them it reads (_runner.Step.needs). A seat's `hotfix --until pr` needs none
 # of hotfix's; a step that needs one it was not handed is a 2 naming it
 # (Run.credential), so the list is what may be mounted, not what must.
 CREDENTIALS: dict[str, tuple[str, ...]] = {
