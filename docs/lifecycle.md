@@ -258,7 +258,8 @@ offline, and it keeps `promote` from inheriting a pile of lint.
 Replaces `josui-land-release` and every hand dispatch.
 
 Inputs: run from a clone of the repo. `--version X.Y.Z` (default: derived),
-`--item aN`, `--includes aX,aY`, `--until pr|merged|image`.
+`--item aN`, `--includes aX,aY`, `--until <step>`: any step below, most
+often `pr`, `merged` or `image`.
 
 Steps (`identify`, `preflight`, `lease`, `dispatch`, `pr`, `merged`,
 `image`), each in its own container. Once the release PR exists its ref is the
