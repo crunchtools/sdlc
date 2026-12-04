@@ -161,9 +161,13 @@ def test_settings(root: Path) -> dict[re.Pattern[str], list[str]]:
 def pytest_config(project: Path) -> dict:
     path = project / "pyproject.toml"
     try:
-        doc = tomllib.loads(path.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        cannot(f"{path.name} does not parse: {exc}")
+        text = path.read_text()
+    except OSError as exc:
+        cannot(f"{path} does not read: {exc}")
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        cannot(f"{path} does not parse: {exc}")
     found = doc.get("tool", {}).get("pytest", {}).get("ini_options", {})
     return found if isinstance(found, dict) else {}
 
@@ -247,6 +251,7 @@ class TestTree:
     # module -> the tests importing it or anything under it: `import a.b.c` is
     # filed under a, a.b and a.b.c, so a lookup is one step for any module.
     importers: dict[str, list[str]]
+    named: dict[str, list[str]]  # file name -> the tests with it, for test_<module>.py
 
     @classmethod
     def read(cls, project: Path) -> TestTree:
@@ -260,7 +265,10 @@ class TestTree:
             }
             for prefix in prefixes:
                 importers.setdefault(prefix, []).append(t)
-        return cls(project, roots, tests, importers)
+        named: dict[str, list[str]] = {}
+        for t in tests:
+            named.setdefault(PurePosixPath(t).name, []).append(t)
+        return cls(project, roots, tests, importers, named)
 
     def naming(self, rel: str) -> list[str]:
         """Tests for one module: tests/test_<name>.py, then each test that imports it."""
@@ -269,7 +277,7 @@ class TestTree:
             return []
         stem = names[0].rpartition(".")[2]
         own = (f"test_{stem}.py", f"{stem}_test.py")
-        hits = dict.fromkeys(t for t in self.tests if PurePosixPath(t).name in own)
+        hits = dict.fromkeys(t for f in own for t in self.named.get(f, ()))
         for n in names:
             hits.update(dict.fromkeys(self.importers.get(n, ())))
         return [t for t in hits if t != rel]
