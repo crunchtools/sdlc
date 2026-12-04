@@ -139,6 +139,26 @@ case " \$* " in
   # Removing the container ends an exec hung inside it.
   *" rm -f "*) rm -f "$SHIM/hanging"; exit 0 ;;
 esac
+# life-mounts COMMAND: the credentials the image names for a lifecycle
+# command, as \$SHIM/life-mounts lists them, or its failure.
+case " \$* " in
+  *" life-mounts "*)
+    [ ! -f "$SHIM/life-mounts-rc" ] || exit "\$(cat "$SHIM/life-mounts-rc")"
+    cat "$SHIM/life-mounts" 2>/dev/null
+    exit 0 ;;
+  # life-plan COMMAND: the steps and the credentials each declares, as
+  # \$SHIM/life-plan lists them (by default one step, pr, with github).
+  *" life-plan "*)
+    if [ -f "$SHIM/life-plan" ]; then cat "$SHIM/life-plan"; else printf 'pr${TAB}github\n'; fi
+    exit 0 ;;
+  # life COMMAND --step STEP: the step's own status, as \$SHIM/life-rc-STEP
+  # (or \$SHIM/life-rc for any step) says.
+  *" life "*" --step "*)
+    _ls='' _lp=''
+    for _la in "\$@"; do [ "\$_lp" != --step ] || _ls=\$_la; _lp=\$_la; done
+    [ ! -f "$SHIM/life-rc-\$_ls" ] || exit "\$(cat "$SHIM/life-rc-\$_ls")"
+    [ ! -f "$SHIM/life-rc" ] || exit "\$(cat "$SHIM/life-rc")" ;;
+esac
 # sdlc launcher REF: print this repo's launcher with the ref written in, as
 # the image does -- or fail, or print nothing, as $SHIM/launchcase says.
 case " \$* " in
@@ -2147,6 +2167,168 @@ printf 'true\n' > "$SHIM/apparmor"
 nnp_sites on
 rm -f "$SHIM/apparmor"
 nnp_sites off
+
+printf '\n== lifecycle commands: one step at a time, each with its own credentials\n\n'
+
+# The image plans a command's steps and the credentials each declares
+# (`life-plan`), and names the machine's credential files (`life-mounts`); the
+# launcher runs each step in a container of its own, mounting read-only at
+# /run/secrets/<name> only what that step declared and the machine has, never
+# in the environment or an argv.
+LIFE_CFG="$RUN/xdg"
+LIFE_SECRETS="$RUN/secrets"
+mkdir -p "$LIFE_CFG/sdlc" "$LIFE_SECRETS"
+printf 'life-token-value\n' > "$LIFE_SECRETS/github"
+printf 'desk-token-value\n' > "$LIFE_SECRETS/desk"
+printf '[desk]\nurl = "https://desk.example.org"\n' > "$LIFE_CFG/sdlc/hosts.toml"
+chmod 600 "$LIFE_CFG/sdlc/hosts.toml"
+life() { PATH="$SHIM" XDG_CONFIG_HOME="$LIFE_CFG" sh bin/sdlc "$@" > "$RUN/out" 2>&1; }
+step_run() { grep -- " life release --step $1 " "$RUN/podman.log" || :; }
+
+printf 'github\t%s\ndesk\t%s\nrt\t%s\n' "$LIFE_SECRETS/github" "$LIFE_SECRETS/desk" "$LIFE_SECRETS/rt" \
+  > "$SHIM/life-mounts"
+printf 'lease\tdesk\ncheck\t\nmerge\tgithub,rt\n' > "$SHIM/life-plan"
+log_mark
+life release --until merge && rc=0 || rc=$?
+log_since
+_ask=$(grep -- ' life-mounts release$' "$RUN/podman.log" || :)
+case "$rc:$_ask" in
+  0:*"-v $LIFE_CFG/sdlc/hosts.toml:/run/sdlc/hosts.toml:ro,z "*) ok "the image is asked which credentials the machine has, with the hosts file read-only" ;;
+  *) bad "release did not ask life-mounts (exit $rc): $_ask" ;;
+esac
+if grep -q -- ' life-plan release --until merge$' "$RUN/podman.log"; then
+  ok "the image plans the command's steps from the person's own arguments"
+else
+  bad "release was not planned: $(cat "$RUN/podman.log")"
+fi
+_lease=$(step_run lease); _check=$(step_run check); _merge=$(step_run merge)
+case "$_lease" in
+  *"-v $LIFE_SECRETS/desk:/run/secrets/desk:ro,z "*" life release --step lease --run "*" --until merge") ;;
+  *) _lease="BAD $_lease" ;;
+esac
+case "$_lease" in
+  "BAD "*|*/run/secrets/github*) bad "the lease step does not have desk, and desk alone: $_lease" ;;
+  *) ok "a step's declared credential is mounted read-only at /run/secrets/<name>, and no other" ;;
+esac
+case "$_check" in
+  "") bad "the check step did not run: $(cat "$RUN/podman.log")" ;;
+  */run/secrets/*) bad "a step that declares no credential was given one: $_check" ;;
+  *) ok "a step that declares no credential has no /run/secrets mount at all" ;;
+esac
+case "$_merge" in
+  *"/run/secrets/github:ro,z "*) ok "a step declaring two credentials gets each one the machine has" ;;
+  *) bad "the merge step does not have github: $_merge" ;;
+esac
+case "$_merge" in
+  *"/run/secrets/rt"*) bad "a declared credential with no file behind it was mounted: $_merge" ;;
+  *) ok "a declared credential with no file behind it is not mounted" ;;
+esac
+case "$_lease" in
+  *":/run/sdlc/journal:rw,z "*" --step lease --run "*) ok "every step shares the run's journal directory and name" ;;
+  *) bad "the journal directory or the run's name is missing: $_lease" ;;
+esac
+if [ -d "$(git rev-parse --git-path sdlc/life)" ]; then
+  ok "the journal directory is made under the git directory"
+else
+  bad "no <git-dir>/sdlc/life after a lifecycle command"
+fi
+if grep -q 'life-token-value\|desk-token-value' "$RUN/podman.log"; then
+  bad "a credential's value reached podman's argv"
+else
+  ok "no credential's value is ever in podman's argv"
+fi
+
+# The first step that does not exit 0 ends the command with its status; a
+# container that ended any other way (killed: 137, 143) is a 2.
+for case_ in 1:1 2:2 137:2 143:2; do
+  got=${case_%:*}; want=${case_#*:}
+  printf '%s\n' "$got" > "$SHIM/life-rc-check"
+  log_mark
+  life release && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq "$want" ] && [ -z "$(step_run merge)" ]; then
+    ok "a step's exit $got is the command's $want, and no later step runs"
+  else
+    bad "a step's exit $got gave $rc (want $want), or a later step ran"
+  fi
+done
+rm -f "$SHIM/life-rc-check"
+
+for case_ in 'colon:github	/tmp/a:b' 'comma:github	/tmp/a,ro' 'dotdot:github	/tmp/../etc/shadow' \
+             'relative:github	tmp/x' 'unknown:aws	/tmp/x'; do
+  name=${case_%%:*}; printf '%s\n' "${case_#*:}" > "$SHIM/life-mounts"
+  log_mark
+  life release && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && ! grep -q -- ' life release' "$RUN/podman.log"; then
+    ok "a $name credential line is refused (exit 2) before any step runs"
+  else
+    bad "a $name credential line was not refused before running (exit $rc)"
+  fi
+done
+: > "$SHIM/life-mounts"
+
+for case_ in 'step:Bad Step	' 'name:pr	aws' 'none:'; do
+  name=${case_%%:*}; printf '%s\n' "${case_#*:}" > "$SHIM/life-plan"
+  log_mark
+  life release && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && ! grep -q -- ' life release --step' "$RUN/podman.log"; then
+    ok "a plan with a bad $name is refused (exit 2) before any step runs"
+  else
+    bad "a plan with a bad $name was not refused before running (exit $rc)"
+  fi
+done
+rm -f "$SHIM/life-plan"
+
+for word in --step --step=merge --run --plan; do
+  log_mark
+  life release "$word" merge && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && ! grep -q -- ' life' "$RUN/podman.log"; then
+    ok "a person's $word is refused (exit 2) before anything runs"
+  else
+    bad "a person's $word was not refused (exit $rc)"
+  fi
+done
+
+printf '2\n' > "$SHIM/life-mounts-rc"
+log_mark
+life deploy && rc=0 || rc=$?
+log_since
+rm -f "$SHIM/life-mounts-rc"
+if [ "$rc" -eq 2 ] && ! grep -q -- ' life deploy' "$RUN/podman.log"; then
+  ok "a hosts file the image cannot trust is a 2, and nothing runs"
+else
+  bad "an untrusted hosts file did not stop the command (exit $rc)"
+fi
+
+# A directory or a link to nothing is a hosts file gone wrong: a 2 naming it.
+rm -f "$LIFE_CFG/sdlc/hosts.toml"
+for kind in directory dangling; do
+  if [ "$kind" = directory ]; then mkdir "$LIFE_CFG/sdlc/hosts.toml"; else ln -s "$RUN/nowhere" "$LIFE_CFG/sdlc/hosts.toml"; fi
+  log_mark
+  life release && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && grep -q "hosts.toml is not a file" "$RUN/out" && ! grep -q -- ' life' "$RUN/podman.log"; then
+    ok "a $kind hosts file is a 2 that names it, and nothing runs"
+  else
+    bad "a $kind hosts file was not refused (exit $rc): $(cat "$RUN/out")"
+  fi
+  rm -rf "$LIFE_CFG/sdlc/hosts.toml"
+done
+
+for cmd in hotfix release deploy; do
+  log_mark
+  life "$cmd" --until x && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 0 ] && grep -q -- " life $cmd --step pr --run [0-9-]* --until x\$" "$RUN/podman.log" \
+     && ! grep -q -- 'life-mounts\|/run/secrets/\|hosts.toml' "$RUN/podman.log"; then
+    ok "with no hosts file, $cmd runs its steps with no credentials and no hosts file"
+  else
+    bad "with no hosts file, $cmd did not run cleanly in the image (exit $rc): $(cat "$RUN/podman.log")"
+  fi
+done
 
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then

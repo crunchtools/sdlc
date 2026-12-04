@@ -24,14 +24,14 @@
 # run id, as scripts/local-release.sh does (#275). image stamps the attempt
 # into the run label; sign's provenance.py trusts only a label naming it.
 #
-# Usage: <secrets.json scripts/hotfix.sh
+# Usage: <secrets.json scripts/break-glass.sh
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-[ -z "$(git -C "$here" status --porcelain)" ] || { echo "hotfix: the tree is dirty" >&2; exit 1; }
+[ -z "$(git -C "$here" status --porcelain)" ] || { echo "break-glass: the tree is dirty" >&2; exit 1; }
 
 for tool in jq openssl curl podman; do
-  command -v "$tool" > /dev/null || { echo "hotfix: needs $tool" >&2; exit 1; }
+  command -v "$tool" > /dev/null || { echo "break-glass: needs $tool" >&2; exit 1; }
 done
 
 # A caller's own app_key or token would stay exported to every child after the
@@ -40,7 +40,7 @@ unset app_key token app_id
 secrets=$(cat)
 field() {
   printf '%s' "$secrets" | jq -er --arg n "$1" '.[$n] // empty' \
-    || { echo "hotfix: $1 is missing from stdin" >&2; exit 1; }
+    || { echo "break-glass: $1 is missing from stdin" >&2; exit 1; }
 }
 for name in SDLC_KEY SDLC_KEY_PASSWORD SDLC_QUAY_USERNAME SDLC_QUAY_PASSWORD; do
   value=$(field "$name")
@@ -59,7 +59,7 @@ API=https://api.github.com
 # The token is revoked however the run ends; it expires within the hour anyway.
 trap '[ -z "$token" ] || printf "Authorization: Bearer %s\n" "$token" \
   | curl -fsS -o /dev/null -X DELETE -H @- "$API/installation/token" \
-  || echo "hotfix: could not revoke the App token" >&2
+  || echo "break-glass: could not revoke the App token" >&2
   git -C "$here" worktree remove --force "$work/src" 2> /dev/null; rm -rf "$work"' EXIT
 # image and sign run from a worktree of $sha alone: status --porcelain does not
 # see an ignored file (a stale __pycache__), which the Containerfile would copy
@@ -96,7 +96,7 @@ export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=crunchtools/sdlc
 # The build record: no run id or workflow (a caller's own would be a lie), this
 # script at $sha, and the vX.Y.Z tag it creates before sign reads the record.
 unset GITHUB_RUN_ID GITHUB_WORKFLOW_REF
-export SDLC_LOCAL_BUILDER="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/scripts/hotfix.sh"
+export SDLC_LOCAL_BUILDER="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/scripts/break-glass.sh"
 GITHUB_RUN_ATTEMPT=$(date +%s)$$
 export GITHUB_RUN_ATTEMPT GITHUB_REF="refs/tags/v$version"
 
@@ -105,12 +105,12 @@ plan=$(jq -cn --arg v "$version" '{write: true, image: true, release: {version: 
 GITHUB_JOB=image MODE=release GITHUB_EVENT_NAME=push SDLC_CHECK=$plan \
   GITHUB_OUTPUT=$work/out SDLC_KEY='' SDLC_KEY_PASSWORD='' "$src/scripts/self.sh"
 built=$(sed -n 's/^result=//p' "$work/out")
-[ -n "$built" ] || { echo "hotfix: the image step named no digest" >&2; exit 1; }
+[ -n "$built" ] || { echo "break-glass: the image step named no digest" >&2; exit 1; }
 
 # The tag after the image step and its contract test, and before sign, as
 # `write` tags only once image has passed (a1667). A re-run finds its own tag
 # and goes on.
-token=$(mint) || { echo "hotfix: could not mint the App's TAG token" >&2; exit 1; }
+token=$(mint) || { echo "break-glass: could not mint the App's TAG token" >&2; exit 1; }
 unset app_key
 printf '%s' "$token" | podman run --rm -i \
   --entrypoint /opt/constitution-venv/bin/python3 "localhost/sdlc:$sha" \
@@ -119,4 +119,4 @@ printf '%s' "$token" | podman run --rm -i \
 release=$(jq -cn --arg v "$version" --arg s "$sha" '{version: $v, sha: $s}')
 GITHUB_JOB=sign MODE=release EVENT=push BUILT=$built SDLC_WRITE=success SDLC_RELEASE=$release \
   "$src/scripts/self.sh"
-echo "hotfix: $version is quay.io/crunchtools/sdlc:${version%%.*}"
+echo "break-glass: $version is quay.io/crunchtools/sdlc:${version%%.*}"

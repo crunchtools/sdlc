@@ -1,7 +1,7 @@
-"""scripts/hotfix.sh's tag: vX.Y.Z by the Ashigaru App's token, as `write` tags a release.
+"""scripts/break-glass.sh's tag: vX.Y.Z by the Ashigaru App's token, as `write` tags a release.
 
 Tag ruleset 27841014 lets only the App create v*.*.* tags, so a hotfix cut
-from a host pushes none of its own. hotfix.sh mints `write`'s TAG token itself,
+from a host pushes none of its own. break-glass.sh mints `write`'s TAG token itself,
 so the App's key never reaches the image built from the tree being released,
 and runs this inside that image, after the image step and before sign moves
 :<major>, with the token on stdin. The tag and GitHub Release are Ashigaru's

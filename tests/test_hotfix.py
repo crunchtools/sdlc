@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""scripts/hotfix.sh's tag: the Ashigaru App's TAG token, and sdlc_jobs._hotfix with it.
+"""scripts/break-glass.sh's tag: the Ashigaru App's TAG token, and sdlc_jobs._hotfix with it.
 
 Tag ruleset 27841014 lets only the App create v*.*.* tags, so the hotfix path
-must ask the App: hotfix.sh mints `write`'s TAG token for this repo alone
+must ask the App: break-glass.sh mints `write`'s TAG token for this repo alone
 (tests/test_hotfix.sh drives that), and _hotfix runs Ashigaru's
 release_publish with that token and nothing else. A tag already at the commit
 is a re-run; one at another commit refuses.
@@ -34,13 +34,15 @@ TOKEN, SERVER_ERROR = "ghs_installtok", 500
 ENV = {"PATH": "/bin", "ASHIGARU_APP_KEY": "PEM-KEY", "SDLC_KEY": "SIGNING-KEY"}
 REF = f"/repos/{REPO}/git/ref/tags/v{VERSION}"
 
-# hotfix.sh asks the App for exactly `write`'s TAG, for sdlc alone.
-hotfix = (sdlc_root.ROOT / "scripts" / "hotfix.sh").read_text()
+# break-glass.sh asks the App for exactly `write`'s TAG, for sdlc alone.
+hotfix = (sdlc_root.ROOT / "scripts" / "break-glass.sh").read_text()
 body = re.search(r"^TAG_BODY='(.*)'$", hotfix, re.MULTILINE)
 asked = json.loads(body.group(1)) if body else {}
-check("hotfix.sh: the token holds write's TAG", asked.get("permissions") == TAG, str(asked))
-check("hotfix.sh: the token is for sdlc alone", asked.get("repositories") == ["sdlc"], str(asked))
-check("hotfix.sh: TAG is contents: write", TAG.get("contents") == "write", str(TAG))
+check("break-glass.sh: the token holds write's TAG", asked.get("permissions") == TAG, str(asked))
+check(
+    "break-glass.sh: the token is for sdlc alone", asked.get("repositories") == ["sdlc"], str(asked)
+)
+check("break-glass.sh: TAG is contents: write", TAG.get("contents") == "write", str(TAG))
 
 
 def gh(ref: Any = None, tag_object: Any = None) -> FakeGitHub:

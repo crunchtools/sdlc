@@ -111,6 +111,12 @@ each credential, the path the machine's own secret store decrypts it to
 mounts each one the next step needs read-only at `/run/secrets/<name>`
 (`github`, `desk`, `rt`), and nothing else. When a credential a step needs is
 missing, the command exits with status 2 and names the missing credential.
+Each step runs in a container of its own and declares the credentials it
+reads: the image plans the steps and their credentials (`sdlc life-plan`),
+and the launcher mounts, for each step, only what that step declared, so a
+step that runs the repo's code never shares a container with a credential it
+does not need. Nothing a step holds in memory outlives it; what a later step
+needs it reads back from the forge, as resuming already requires.
 
 ### Host data stays off this repo
 
@@ -132,6 +138,11 @@ queue = "Deploy"
 [host.web]                      # the name [tool.sdlc.deploy] uses
 ssh = "deploy@web.example.org"  # an ssh_config alias works too
 srv = "/srv"                    # where the host's config record lives
+
+[secrets]                       # where this machine's secret store decrypts each
+github = "/run/user/1000/sdlc/github"
+desk = "/run/user/1000/sdlc/desk"
+rt = "/run/user/1000/sdlc/rt"
 ```
 
 A repo names a host by its role (`host = "web"`), the file maps the role to a
@@ -403,9 +414,9 @@ The target is under fifteen minutes from command to running, of which the
 image build is most. `--resume` runs the same steps from the PR forward,
 skipping each one whose result exists.
 
-`hotfix` here is a new name next to an old one: `scripts/hotfix.sh` is sdlc's
-own break-glass release, run from a host when the pipeline itself is broken.
-Phase 1 renames it `scripts/break-glass.sh` so the two are never confused.
+`hotfix` here is a new name next to an old one: sdlc's own break-glass release,
+run from a host when the pipeline itself is broken, was `scripts/hotfix.sh`.
+Phase 1 renamed it `scripts/break-glass.sh` so the two are never confused.
 
 ## The `/sdlc` skill
 
@@ -451,7 +462,7 @@ Phases in the same wave touch different files and can run in parallel.
 | Wave | Piece | Depends on | Size |
 |---|---|---|---|
 | 1 | **0. Gate reuse in CI.** A `version` dispatch whose default-branch head has the tree of a merged PR head that passed `sdlc / check` runs no gates (extend `gated_on_pr` to the dispatch). The App's release PR, whose tree is exactly `_bump.release_edits` applied to a gated base, runs only the version and changelog checks. Both are tree equality, not a heuristic. Helps the Desk's cuts on day one. | — | 3 |
-| 1 | **1. Lifecycle skeleton.** `sdlc_jobs/life/` with the step runner (idempotent steps, `--until`, `--resume`, the stop-and-print-resume message, the exit-code mapping), the hosts-file reader, credential pass-through in `bin/sdlc`, the journal. Rename `scripts/hotfix.sh` to `break-glass.sh`. | — | 3 |
+| 1 | **1. Lifecycle skeleton.** `sdlc_jobs/life/` with the step runner (idempotent steps, `--until`, `--resume`, the stop-and-print-resume message, the exit-code mapping), the hosts-file reader, credential pass-through in `bin/sdlc`, the journal. Rename `scripts/hotfix.sh` to `break-glass.sh` (done). | — | 3 |
 | 1 | **2. `sdlc test`.** The file-to-test map and the local build and boot. Needs nothing from the skeleton but the dispatcher case. | — | 3 |
 | 1 | **3. `sdlc vibe`.** Branch, local build and run, promote, discard; the push hook's `vibe/*` refusal. | — | 2 |
 | 2 | **4. `sdlc release`.** Repo identity, version derivation, the Desk lease, dispatch, PR wait and merge, landing checks, the result line. | 1 | 5 |

@@ -1,5 +1,5 @@
 #!/bin/sh
-# scripts/hotfix.sh, against a fake self.sh, openssl, curl and podman in a
+# scripts/break-glass.sh, against a fake self.sh, openssl, curl and podman in a
 # scratch git tree: the order is image -> mint the App's token (two curls) ->
 # tag in the container -> sign -> revoke; the App key stays on stdin (never
 # argv, never in self.sh's or the container's environment), the token goes to
@@ -20,7 +20,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 TREE=$WORK/tree BIN=$WORK/bin LOG=$WORK/log NOSSL=$WORK/nossl
 mkdir -p "$TREE/scripts" "$BIN" "$NOSSL"
-cp scripts/hotfix.sh "$TREE/scripts/hotfix.sh"
+cp scripts/break-glass.sh "$TREE/scripts/break-glass.sh"
 printf 'version = "1.2.3"\n' > "$TREE/pyproject.toml"
 cat > "$TREE/scripts/self.sh" <<'SHIM'
 #!/bin/sh
@@ -67,7 +67,7 @@ case $url in
 esac
 SHIM
 chmod +x "$TREE/scripts/self.sh" "$BIN"/*
-# A PATH with every tool hotfix.sh needs except openssl.
+# A PATH with every tool break-glass.sh needs except openssl.
 for t in git jq dirname cat sed head tr date mktemp rm base64; do ln -s "$(command -v "$t")" "$NOSSL/$t"; done
 ln -s "$BIN/curl" "$BIN/podman" "$NOSSL/"
 printf '*.pyc\n' > "$TREE/.gitignore"
@@ -88,7 +88,7 @@ run() {
   rc=0
   # shellcheck disable=SC2086  # HF_CALLER_ENV is NAME=value words, split on purpose
   printf '%s' "$1" | env ${HF_CALLER_ENV:-} LOG=$LOG FAIL_PODMAN=$WORK/${FAIL_PODMAN:-none} FAIL_MINT=$WORK/${FAIL_MINT:-none} \
-    PATH="${2:-$BIN:$PATH}" "$SH" "$TREE/scripts/hotfix.sh" > "$WORK/out" 2> "$WORK/err" || rc=$?
+    PATH="${2:-$BIN:$PATH}" "$SH" "$TREE/scripts/break-glass.sh" > "$WORK/out" 2> "$WORK/err" || rc=$?
 }
 SH=$(command -v sh)
 has()    { grep -qF -- "$1" "$LOG"; }
@@ -98,7 +98,7 @@ events() {
     -e '/^\(self-[a-z]*\|curl-install\|curl-mint\|podman\|revoke\)$/p' "$LOG" | tr '\n' ' '
 }
 
-printf '== scripts/hotfix.sh\n\n'
+printf '== scripts/break-glass.sh\n\n'
 
 run "$FULL"
 first_attempt=$(sed -n 's/^self-env job=image .*attempt=\([0-9]*\) .*/\1/p' "$LOG")
@@ -154,7 +154,7 @@ else bad "sign inputs: $(grep '^self-in job=sign' "$LOG")"; fi
 # #275: the build record sign's provenance.py trusts. The caller's own run id
 # and workflow are dropped; the builder names this script at the tree's HEAD.
 HF_CALLER_ENV='GITHUB_RUN_ID=9 GITHUB_WORKFLOW_REF=x' run "$FULL"
-want_builder="https://github.com/crunchtools/sdlc/blob/$SHA/scripts/hotfix.sh"
+want_builder="https://github.com/crunchtools/sdlc/blob/$SHA/scripts/break-glass.sh"
 img_env=$(grep '^self-env job=image ' "$LOG" || true)
 sign_env=$(grep '^self-env job=sign ' "$LOG" || true)
 for job in image sign; do

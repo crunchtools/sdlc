@@ -2168,6 +2168,131 @@ refuse_vibe_push() {
   return 0
 }
 
+# ------------------------------------------------------------------ lifecycle
+#
+# hotfix, release and deploy (docs/lifecycle.md) run in the image as `sdlc life
+# <command>`; test and vibe have host halves of their own above. The host's
+# part is what only the host has: the machine's hosts file, mounted read-only
+# at /run/sdlc/hosts.toml; the journal directory, <git-dir>/sdlc/life, at
+# /run/sdlc/journal; and the credentials.
+#
+# A command runs one step at a time, each in a container of its own with only
+# the credentials that step declares, so a step that reads the repo's code
+# never shares a container with a credential it does not need. The image
+# answers `life-plan <command>` with `step TAB name,name` for each step to run,
+# and `life-mounts <command>` with `name TAB path` for each credential the
+# hosts file names, as `plan` names the steps of a check. Credentials are files,
+# never environment variables or argv (constitution P1): each one a step
+# declares and the machine has is mounted read-only at /run/secrets/<name>,
+# and nothing else. A step, name or path outside its shape is refused before
+# podman runs; a step that needs a credential that is not there is the image's
+# 2, naming it. The first step that does not exit 0 ends the command, with its
+# status; a container killed, or ending any other way, is a 2.
+LIFE_HOSTS=${XDG_CONFIG_HOME:-$HOME/.config}/sdlc/hosts.toml
+LIFE_HOSTS_ON=         # yes when the hosts file is mounted
+LIFE_MOUNTS=           # name TAB path, one per line, each checked
+LIFE_JOURNAL=          # <git-dir>/sdlc/life, or empty when there is nowhere to write
+LIFE_RUN=              # this run's name, so its steps keep one journal
+
+life_names_ok() {      # name,name -> 0 when each is a credential sdlc knows
+  _lifs=$IFS; IFS=,
+  # shellcheck disable=SC2086  # splitting on the comma is the point
+  set -- $1
+  IFS=$_lifs
+  for _lnk in "$@"; do
+    case $_lnk in github|desk|rt) ;; *) return 1 ;; esac
+  done
+}
+
+life_secret_path() {   # name -> the checked path the hosts file names for it, or nothing
+  while IFS= read -r _lsl; do
+    if [ "${_lsl%%"$TAB"*}" = "$1" ]; then printf '%s' "${_lsl#*"$TAB"}"; return 0; fi
+  done <<EOF
+$LIFE_MOUNTS
+EOF
+}
+
+life_step() {          # command step names [args] -> the step's own 0, 1 or 2
+  _lscmd=$1 _lsstep=$2 _lsnames=$3; shift 3
+  set -- "$IMAGE" life "$_lscmd" --step "$_lsstep" --run "$LIFE_RUN" "$@"
+  [ -z "$LIFE_JOURNAL" ] || set -- -v "$LIFE_JOURNAL:/run/sdlc/journal:rw,z" "$@"
+  [ -z "$LIFE_HOSTS_ON" ] || set -- -v "$LIFE_HOSTS:/run/sdlc/hosts.toml:ro,z" "$@"
+  _lifs=$IFS; IFS=,
+  for _lsn in $_lsnames; do
+    IFS=$_lifs
+    _lsp=$(life_secret_path "$_lsn")
+    if [ -n "$_lsp" ] && [ -f "$_lsp" ]; then set -- -v "$_lsp:/run/secrets/$_lsn:ro,z" "$@"; fi
+  done
+  IFS=$_lifs
+  _lsrc=0
+  run_in_image ro nostdin "$@" || _lsrc=$?
+  case $_lsrc in
+    0|1|2) return "$_lsrc" ;;
+  esac
+  printf '%s %s: STOPPED at %s: COULD NOT RUN: its container ended with exit %s; nothing was judged\n' \
+    "$ME" "$_lscmd" "$_lsstep" "$_lsrc" >&2
+  return 2
+}
+
+run_life() {           # command [args] -> the command's own 0, 1 or 2
+  _lcmd=$1; shift
+  # Which step runs, and so which credentials it gets, is this launcher's to
+  # say: a person's argument may not name its options.
+  for _la in "$@"; do
+    case $_la in
+      --plan|--plan=*|--step|--step=*|--run|--run=*) die "$_la is the launcher's option, never a person's" ;;
+    esac
+  done
+  case " $* " in
+    *" -h "*|*" --help "*) run_in_image ro nostdin "$IMAGE" life "$_lcmd" "$@"; return ;;
+  esac
+  LIFE_RUN="$(now_s)-$$"
+  LIFE_JOURNAL=$(git rev-parse --git-path sdlc/life 2>/dev/null) || LIFE_JOURNAL=
+  case $LIFE_JOURNAL in ''|/*) ;; *) LIFE_JOURNAL="$REPO/$LIFE_JOURNAL" ;; esac
+  [ -z "$LIFE_JOURNAL" ] || mkdir -p "$LIFE_JOURNAL" 2>/dev/null || LIFE_JOURNAL=
+  LIFE_HOSTS_ON='' LIFE_MOUNTS=''
+  if [ -L "$LIFE_HOSTS" ] || [ -e "$LIFE_HOSTS" ]; then
+    # A directory, or a link to nothing, is a hosts file gone wrong, not a
+    # machine without one.
+    [ -f "$LIFE_HOSTS" ] || die "$LIFE_HOSTS is not a file (a directory, or a link to nothing); nothing was run"
+    LIFE_HOSTS_ON=yes
+    _lmounts=$(run_in_image ro nostdin -v "$LIFE_HOSTS:/run/sdlc/hosts.toml:ro,z" \
+      "$IMAGE" life-mounts "$_lcmd") || die "could not read $LIFE_HOSTS; nothing was run"
+    while IFS= read -r _lline; do
+      [ -n "$_lline" ] || continue
+      _lname=${_lline%%"$TAB"*}; _lpath=${_lline#*"$TAB"}
+      life_names_ok "$_lname" || die "the image named a credential sdlc does not know: $_lname"
+      case $_lpath in
+        /*[!A-Za-z0-9/._@+-]*|*/../*|*/..|[!/]*) die "the path for the $_lname credential is not one sdlc mounts: $_lpath" ;;
+      esac
+      LIFE_MOUNTS="${LIFE_MOUNTS:+$LIFE_MOUNTS
+}$_lname$TAB$_lpath"
+    done <<EOF
+$_lmounts
+EOF
+  fi
+  _lrc=0
+  _lplan=$(run_in_image ro nostdin "$IMAGE" life-plan "$_lcmd" "$@") || _lrc=$?
+  case $_lrc in 0) ;; 1|2) return "$_lrc" ;; *) return 2 ;; esac
+  # Every line checked before any step runs, so a bad one changes nothing.
+  _lsteps=0
+  while IFS="$TAB" read -r _lps _lpn; do
+    [ -n "$_lps" ] || continue
+    case $_lps in [!a-z]*|*[!a-z0-9-]*) die "the image planned a step sdlc does not run: '$_lps'" ;; esac
+    [ -z "$_lpn" ] || life_names_ok "$_lpn" || die "step $_lps declares a credential sdlc does not know: $_lpn"
+    _lsteps=$((_lsteps + 1))
+  done <<EOF
+$_lplan
+EOF
+  [ "$_lsteps" -gt 0 ] || die "the image planned no steps for $_lcmd"
+  while IFS="$TAB" read -r _lps _lpn; do
+    [ -n "$_lps" ] || continue
+    life_step "$_lcmd" "$_lps" "$_lpn" "$@" || return
+  done <<EOF
+$_lplan
+EOF
+}
+
 # ---------------------------------------------------------------------- dispatch
 
 # The one writable path the check job's uploader reads is for `sarif` alone.
@@ -2190,6 +2315,7 @@ case "${1:---help}" in
     [ -n "$STATE_HINT" ] || STATE_HINT='<git-dir>/sdlc'
     cat <<EOF
 usage: $ME commit | push | ci | sarif | test | <check> | tiers | stacks | list | versions | codeql-baseline
+       $ME hotfix | release | deploy [args]   (docs/lifecycle.md)
 
   commit            the pre-commit hook: seconds, offline, free
   push              the pre-push hook: every verdict, no container builds
@@ -2329,6 +2455,7 @@ EOF_PLAN
     exit "$_t_rc"
     ;;
   vibe)                shift; vibe_main "$@" ;;
+  hotfix|release|deploy) _target=$1; shift; run_life "$_target" "$@" ;;
   *)
     _target=$1
     shift
