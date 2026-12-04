@@ -631,7 +631,7 @@ check(
 check("git_auth: never prompts", auth["GIT_TERMINAL_PROMPT"] == "0")
 
 with tempfile.TemporaryDirectory() as tree:
-    for tok, count in (("tok-123", "2"), ("", "1")):
+    for tok, count in (("tok-123", "4"), ("", "3")):
         genv = _tools.git_env(Path(tree), tok)
         last = int(count) - 1
         check(
@@ -645,10 +645,16 @@ with tempfile.TemporaryDirectory() as tree:
     merged = {**base, **_tools.git_env(Path(tree), "tok-123", base)}
     check(
         "git_env: numbered after the base's entries, which survive the merge",
-        merged["GIT_CONFIG_COUNT"] == "3"
+        merged["GIT_CONFIG_COUNT"] == "5"
         and (merged["GIT_CONFIG_KEY_0"], merged["GIT_CONFIG_VALUE_0"]) == ("core.x", "y")
         and merged["GIT_CONFIG_KEY_1"].endswith(".extraheader")
-        and merged["GIT_CONFIG_KEY_2"] == "safe.directory",
+        and merged["GIT_CONFIG_KEY_4"] == "safe.directory",
+    )
+    quiet = _tools.git_env(Path(tree))
+    check(
+        "git_env: no auto maintenance races the next fetch (a2333)",
+        {(quiet[f"GIT_CONFIG_KEY_{i}"], quiet[f"GIT_CONFIG_VALUE_{i}"]) for i in (0, 1)}
+        == {("maintenance.auto", "false"), ("gc.auto", "0")},
     )
     check(
         "carries_credential: header names match in any case",

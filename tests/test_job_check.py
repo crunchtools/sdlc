@@ -16,6 +16,7 @@ import contextlib
 import gzip
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sdlc_jobs import _bootstrap, _core, check
+from sdlc_jobs import _bootstrap, _core, _tools, check
 from sdlc_jobs._core import CannotRunError, Response, Tools
 
 
@@ -1655,11 +1656,72 @@ def test_fetch_tree_trusts_only_the_workspace_and_keeps_git_config() -> None:
         ["git", "checkout"],  # no CHANGELOG.md here, so no release_tags (a2254)
     ]
     for env in fetched:
-        assert env["GIT_CONFIG_COUNT"] == "3"
+        assert env["GIT_CONFIG_COUNT"] == "5"
         assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("core.x", "y")
         assert env["GIT_CONFIG_KEY_1"] == "http.https://github.com/.extraheader"
-        assert env["GIT_CONFIG_KEY_2"] == "safe.directory"
-        assert Path(env["GIT_CONFIG_VALUE_2"]).name == "ws"  # the workspace, never `*`
+        assert env["GIT_CONFIG_KEY_2"] == "maintenance.auto"
+        assert env["GIT_CONFIG_KEY_4"] == "safe.directory"
+        assert Path(env["GIT_CONFIG_VALUE_4"]).name == "ws"  # the workspace, never `*`
+
+
+def shallow_fetches(src: Path, into: Path, env: Mapping[str, str]) -> list[list[str]]:
+    """check's three depth-1 fetches into one clone, real git: the argvs git started."""
+    trace = into.parent / f"{into.name}.trace"
+    genv = {**env, "GIT_TRACE2_EVENT": str(trace)}
+    head, base = (
+        subprocess.run(
+            ["git", "rev-parse", r], cwd=src, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for r in ("HEAD", "HEAD~1")
+    )
+    into.mkdir()
+    for argv in (
+        ["git", "init", "-q", "."],
+        ["git", "remote", "add", "origin", src.as_uri()],
+        ["git", "fetch", "-q", "--depth=1", "origin", head],  # fetch_tree
+        ["git", "checkout", "-q", "FETCH_HEAD"],
+        ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base],  # diff_base
+        ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", "refs/tags/v1.0.0"],
+    ):
+        subprocess.run(argv, cwd=into, env=genv, check=True, capture_output=True)
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    return [e["argv"][1:] for e in events if e.get("event") == "start"]
+
+
+def test_fetches_start_no_maintenance_to_race_the_next() -> None:
+    """Each fetch detaches `git maintenance run --auto`, which repacks the shallow clone
+    while check's next fetch writes it: "shallow file has changed since we read it",
+    exit 2 (a2333). git_env turns it off; without it, git starts one per fetch."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        src = root / "src"
+        src.mkdir()
+        bare = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": tmp,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", "."], cwd=src, env=bare, check=True)
+        git_config = ["git", "config", "uploadpack.allowAnySHA1InWant", "true"]
+        subprocess.run(git_config, cwd=src, env=bare, check=True)
+        for c in range(3):
+            for i in range(120):  # past fetch.unpackLimit, so each fetch keeps a pack
+                (src / f"f{i}").write_text(f"{c} {i}\n")
+            subprocess.run([*git, "add", "-A"], cwd=src, env=bare, check=True)
+            subprocess.run([*git, "commit", "-qm", f"c{c}"], cwd=src, env=bare, check=True)
+            if c == 1:
+                subprocess.run([*git, "tag", "v1.0.0"], cwd=src, env=bare, check=True)
+
+        def maintained(argvs: list[list[str]]) -> int:
+            return sum(a[:2] == ["maintenance", "run"] for a in argvs)
+
+        assert maintained(shallow_fetches(src, root / "plain", bare)) == 3  # the race's writer
+        quiet = {**bare, **_tools.git_env(root / "quiet", "", bare)}
+        argvs = shallow_fetches(src, root / "quiet", quiet)
+        assert [a[0] for a in argvs].count("fetch") == 3, argvs
+        assert maintained(argvs) == 0, argvs
 
 
 def fetches(t: FakeTools) -> list[list[str]]:
