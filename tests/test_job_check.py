@@ -1606,25 +1606,6 @@ def test_a_promote_tag_off_the_default_branch_cannot_run() -> None:
     assert not t.launched
 
 
-def main() -> int:
-    tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
-    failed = 0
-    for name, fn in tests.items():
-        try:
-            fn()
-        except Exception as exc:
-            failed += 1
-            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
-        else:
-            print(f"ok   {name}")
-    print(f"{len(tests) - failed}/{len(tests)} passed")
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 def test_launcher_trusts_the_mounted_workspace() -> None:
     """bin/sdlc runs git in the runner's workspace, owned by another uid (#157)."""
     t = FakeTools()
@@ -1766,3 +1747,22 @@ def test_a_malformed_base_cannot_run() -> None:
         t.pr_base = bad
         assert "not a commit sha" in refusal("pull_request", t, ref="refs/pull/1/merge")
         assert not fetches(t) and not t.launched
+
+
+def main() -> int:
+    tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
+    failed = 0
+    for name, fn in tests.items():
+        try:
+            fn()
+        except Exception as exc:
+            failed += 1
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        else:
+            print(f"ok   {name}")
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
