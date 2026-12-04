@@ -797,6 +797,19 @@ def test_a_persons_arguments_cannot_pick_the_step() -> None:
     assert calls == []
 
 
+def test_a_journal_that_cannot_be_read_is_said_before_it_is_replaced() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "release.json").write_text("{not json")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            Journal("release", root=Path(tmp), run_id="r1")
+        assert "could not be read" in err.getvalue()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            Journal("deploy", root=Path(tmp), run_id="r1")
+        assert err.getvalue() == ""
+
+
 def main() -> int:
     tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
     failed = 0

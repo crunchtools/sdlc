@@ -8,7 +8,6 @@ forge's. So a journal that cannot be written warns and changes no verdict.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import sys
@@ -47,16 +46,25 @@ class Journal:
     def _carry_on(self) -> None:
         if self.path is None or not self.run_id:
             return
-        with contextlib.suppress(OSError, ValueError):
+        try:
             doc = json.loads(self.path.read_text())
-            if isinstance(doc, dict) and doc.get("run") == self.run_id:
-                started, steps, printed = doc.get("started"), doc.get("steps"), doc.get("printed")
-                if isinstance(started, (int, float)):
-                    self.started = started
-                if isinstance(steps, list):
-                    self.steps = steps
-                if isinstance(printed, list):
-                    self.printed = [str(line) for line in printed]
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            print(
+                f"sdlc: the journal at {self.path} could not be read ({exc}); "
+                f"this run starts a new one",
+                file=sys.stderr,
+            )
+            return
+        if isinstance(doc, dict) and doc.get("run") == self.run_id:
+            started, steps, printed = doc.get("started"), doc.get("steps"), doc.get("printed")
+            if isinstance(started, (int, float)):
+                self.started = started
+            if isinstance(steps, list):
+                self.steps = steps
+            if isinstance(printed, list):
+                self.printed = [str(line) for line in printed]
 
     def said(self, line: str) -> None:
         self.printed.append(line)
