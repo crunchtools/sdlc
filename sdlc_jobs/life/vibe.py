@@ -124,7 +124,7 @@ def in_repo(repo: Path, key: str, value: object) -> str:
     return rel
 
 
-def typed(table: dict, key: str, kind: type, default: object, what: str) -> object:
+def typed[T](table: dict, key: str, kind: type[T], default: T, what: str) -> T:
     """table[key], or `default`, when it is a `kind`; else a ConfigError."""
     value = table.get(key, default)
     if not isinstance(value, kind):
