@@ -206,3 +206,19 @@ rule (profiles/web-application.md) is for host units that mount a shared data \
 directory, where a private `:Z` label would lock the other container out. \
 tests/test_workflows.py pins this mount exactly as shipped (#178, #184).
 """
+
+[[findings]]
+agent = "performance"
+category = "performance"
+file = "sdlc_jobs/life/deploy.py"
+evidence = "for number in rt.live():\n    asked = rt.fields(number)"
+status = "not-a-bug"
+reason = """
+The live tickets are the Deploy queue's new and open ones, deploys the robot \
+has yet to answer: it drains the queue every two minutes, so there are a \
+handful at most, and this runs once per deploy. The body has to be read, \
+because the robot keys on its `service:` line and ignores the subject \
+(crunchtools/deployer rt.py), and RT's REST2 has no bulk read of ticket \
+bodies; a server-side Content search depends on full-text indexing, which an \
+RT need not have, and a miss there would hide a ticket in flight.
+"""

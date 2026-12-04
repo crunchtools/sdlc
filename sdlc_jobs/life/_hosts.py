@@ -11,6 +11,7 @@ bin/sdlc mounts it read-only at _mounts.HOSTS, and this reads it:
     [rt]
     url = "https://rt.example.org"
     queue = "Deploy"
+    robot = "deployer"              # the RT user the deploy robot comments as
 
     [host.web]                      # the role [tool.sdlc.deploy] names
     ssh = "deploy@web.example.org"  # an ssh_config alias works too
@@ -42,6 +43,8 @@ SECRET_NAMES = ("github", "desk", "rt")
 
 _URL = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 _QUEUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]*")
+# An RT user name: what the deploy robot's own comments carry as their creator.
+_RT_USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]*")
 _ROLE = re.compile(r"[a-z][a-z0-9-]*")
 # A user@host or an ssh_config alias. Never a leading '-': ssh would read it as
 # an option, and `-oProxyCommand=` runs anything.
@@ -64,6 +67,9 @@ class Hosts:
     desk_url: str | None = None
     rt_url: str | None = None
     rt_queue: str | None = None
+    # The RT user the deploy robot writes as: only that user's comment proves
+    # a deploy, so `sdlc deploy` needs it before it files anything.
+    rt_robot: str | None = None
     hosts: Mapping[str, Host] = field(default_factory=dict)
     # Where each credential's file is, by name: paths, never a credential.
     files: Mapping[str, str] = field(default_factory=dict)
@@ -75,10 +81,13 @@ class Hosts:
         return self.hosts[role]
 
     def need(self, key: str) -> str:
-        """desk.url, rt.url or rt.queue, or a 2 naming the missing key."""
-        value = {"desk.url": self.desk_url, "rt.url": self.rt_url, "rt.queue": self.rt_queue}.get(
-            key
-        )
+        """desk.url, rt.url, rt.queue or rt.robot, or a 2 naming the missing key."""
+        value = {
+            "desk.url": self.desk_url,
+            "rt.url": self.rt_url,
+            "rt.queue": self.rt_queue,
+            "rt.robot": self.rt_robot,
+        }.get(key)
         if value is None:
             raise CannotRunError(f"{self.where} names no {key}")
         return value
@@ -166,13 +175,14 @@ def load(path: Path | None = None) -> Hosts:
     if extra:
         raise CannotRunError(f"{where} has tables this sdlc does not know: {', '.join(extra)}")
     desk = _table(doc, "desk", ("url",), where)
-    rt = _table(doc, "rt", ("url", "queue"), where)
+    rt = _table(doc, "rt", ("url", "queue", "robot"), where)
     files = _table(doc, "secrets", SECRET_NAMES, where)
     return Hosts(
         where=where,
         desk_url=_value(desk, "url", _URL, "desk.url", where),
         rt_url=_value(rt, "url", _URL, "rt.url", where),
         rt_queue=_value(rt, "queue", _QUEUE, "rt.queue", where),
+        rt_robot=_value(rt, "robot", _RT_USER, "rt.robot", where),
         hosts=_roles(doc, where),
         files={n: _value(files, n, _PATH, f"secrets.{n}", where) or "" for n in files},
     )

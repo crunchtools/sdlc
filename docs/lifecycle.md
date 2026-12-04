@@ -134,6 +134,7 @@ url = "https://desk.example.org"
 [rt]
 url = "https://rt.example.org"
 queue = "Deploy"
+robot = "deployer"              # the RT user the deploy robot comments as
 
 [host.web]                      # the name [tool.sdlc.deploy] uses
 ssh = "deploy@web.example.org"  # an ssh_config alias works too
@@ -323,12 +324,13 @@ a wait that ran out, with the wait and the URL it was watching.
 ### `sdlc deploy` — declared, verified, reversible
 
 Inputs: a repo's `[tool.sdlc.deploy]`, and `--version X.Y.Z` (default: the
-newest release, which is what `:latest` names). A repo with no block refuses.
+newest `vX.Y.Z` tag, when quay's `X.Y.Z` is the digest `:latest` names; never
+an image label, which a base image's leaks into). A repo with no block refuses.
 
 ```toml
 [tool.sdlc.deploy]
 via = "robot"                 # "robot" | "ssh"
-service = "acquacotta"        # the CONTAINER name, which is not always the unit's
+service = "acquacotta.crunchtools.com"   # the CONTAINER name, the robot's registry key
 # for via = "ssh" only:
 host = "web"                  # a role the machine's hosts.toml maps
 unit = "acquacotta.service"
@@ -347,12 +349,35 @@ Steps common to both:
 `via = "robot"`, for services in the deploy robot's registry:
 
 2. File the `Deploy` ticket the robot reads: `service:`, `repo:`, `commit:`
-   (all 40 characters), nothing else, after searching the queue for the same
-   subject so one the Desk filed is adopted.
-3. Wait for it: resolved is a 0, with the digest and revision the robot
-   wrote; stalled (the robot rolled back) is a 1, printing the service's last
-   output from the ticket. A ticket still `new` after five minutes is a 2:
-   the robot is not reading its queue.
+   (all 40 characters), nothing else, under the Desk's subject (`Deploy
+   <service> <version>`). A ticket in flight (`new` or `open`) whose body names
+   this service and commit is adopted instead, the Desk's included; one naming
+   another commit for the service is a refusal (1), whatever its subject,
+   because the robot reads the body. A resolved or stalled ticket is history
+   and never adopted, so a rollback, or a retry after a hand-closed ticket,
+   files its own. The filed ticket must show in a search of the queue, or the
+   token cannot see what is in flight (2).
+3. Wait on the ticket this run filed or adopted, named in the run's journal.
+   Resolved is a 0 only when the robot's newest comment, by the RT user
+   `hosts.toml` names as `[rt] robot`, says "Deployed." of the commit's first
+   12 characters with a digest that is the release's (or one of its platform
+   manifests), or "Already deployed." of its first 7, which names no digest
+   and leaves it unproven. Without `[rt] robot` nothing could prove a deploy,
+   so the command files nothing and exits 2. A ticket resolved without that
+   proof, closed by a person, is a 1: on 2026-12-04 a ticket filed with
+   `acquacotta` where the registry's key is `acquacotta.crunchtools.com` was
+   refused by the robot, closed by hand and mistaken for a deploy. Stalled is
+   a 1 printing the robot's last comment, with a specific message when it
+   refused a service not in its registry. A ticket still `new` after five
+   minutes is a 2: the robot is not reading its queue. The wait gives up after
+   30 minutes, also a 2.
+
+Resolve (step 1) also checks the service against the robot's registry,
+`crunchtools/deployer` `deploy/services.toml`, when it can be read, so a wrong
+name fails before a ticket exists. What this does not do is read the running
+service's revision from the deploying machine: no read-only check of it exists
+off the host, so the robot's verified comment (unit active, the exact image,
+the probe held) is the evidence.
 
 `via = "ssh"`, the hand path made a command, for what the robot does not take
 yet:
