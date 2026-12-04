@@ -78,6 +78,16 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- **CodeQL extracts only the files git tracks.** The database was built from
+  the whole worktree, so a gitignored 2.9 GB `build/uvcache` in a trentina
+  clone went in with the code and `sdlc push` sat at 2 of 55 queries after
+  ten minutes. The gate now copies the tracked files, as the worktree has
+  them, beside the database and extracts that copy: the tree CI checks out.
+  Paths are unchanged, so SARIF, `paths-ignore` and the baseline match as
+  before; a tree git cannot list is extracted whole and says so.
+  `tests/test_codeql_tracked.py` builds a real database and proves a
+  gitignored module is not in it (a2371).
+
 - Eight of `check`'s tests, the workspace trust and diff-base ones among them,
   sat after their suite's `if __name__ == "__main__"` block and so never ran;
   they run now, and pass. `tests/test_suites.py` fails any suite with a test
