@@ -109,8 +109,8 @@ or anything written to the tree (constitution P1). The hosts file names, for
 each credential, the path the machine's own secret store decrypts it to
 (tmpfs, under `$XDG_RUNTIME_DIR`), never the credential itself. The launcher
 mounts each one the next step needs read-only at `/run/secrets/<name>`
-(`github`, `desk`, `rt`), and nothing else. A credential that is not there is a
-2 that names it.
+(`github`, `desk`, `rt`), and nothing else. When a credential a step needs is
+missing, the command exits with status 2 and names the missing credential.
 
 ### Host data stays off this repo
 
