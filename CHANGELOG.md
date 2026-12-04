@@ -34,6 +34,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- `acquacotta-base` is signed by its own repo again: the `EXTRA_IMAGES` entry naming `crunchtools/acquacotta` as its publisher is gone, since the image moved to `crunchtools/acquacotta-base` on 2026-12-02. The stale entry made every Acquacotta image build refuse its own parent (a2343).
 - `check` no longer dies "GATE CANNOT RUN: `git fetch -q` exited 128: fatal:
   shallow file has changed since we read it" (a2333). Every `git fetch` ends by
   detaching `git maintenance run --auto`, which repacks the depth-1 workspace

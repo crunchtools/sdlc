@@ -488,7 +488,6 @@ def build_arg_map(settings: dict) -> dict[str, str]:
 # either: `foo` claiming every `foo-*` would claim the image of a repo `foo-bar`.
 # images-rotv is a legacy name, kept because hosts pull it by that name.
 EXTRA_IMAGES: dict[str, tuple[str, ...]] = {
-    "crunchtools/acquacotta": ("acquacotta-base",),
     "crunchtools/rotv": ("rotv-dev", "images-rotv"),
     "crunchtools/trentina": ("trentina-demo", "trentina-l2-model"),
 }

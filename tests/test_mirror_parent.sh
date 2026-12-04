@@ -132,7 +132,7 @@ fi
 # 3. Names and tags it must not write.
 for case in "sdlc|podman-stable|not one of the mirrors" \
             "rotv-dev|rotv-dev podman-stable|EXTRA_IMAGES" \
-            "acquacotta|acquacotta podman-stable|EXTRA_IMAGES"; do
+            "trentina|trentina podman-stable|EXTRA_IMAGES"; do
   n=${case%%|*}; rest=${case#*|}; m=${rest%%|*}; why=${rest#*|}
   reset "$HI" "$m"
   run "$UP" "$n" 0
