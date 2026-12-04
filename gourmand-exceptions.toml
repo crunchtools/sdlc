@@ -465,3 +465,16 @@ justification = """
   _scott_rules' Desk.ask (asks the Desk about one head) on a run of guards and \
   returns. Neither reads, calls or names anything the other does.
 """
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/_prs.py"
+classification = "gourmand_bug"
+justification = """
+  sole_parent (reads one commit's parent and date from the git data API) is \
+  paired with renovate's Job.discover (filters an installation's \
+  repositories), and release_of (compares a release PR's tree with \
+  release_edits on its parent) with _relock.shim. Neither pair shares a \
+  line, call or identifier: the match is nine guards, assignments and \
+  returns of similar length, the shape of most short functions here.
+"""
