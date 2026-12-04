@@ -1964,7 +1964,7 @@ vibe_current() {       # -> the checked-out vibe's name, or nothing
 }
 
 vibe_plan() {          # action args... -> VIBE_* from the image's plan
-  _vplan=$(run_in_image ro nostdin "$IMAGE" vibe "$@") \
+  _vplan=$(run_in_image ro nostdin "$IMAGE" life vibe "$@") \
     || die "the image could not plan 'vibe $1'; nothing was done"
   VIBE_BRANCH='' VIBE_IMAGE='' VIBE_CONTAINER='' VIBE_BUILD='' VIBE_RUN='' VIBE_REACH='' VIBE_TARGET=''
   while IFS=$TAB read -r _vk _vv; do

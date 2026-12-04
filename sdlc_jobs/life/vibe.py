@@ -27,7 +27,7 @@ on every address, so bin/sdlc reads the created container's network and port
 bindings back before it starts it. (Naming `private` instead is no fix: podman
 discards every port mapping under it.)
 
-`sdlc vibe <action> <name> [<branch>]` prints the plan, one `key TAB value` per
+`sdlc life vibe <action> <name> [<branch>]` prints the plan, one `key TAB value` per
 line; an argv value is its words joined by the unit separator:
 
     branch     vibe/<name>
@@ -42,10 +42,15 @@ line; an argv value is its words joined by the unit separator:
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from sdlc_jobs._core import tool_sdlc
+
+CANNOT_RUN = 2
 UNIT_SEPARATOR = "\x1f"
 FORBIDDEN = ("\t", "\n", "\r", UNIT_SEPARATOR, "\x1a")
 LOOPBACK = "127.0.0.1"
@@ -254,9 +259,23 @@ def plan(
     return lines
 
 
-def main(argv: list[str], project: str, repo: Path, table: Callable[[], object]) -> int:
-    """Print the plan. Malformed input raises ValueError, the caller's 2; the
-    refusals (a name in use, a vibe/* push) are the host's, which can see them."""
-    for key, value in plan(argv, project, repo, table):
+def project_of(repo: Path, env: Mapping[str, str]) -> str:
+    """The repo's name, as bin/sdlc's SDLC_PROJECT gives it: the checkout's
+    directory, which /repo is not."""
+    return env.get("SDLC_PROJECT") or repo.name
+
+
+def main(argv: Sequence[str]) -> int:
+    """`sdlc life vibe <action> ...`: print the plan, in the repo bin/sdlc mounted
+    as the working directory. Malformed input is a 2, as every config error is;
+    the refusals (a name in use, a vibe/* push) are the host's, which can see them."""
+    repo = Path.cwd()
+    project = project_of(repo, os.environ)
+    try:
+        lines = plan(list(argv), project, repo, lambda: tool_sdlc(repo).get("vibe"))
+    except ValueError as exc:
+        print(f"GATE CANNOT RUN: {exc}", file=sys.stderr)
+        return CANNOT_RUN
+    for key, value in lines:
         print(f"{key}\t{value}")
     return 0

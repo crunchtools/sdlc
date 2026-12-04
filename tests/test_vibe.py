@@ -291,9 +291,13 @@ check(
 )
 
 # --- main prints key TAB value and returns 0 ---
+# As `sdlc life vibe` runs it: in the mounted repo, its config read from there.
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    rc = vibe.main(["start", "x"], "Demo", repo_with(), lambda: {"ports": [80]})
+main_repo = repo_with(
+    {"Containerfile": "FROM scratch\n", "sdlc.toml": "[tool.sdlc.vibe]\nports = [80]\n"}
+)
+with contextlib.chdir(main_repo), contextlib.redirect_stdout(buf):
+    rc = vibe.main(["start", "x"])
 rows = [ln.split("\t", 1) for ln in buf.getvalue().splitlines()]
 check("main returns 0", rc == 0)
 check(
@@ -334,7 +338,7 @@ def project(ports_toml: str, extra: str = "") -> Path:
     )
 
 
-good = sdlc(project("[8080]"), "vibe", "start", "demo")
+good = sdlc(project("[8080]"), "life", "vibe", "start", "demo")
 check("e2e: start exits 0", good.returncode == 0, good.stderr[-300:])
 check(
     "e2e: start prints a run line",
@@ -344,10 +348,10 @@ check(
 )
 
 broken = project('["0.0.0.0:1:2"]')
-bad = sdlc(broken, "vibe", "start", "demo")
+bad = sdlc(broken, "life", "vibe", "start", "demo")
 check("e2e: non-loopback port exits 2", bad.returncode == CANNOT_RUN, str(bad.returncode))
 check("e2e: stderr says 127.0.0.1", "127.0.0.1" in bad.stderr, bad.stderr[-300:])
-disc = sdlc(broken, "vibe", "discard", "demo")
+disc = sdlc(broken, "life", "vibe", "discard", "demo")
 check("e2e: discard ignores a broken config", disc.returncode == 0, disc.stderr[-300:])
 check("e2e: discard prints the names", disc.stdout.startswith("branch\tvibe/demo\n"), disc.stdout)
 stray = sdlc(project("[8080]", 'volumes = ["/:/host"]\n'), "plan", "commit")

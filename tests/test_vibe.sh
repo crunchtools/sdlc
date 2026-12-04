@@ -80,7 +80,8 @@ for _w; do
   case $_w in quay.io/crunchtools/sdlc:*) _seen=yes ;; esac
 done
 case "$1" in
-  vibe)
+  life)
+    [ "$2" = vibe ] || { echo "fake podman: unexpected life $2" >&2; exit 125; }
     [ -z "${FAKE_PLAN:-}" ] || { cat "$FAKE_PLAN"; exit 0; }
     SDLC_REPO=$PWD SDLC_PROJECT=$(basename "$PWD") exec python3 "$ROOT/sdlc" "$@" ;;
   plan) printf 'hooks-installed\tmain\tlocal\thooks-installed\n'; exit 0 ;;

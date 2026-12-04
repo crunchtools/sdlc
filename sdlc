@@ -4237,15 +4237,6 @@ TOOL_COMMANDS = {
 }
 
 
-def t_vibe(argv: list[str]) -> int:
-    """`sdlc vibe`'s plan for bin/sdlc: sdlc_jobs/life/vibe.py."""
-    vibe = job_module("life.vibe")
-    try:
-        return vibe.main(argv, project_name(), REPO, lambda: sdlc_config().get("vibe"))
-    except ValueError as exc:
-        cannot(str(exc))
-
-
 def t_life(argv: list[str]) -> int:
     """`sdlc life <command> [args]`: a lifecycle command's in-image half,
     sdlc_jobs/life/<command>.py (docs/lifecycle.md)."""
@@ -4288,8 +4279,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         # A lifecycle command parses its own arguments, so it is not main()'s.
-        if sys.argv[1:2] == ["vibe"]:
-            sys.exit(t_vibe(sys.argv[2:]))
         sys.exit(t_life(sys.argv[2:]) if sys.argv[1:2] == ["life"] else main())
     except CannotRunError as exc:
         print(f"GATE CANNOT RUN: {exc}", file=sys.stderr)
