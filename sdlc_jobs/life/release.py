@@ -27,6 +27,9 @@ own merge commit is never behind.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import os
 import re
 import subprocess
@@ -35,12 +38,21 @@ import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bump
-from sdlc_jobs._core import FLEET_PUBLIC_KEY, ITEM, SEMVER, CannotRunError, images, parse_includes
+from sdlc_jobs import _bump, _prs
+from sdlc_jobs._core import (
+    FLEET_PUBLIC_KEY,
+    ITEM,
+    SEMVER,
+    CannotRunError,
+    Response,
+    Tools,
+    images,
+    parse_includes,
+)
 from sdlc_jobs._github import APP_LOGIN, Api, ApiError, GitHub
 from sdlc_jobs.life import _hosts, _runner
 from sdlc_jobs.life._runner import RefusedError, Run, Step, Wait, wait_for
@@ -51,6 +63,8 @@ BRANCH = "ashigaru/release-"
 REPO_ROOT = Path("/repo")
 # A check passes as the Desk's cuts judge it (ashigaru automerge.PASSING).
 PASSING = ("success", "skipped", "neutral")
+# A label that leaves a release PR to a person (ashigaru automerge.FLAGS).
+FLAGS = frozenset({"needs-human"})
 _NOT_FOUND = 404
 _REFUSED = (405, 409)
 _CONFLICT = 409
@@ -66,6 +80,9 @@ _BREAKING = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 # What a commit asks of the version, least to most.
 _PATCH, _FEATURE, _BREAKS = 0, 1, 2
 SKOPEO_SECONDS = 120
+# How far this machine's clock may run ahead of GitHub's when a run is matched
+# to the dispatch that made it.
+CLOCK_SKEW = 120
 COSIGN_SECONDS = 300
 
 # How long each wait gives the forge, and how often it asks.
@@ -135,6 +152,10 @@ def signed(ref: str) -> bool:
 
 ENV: Mapping[str, str] = os.environ
 TIMER: tuple[Callable[[], float], Callable[[float], None]] = (time.monotonic, time.sleep)
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
 
 
 def today() -> str:
@@ -272,6 +293,8 @@ def release_pull(api: Api, repo: str, number: int) -> dict[str, Any]:
     if not m:
         raise RefusedError(f"{repo}#{number} is not on an {BRANCH}X.Y.Z branch: {ref!r}")
     authored(pull, f"{repo}#{number}")
+    if pull.get("state") != "open" and not pull.get("merged_at"):
+        raise RefusedError(f"{repo}#{number} was closed unmerged; cut the release again")
     return pull
 
 
@@ -372,53 +395,81 @@ def tagged(rel: Release) -> str | None:
     return str(obj.get("sha", "")) or None
 
 
-def started(run: Run) -> bool:
-    """Has the release been cut: its PR is open or merged, or its tag exists?
+def existing(rel: Release) -> str | None:
+    """What says this release was already cut: its open or merged PR, or its tag; else None.
 
     A PR closed unmerged is a cut that was abandoned, so it is cut again.
     """
-    rel = release_of(run)
     live = [p for p in pulls(rel) if p.get("state") == "open" or p.get("merged_at")]
-    return bool(live) or tagged(rel) is not None
+    if live:
+        return f"{rel.repo}#{live[0].get('number')}"
+    return rel.tag if tagged(rel) is not None else None
 
 
-def required(rel: Release) -> set[str]:
-    """The check names the default branch requires, by ruleset or classic protection."""
+def resuming(run: Run) -> bool:
+    """Is this run carrying on with the release PR --resume names?
+
+    Only that skips preflight, lease and dispatch: a release this run did not
+    name is refused by preflight, never adopted as this one.
+    """
+    return release_of(run).asked.resume is not None
+
+
+# A required check: its name, and the App that must report it (None: any).
+Need = tuple[str, int | None]
+
+
+def required(rel: Release) -> set[Need]:
+    """The checks the default branch requires, by ruleset or classic protection, with their Apps."""
     branch = urllib.parse.quote(rel.default, safe="")
-    names: set[str] = set()
+    needs: set[Need] = set()
     for rule in rel.api.pages(f"/repos/{rel.repo}/rules/branches/{branch}"):
         if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
             for need in (rule.get("parameters") or {}).get("required_status_checks") or []:
                 if isinstance(need, dict) and isinstance(need.get("context"), str):
-                    names.add(need["context"])
+                    app = need.get("integration_id")
+                    needs.add((need["context"], app if isinstance(app, int) else None))
     found = rel.api.request("GET", f"/repos/{rel.repo}/branches/{branch}") or {}
-    classic = ((found.get("protection") or {}).get("required_status_checks") or {}).get(
-        "contexts"
-    ) or []
-    names.update(c for c in classic if isinstance(c, str))
-    return names
+    classic = (found.get("protection") or {}).get("required_status_checks") or {}
+    for check in classic.get("checks") or []:
+        if isinstance(check, dict) and isinstance(check.get("context"), str):
+            app = check.get("app_id")
+            needs.add((check["context"], app if isinstance(app, int) else None))
+    known = {name for name, _ in needs}
+    needs.update((c, None) for c in classic.get("contexts") or [] if c not in known)
+    return needs
 
 
-def verdicts(rel: Release, sha: str) -> dict[str, str]:
-    """Each check's verdict on `sha`, by name: a conclusion, or "pending"."""
-    seen: dict[str, list[str]] = {}
+def reported(rel: Release, sha: str) -> list[tuple[str, int | None, str]]:
+    """(name, App, verdict) for each check run and commit status on `sha`; "pending" until done."""
+    seen: list[tuple[str, int | None, str]] = []
     runs = rel.api.pages(f"/repos/{rel.repo}/commits/{sha}/check-runs?filter=latest", "check_runs")
     for cr in runs:
         state = cr.get("conclusion") if cr.get("status") == "completed" else "pending"
-        seen.setdefault(str(cr.get("name")), []).append(str(state or "pending"))
+        app = (cr.get("app") or {}).get("id")
+        seen.append(
+            (str(cr.get("name")), app if isinstance(app, int) else None, str(state or "pending"))
+        )
     status = rel.api.request("GET", f"/repos/{rel.repo}/commits/{sha}/status") or {}
     for st in status.get("statuses") or []:
         state = st.get("state")
-        seen.setdefault(str(st.get("context")), []).append(
+        verdict = (
             "success" if state == "success" else "pending" if state == "pending" else "failure"
         )
-    out = {}
-    for name, states in seen.items():
-        if "pending" in states:
-            out[name] = "pending"
-        else:
-            out[name] = next((s for s in states if s not in PASSING), states[0])
-    return out
+        seen.append((str(st.get("context")), None, verdict))
+    return seen
+
+
+def verdict(need: Need, seen: list[tuple[str, int | None, str]]) -> str:
+    """One requirement's verdict: what its App reported under its name, combined as the Desk does.
+
+    Never reported is pending; any pending is pending; else any failure fails.
+    """
+    name, app = need
+    states = [v for n, a, v in seen if n == name and (app is None or a == app)]
+    if not states or "pending" in states:
+        return "pending"
+    return next((v for v in states if v not in PASSING), states[0])
 
 
 def judged(rel: Release, pull: Mapping[str, Any]) -> bool | None:
@@ -426,21 +477,21 @@ def judged(rel: Release, pull: Mapping[str, Any]) -> bool | None:
 
     A required check that failed is a 1 naming it.
     """
-    sha = pull["head"]["sha"]
     need = required(rel)
     if not need:
         raise RefusedError(
             f"{rel.default} requires no checks, and release merges nothing nothing judged"
         )
-    seen = verdicts(rel, sha)
-    failed = sorted(n for n in need if seen.get(n, "pending") not in (*PASSING, "pending"))
+    seen = reported(rel, pull["head"]["sha"])
+    states = {n: verdict(n, seen) for n in need}
+    failed = sorted(n[0] for n, v in states.items() if v not in (*PASSING, "pending"))
     if failed:
         raise RefusedError(
             "required checks failed on the release PR: "
-            + ", ".join(f"{n} ({seen[n]})" for n in failed)
+            + ", ".join(failed)
             + f"\n{pull.get('html_url', '')}"
         )
-    return True if all(seen.get(n) in PASSING for n in need) else None
+    return True if all(v in PASSING for v in states.values()) else None
 
 
 def runs(rel: Release, event: str, sha: str) -> list[dict[str, Any]]:
@@ -478,15 +529,26 @@ def finished(rel: Release, run_id: int, what: str) -> None:
         )
 
 
-def the_run(run: Run, rel: Release, which: tuple[str, str, set[object]], what: str) -> None:
-    """Wait for the one new `event` run on `sha` (not among `before`), then for it to pass.
+def the_run(run: Run, rel: Release, which: tuple[str, str, set[object], str], what: str) -> None:
+    """Wait for the one new run, then for it to pass.
 
-    Two that could be it is a 2: nothing says which one is this release's.
+    `which` is (event, sha, before, after): a run of ci.yml for `event` on
+    `sha`, not among the ids `before`, created no earlier than `after` (UTC,
+    ISO 8601; "" for any). Two that could be it is a 2: nothing says which one
+    is this release's.
     """
-    event, sha, before = which
+    event, sha, before, after = which
 
     def probe() -> dict[str, Any] | None:
-        new = [r for r in runs(rel, event, sha) if r.get("id") not in before]
+        new = [
+            r
+            for r in runs(rel, event, sha)
+            if r.get("id") not in before
+            and r.get("event") == event
+            and r.get("head_sha") == sha
+            and str(r.get("path", WORKFLOW)).endswith(WORKFLOW)
+            and str(r.get("created_at", "")) >= after
+        ]
         if len(new) > 1:
             urls = ", ".join(str(r.get("html_url", r.get("id"))) for r in new)
             raise CannotRunError(f"{len(new)} runs could be the {what} run: {urls}")
@@ -513,6 +575,10 @@ def step_identify(run: Run) -> None:
 
 def step_preflight(run: Run) -> None:
     rel = release_of(run)
+    there = existing(rel)
+    if there is not None:
+        resume = f"; carry it on with --resume {there}" if "#" in there else ""
+        raise RefusedError(f"{rel.repo} {rel.version} was already cut: {there}{resume}")
     branch = (git("symbolic-ref", "--quiet", "--short", "HEAD") or "").strip()
     if branch != rel.default:
         raise RefusedError(
@@ -583,6 +649,7 @@ def ours(rel: Release, api: Api, base: str) -> bool:
 def step_dispatch(run: Run) -> None:
     rel = release_of(run)
     before = {r.get("id") for r in runs(rel, "workflow_dispatch", rel.head)}
+    after = (now() - timedelta(seconds=CLOCK_SKEW)).strftime("%Y-%m-%dT%H:%M:%SZ")
     inputs = {"version": rel.version}
     if rel.asked.item is not None:
         inputs["item"] = rel.asked.item
@@ -593,7 +660,7 @@ def step_dispatch(run: Run) -> None:
         f"/repos/{rel.repo}/actions/workflows/{WORKFLOW}/dispatches",
         {"ref": rel.default, "inputs": inputs},
     )
-    the_run(run, rel, ("workflow_dispatch", rel.head, before), "dispatch")
+    the_run(run, rel, ("workflow_dispatch", rel.head, before, after), "dispatch")
 
 
 def step_pr(run: Run) -> None:
@@ -605,6 +672,8 @@ def step_pr(run: Run) -> None:
         )
     run.resume_ref = f"{rel.repo}#{pull['number']}"
     run.say(f"release PR: {pull.get('html_url', run.resume_ref)}")
+    flagged(rel, pull)
+    the_apps_cut(rel, pull["head"]["sha"])
     green(rel, pull)
     run.say(f"every required check passed on {pull['head']['sha'][:12]}")
 
@@ -624,6 +693,8 @@ def step_merged(run: Run) -> None:
     run.resume_ref = f"{rel.repo}#{pull['number']}"
     head = pull["head"]["sha"]
     # This step's own read of the head: the merge is pinned to the head it judged.
+    flagged(rel, pull)
+    the_apps_cut(rel, head)
     green(rel, pull)
     moved(rel, head)
     try:
@@ -633,12 +704,98 @@ def step_merged(run: Run) -> None:
             {"merge_method": "squash", "sha": head},
         )
     except ApiError as err:
-        if err.status in _REFUSED:
+        # 405 is also what a PR another merger (the Desk's cut) already merged answers.
+        if err.status not in _REFUSED:
+            raise
+        if not (rel.api.request("GET", f"/repos/{rel.repo}/pulls/{pull['number']}") or {}).get(
+            "merged_at"
+        ):
             raise RefusedError(
                 f"GitHub would not merge {run.resume_ref} at {head[:12]}: {err}"
             ) from err
-        raise
+        run.say(f"{run.resume_ref} was already merged")
+    as_passed(rel, pull["number"], head)
     run.say(f"merged {run.resume_ref} at {head[:12]}")
+
+
+def flagged(rel: Release, pull: Mapping[str, Any]) -> None:
+    """The Desk's cut refusals (ashigaru desk/cuts.py `refusal`): a draft, a flag, changes asked."""
+    where = f"{rel.repo}#{pull['number']}"
+    if pull.get("draft"):
+        raise RefusedError(f"{where} is a draft")
+    labels = {
+        str(label.get("name")) for label in pull.get("labels") or [] if isinstance(label, dict)
+    }
+    if FLAGS & labels:
+        raise RefusedError(f"{where} is flagged {', '.join(sorted(FLAGS & labels))}")
+    latest: dict[str, str] = {}
+    for review in rel.api.pages(f"/repos/{rel.repo}/pulls/{pull['number']}/reviews"):
+        login, state = (review.get("user") or {}).get("login"), review.get("state")
+        if isinstance(login, str) and state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[login] = str(state)
+    asked = sorted(who for who, state in latest.items() if state == "CHANGES_REQUESTED")
+    if asked:
+        raise RefusedError(f"{where} has changes requested by {', '.join(asked)}")
+
+
+class ForgeTools(Tools):
+    """`Tools`' GitHub calls answered by an `Api`, so `_prs` judges a tree here as in CI."""
+
+    def __init__(self, api: Api) -> None:
+        self.api = api
+
+    def http(
+        self, method: str, url: str, headers: Mapping[str, str], payload: bytes | None = None
+    ) -> Response:
+        del headers  # the Api carries its own credential
+        path = url.removeprefix("https://api.github.com")
+        try:
+            got = self.api.request(method, path, None if payload is None else json.loads(payload))
+        except ApiError as err:
+            return Response(err.status, str(err).encode())
+        return Response(200, json.dumps(got).encode())
+
+
+def the_apps_cut(rel: Release, head: str) -> None:
+    """A 1 unless `head` is the App's one release commit, exactly `release_edits` on its parent.
+
+    The same tree equality phase 0 trusts in CI (`_prs.release_of`): a commit
+    pushed onto the release branch after the cut, or a hand-made branch, is
+    not what the App cut and is merged by hand or not at all.
+    """
+    commit = rel.api.request("GET", f"/repos/{rel.repo}/commits/{head}") or {}
+    who = {str((commit.get(role) or {}).get("login")) for role in ("author", "committer")}
+    if who != {APP_LOGIN}:
+        raise RefusedError(
+            f"the release PR's head {head[:12]} is by {', '.join(sorted(who))}, not the App alone"
+        )
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        parent = _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version)
+    if parent is None:
+        why = said.getvalue().strip().removeprefix("gates: ").removesuffix(": gating")
+        raise RefusedError(f"the release PR is not exactly the App's cut of {rel.version}: {why}")
+
+
+def as_passed(rel: Release, number: int, head: str) -> None:
+    """A 1 unless the merge commit's tree is the head's that passed: nothing else came with it.
+
+    The base can move between the last look and the merge; a squash over a base
+    the head does not hold makes a tree the checks never judged, and this says so.
+    """
+    pull = rel.api.request("GET", f"/repos/{rel.repo}/pulls/{number}") or {}
+    commit = str(pull.get("merge_commit_sha") or "")
+    if not pull.get("merged_at") or not commit:
+        raise RefusedError(f"{rel.repo}#{number} is not merged")
+    merged_tree = (rel.api.request("GET", f"/repos/{rel.repo}/git/commits/{commit}") or {}).get(
+        "tree"
+    )
+    head_tree = (rel.api.request("GET", f"/repos/{rel.repo}/git/commits/{head}") or {}).get("tree")
+    if (merged_tree or {}).get("sha") != (head_tree or {}).get("sha"):
+        raise RefusedError(
+            f"{rel.repo}#{number} merged as {commit[:12]}, whose tree is not the one whose checks "
+            f"passed on {head[:12]}: {rel.default} moved under the merge. Do not ship it unread."
+        )
 
 
 def moved(rel: Release, head: str) -> None:
@@ -670,7 +827,8 @@ def step_image(run: Run) -> None:
         raise RefusedError(f"{rel.repo} has no merged release PR on {rel.branch}")
     run.resume_ref = f"{rel.repo}#{pull['number']}"
     commit = str(pull.get("merge_commit_sha") or "")
-    the_run(run, rel, ("push", commit, set()), "landing")
+    as_passed(rel, pull["number"], pull["head"]["sha"])
+    the_run(run, rel, ("push", commit, set(), ""), "landing")
     named = tagged(rel)
     if named != commit:
         raise RefusedError(
@@ -710,9 +868,9 @@ def published(ref: str, version: str) -> str:
 
 STEPS = [
     Step("identify", step_identify, needs=("github",)),
-    Step("preflight", step_preflight, done=started, needs=("github",)),
-    Step("lease", step_lease, done=started, needs=("github", "desk")),
-    Step("dispatch", step_dispatch, done=started, needs=("github",)),
+    Step("preflight", step_preflight, done=resuming, needs=("github",)),
+    Step("lease", step_lease, done=resuming, needs=("github", "desk")),
+    Step("dispatch", step_dispatch, done=resuming, needs=("github",)),
     Step("pr", step_pr, done=merged, needs=("github",)),
     Step("merged", step_merged, done=merged, needs=("github",)),
     Step("image", step_image, needs=("github",)),

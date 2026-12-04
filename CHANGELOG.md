@@ -17,13 +17,17 @@ All notable changes to this project are documented here, following
   Desk's release lease (or prints `UNLEASED` without a `[desk]` in the hosts
   file), dispatches `ci.yml` and identifies the one run it started, waits for
   the App's `ashigaru/release-X.Y.Z` pull request and its required checks,
-  squash-merges it pinned to the head that passed, and verifies the landing:
+  squash-merges it pinned to the head that passed (refusing a draft, a
+  `needs-human` label, changes requested, or a head that is not exactly the
+  App's cut by phase 0's tree equality), checks the merge commit's tree is
+  the one that passed, and verifies the landing:
   the tag on the merge commit, the GitHub Release, and each image's `X.Y.Z`
   and `latest` one digest signed by the fleet key. It refuses to merge when
   the default branch moved after the cut, so an entry merged meanwhile never
   lands in a section about to be frozen. Each step reads its state back from
   the forge, so `--resume owner/repo#N` (the release PR) finishes a release on
-  another machine. An agent (`JOSUI_NAME` set, now passed into the step's
+  another machine; without it, a release already cut is refused, never
+  adopted. An agent (`JOSUI_NAME` set, now passed into the step's
   container) must name its `--item`.
 
 - `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local

@@ -14,6 +14,7 @@ Run: tests/test_life_release.py   (needs python3 only)
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -22,6 +23,7 @@ import tempfile
 import types
 import urllib.parse
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fake_github import FakeGitHub
 
+from sdlc_jobs import _bump, _prs
 from sdlc_jobs._github import APP_LOGIN, Api, ApiError
 from sdlc_jobs.life import _hosts, release
 
@@ -39,6 +42,12 @@ DESK_CREDENTIAL = "desk-example-token"
 HEAD = "a" * 40  # this clone's HEAD, and origin's
 PR_HEAD = "b" * 40  # the release PR's head
 MERGE = "c" * 40  # the squash commit
+TREE = "1" * 40  # the tree the release PR's head and its merge both hold
+PARENT = "9" * 40  # the commit the App's cut sits on
+NOW = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
+CREATED = "2026-12-04T11:59:00Z"  # a run made just now
+ORIGINAL = "2026-12-04T11:00:00Z"  # a run made before the dispatch
+CI = ".github/workflows/ci.yml"
 DIGEST = "sha256:" + "d" * 64
 CHECK = "sdlc / check"
 PYPROJECT = '[project]\nname = "demo"\nversion = "1.2.3"\n'
@@ -65,8 +74,22 @@ def pull(number: int = 7, version: str = "1.2.4", *, state: str = "open", **over
         "user": {"login": APP_LOGIN},
         "head": {"ref": f"ashigaru/release-{version}", "sha": PR_HEAD, "repo": {"full_name": REPO}},
         "base": {"ref": "main"},
+        "draft": False,
+        "labels": [],
     }
     return found | over
+
+
+def ci_run(number: int, event: str, sha: str, created: str = CREATED) -> dict:
+    """A run of ci.yml as the forge lists it."""
+    return {
+        "id": number,
+        "event": event,
+        "head_sha": sha,
+        "path": CI,
+        "created_at": created,
+        "html_url": f"https://github.com/{REPO}/actions/runs/{number}",
+    }
 
 
 class Forge(FakeGitHub):
@@ -90,6 +113,9 @@ def forge(**knobs: Any) -> Forge:
     conclusion = knobs.get("conclusion", "success")
     late = knobs.get("late")
     merge_status = knobs.get("merge_status")
+    needs = knobs.get("needs", [{"context": CHECK}])
+    who = knobs.get("who", APP_LOGIN)
+    reviews = knobs.get("reviews", [])
     tags = {"v1.2.3": ("ahead", ["fix: x"])} if tags is None else tags
     st: dict[str, Any] = {
         "pulls": list(pulls or []),
@@ -105,7 +131,12 @@ def forge(**knobs: Any) -> Forge:
         st["posts"].append(body)
         for i in range(spawn):
             st["runs"].append(
-                {"id": 100 + i, "html_url": f"https://github.com/{REPO}/actions/runs/{100 + i}"}
+                ci_run(
+                    100 + i,
+                    knobs.get("run_event", "workflow_dispatch"),
+                    knobs.get("run_sha", HEAD),
+                    knobs.get("run_created", CREATED),
+                )
             )
         if not st["pulls"] and spawn:
             st["pulls"].append(pull())
@@ -133,18 +164,30 @@ def forge(**knobs: Any) -> Forge:
         ("GET", f"{R}/rules/branches/main"): [
             {
                 "type": "required_status_checks",
-                "parameters": {"required_status_checks": [{"context": CHECK}]},
+                "parameters": {"required_status_checks": needs},
             }
         ],
         ("GET", f"{R}/pulls"): lambda _b: st["pulls"],
-        ("GET", f"{R}/pulls/7"): lambda _b: st["pulls"][0] if st["pulls"] else pull(),
+        ("GET", f"{R}/pulls/7"): lambda _b: (
+            pull(state="merged")
+            if knobs.get("readback_merged")
+            else st["pulls"][0]
+            if st["pulls"]
+            else pull()
+        ),
+        ("GET", f"{R}/pulls/7/reviews"): reviews,
+        ("GET", f"{R}/commits/{PR_HEAD}"): {"author": {"login": who}, "committer": {"login": who}},
+        ("GET", f"{R}/git/commits/{PR_HEAD}"): {"tree": {"sha": TREE}},
+        ("GET", f"{R}/git/commits/{MERGE}"): {"tree": {"sha": knobs.get("merge_tree", TREE)}},
         ("PUT", f"{R}/pulls/7/merge"): merge,
         ("GET", f"{R}/commits/{PR_HEAD}/check-runs"): lambda _b: {"check_runs": st["checks"]},
         ("GET", f"{R}/commits/{PR_HEAD}/status"): {"statuses": []},
         ("GET", f"{R}/actions/workflows/ci.yml/runs?event=workflow_dispatch*"): lambda _b: {
             "workflow_runs": st["runs"]
         },
-        ("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*"): {"workflow_runs": [{"id": 200}]},
+        ("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*"): {
+            "workflow_runs": [ci_run(200, "push", MERGE)]
+        },
         ("POST", f"{R}/actions/workflows/ci.yml/dispatches"): open_pr_on_dispatch,
         ("GET", f"{R}/actions/runs/100"): lambda _b: {
             "status": "completed",
@@ -180,29 +223,28 @@ class Img:
         self.ref = ref
 
 
+def cut_of(parent: str | None) -> Callable[..., str | None]:
+    """A `_prs.release_of` that answers `parent`, or says why it gates when that is None."""
+
+    def release_of(*_args: Any) -> str | None:
+        if parent is None:
+            print("gates: the head is not exactly the release of 1.2.4: gating")
+        return parent
+
+    return release_of
+
+
 def fake_desk(post: Any = None, listing: Any = None) -> FakeGitHub:
     """The Desk's REST API: POST /v1/releases answers `post` (or raises it), GET lists leases."""
     return FakeGitHub({("POST", "/v1/releases"): post or {}, ("GET", "/v1/releases"): listing})
 
 
-def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple[int, str]:
-    """Run the release's steps (or the one `only`) against the fakes; (exit code, output).
-
-    knobs: only, origin, branch, head, files, env, desk_url, desk (a fake_desk), digests,
-    is_signed, imgs.
-    """
-    argv = [] if argv is None else argv
-    only = knobs.get("only")
+def fake_git(knobs: dict[str, Any]) -> Callable[..., str | None]:
+    """`release.git` for a clone with this origin, branch, HEAD and tree of files."""
     origin = knobs.get("origin", f"https://github.com/{REPO}.git")
     branch = knobs.get("branch", "main")
     head = knobs.get("head", HEAD)
     texts = FILES if knobs.get("files") is None else knobs["files"]
-    seen = knobs.get("digests") or {}
-    desk_api = knobs.get("desk") or fake_desk(ApiError("POST", "/v1/releases", 0, "no fake desk"))
-
-    def desk(url: str, token: str) -> tuple[Api, str]:
-        assert url == knobs.get("desk_url") and token == DESK_CREDENTIAL
-        return desk_api, urllib.parse.urlsplit(url).path.rstrip("/")
 
     def git(*args: str) -> str | None:
         if args == ("remote", "get-url", "origin"):
@@ -215,6 +257,24 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
             return texts.get(args[1].removeprefix("HEAD:"))
         return None
 
+    return git
+
+
+def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple[int, str]:
+    """Run the release's steps (or the one `only`) against the fakes; (exit code, output).
+
+    knobs: only, origin, branch, head, files, env, desk_url, desk (a fake_desk), digests,
+    is_signed, imgs.
+    """
+    argv = [] if argv is None else argv
+    only = knobs.get("only")
+    seen = knobs.get("digests") or {}
+    desk_api = knobs.get("desk") or fake_desk(ApiError("POST", "/v1/releases", 0, "no fake desk"))
+
+    def desk(url: str, token: str) -> tuple[Api, str]:
+        assert url == knobs.get("desk_url") and token == DESK_CREDENTIAL
+        return desk_api, urllib.parse.urlsplit(url).path.rstrip("/")
+
     now = [0.0]
 
     def sleep(seconds: float) -> None:
@@ -222,23 +282,27 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
 
     fakes = {
         "connect": lambda _run: api,
-        "git": git,
+        "git": fake_git(knobs),
         "desk": desk,
         "digest_of": lambda ref: seen.get(ref, DIGEST),
         "signed": lambda _ref: knobs.get("is_signed", True),
         "ENV": knobs.get("env") or {},
         "TIMER": (lambda: now[0], sleep),
         "today": lambda: "2026-12-04",
+        "now": lambda: NOW,
         "images": lambda _root, _repo: knobs.get("imgs") or [],
     }
     saved = {name: getattr(release, name) for name in fakes}
     saved_load = release._hosts.load
+    saved_cut = release._prs.release_of
     release._KNOWN.clear()
     out = io.StringIO()
     try:
         for name, value in fakes.items():
             setattr(release, name, value)
         release._hosts.load = lambda: _hosts.Hosts(desk_url=knobs.get("desk_url"))
+        if not knobs.get("real_cut"):
+            release._prs.release_of = cut_of(knobs.get("cut", PARENT))
         args = release.parser().parse_args(argv)
         with tempfile.TemporaryDirectory() as scratch:
             (Path(scratch) / "desk").write_text(DESK_CREDENTIAL + "\n")
@@ -251,6 +315,7 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
         for name, value in saved.items():
             setattr(release, name, value)
         release._hosts.load = saved_load
+        release._prs.release_of = saved_cut
         release._KNOWN.clear()
 
 
@@ -545,7 +610,7 @@ def test_pr_not_opened_by_the_app() -> None:
 
 def test_pr_required_check_failed() -> None:
     checks = [{"name": CHECK, "status": "completed", "conclusion": "failure"}]
-    text = expect(drive(forge(pulls=[pull()], checks=checks), only="pr"), 1, f"{CHECK} (failure)")
+    text = expect(drive(forge(pulls=[pull()], checks=checks), only="pr"), 1, CHECK)
     # shlex quotes the `#`; the shell reads the quoted word as the same argument
     assert f"resume: sdlc release --resume '{REPO}#7'" in text
 
@@ -617,7 +682,7 @@ def test_merge_other_error_cannot_run() -> None:
 def test_merge_waits_on_failed_checks_first() -> None:
     checks = [{"name": CHECK, "status": "completed", "conclusion": "failure"}]
     api = forge(pulls=[pull()], checks=checks)
-    expect(drive(api, only="merged"), 1, f"{CHECK} (failure)")
+    expect(drive(api, only="merged"), 1, CHECK)
     assert api.st["merges"] == []
 
 
@@ -747,7 +812,7 @@ def test_image_push_run_never_appears() -> None:
 
 def test_image_two_push_runs_on_the_merge_are_ambiguous() -> None:
     api = landed()
-    pushes = {"workflow_runs": [{"id": 200}, {"id": 201}]}
+    pushes = {"workflow_runs": [ci_run(200, "push", MERGE), ci_run(201, "push", MERGE)]}
     api.routes[("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*")] = pushes
     expect(image(api), 2, "2 runs could be the landing run")
 
@@ -832,6 +897,172 @@ def test_until_stops_the_run_after_the_step() -> None:
     api = forge()
     text = expect(drive(api, ["--until", "lease"]), 0, "stopped after lease, as --until asked")
     assert "== dispatch" not in text
+
+
+# --- what the second review found --------------------------------------------------
+
+
+def test_a_tagged_version_is_already_cut() -> None:
+    api = forge()
+    api.routes[("GET", f"{R}/git/ref/tags/v1.2.3")] = {"object": {"type": "commit", "sha": HEAD}}
+    text = expect(drive(api, ["--version", "1.2.3"]), 1, "STOPPED at preflight", "already cut")
+    assert "== lease" not in text and not api.made("POST") and '{"repo"' not in text
+
+
+def test_a_rerun_with_the_release_pr_open_names_the_resume() -> None:
+    api = forge(pulls=[pull()])
+    expect(drive(api), 1, "STOPPED at preflight", f"--resume {REPO}#7")
+    assert not api.made("POST")
+
+
+def test_resume_skips_preflight_lease_and_dispatch() -> None:
+    api = forge(pulls=[pull()])
+    text = expect(drive(api, ["--resume", f"{REPO}#7", "--until", "dispatch"]), 0)
+    for step in ("preflight", "lease", "dispatch"):
+        assert f"== {step}: already done" in text, text
+    assert not api.made("POST")
+
+
+def test_resume_of_a_pr_closed_unmerged_is_refused() -> None:
+    api = forge(pulls=[pull() | {"state": "closed"}])
+    expect(drive(api, ["--resume", f"{REPO}#7"], only="identify"), 1, "closed unmerged")
+
+
+def test_commit_after_the_cut_by_someone_else_is_refused() -> None:
+    for step in ("pr", "merged"):
+        api = forge(pulls=[pull()], who="mallory")
+        expect(drive(api, only=step), 1, "mallory", "not the App alone")
+        assert not api.made("PUT")
+
+
+def test_head_that_is_not_exactly_the_cut_is_refused() -> None:
+    for step in ("pr", "merged"):
+        api = forge(pulls=[pull()])
+        expect(drive(api, only=step, cut=None), 1, "not exactly the App's cut of 1.2.4")
+        assert not api.made("PUT")
+
+
+def tree_entry(path: str, text: str) -> dict:
+    return {"path": path, "mode": "100644", "type": "blob", "sha": _prs.blob_sha(text)}
+
+
+def cut_forge(extra: dict[str, str] | None = None) -> Forge:
+    """A forge whose release PR's head is `release_edits` over its parent's tree, plus `extra`."""
+    base_tree, head_tree, day = "2" * 40, "3" * 40, "2026-12-04"
+    edits = _bump.release_edits(FILES.get, "1.2.4", day)
+    head_files = {**FILES, **edits, **(extra or {})}
+    api = forge(pulls=[pull()])
+    api.routes |= {
+        ("GET", f"{R}/git/commits/{PR_HEAD}"): {
+            "parents": [{"sha": PARENT}],
+            "committer": {"date": f"{day}T10:00:00Z"},
+            "tree": {"sha": head_tree},
+        },
+        ("GET", f"{R}/git/commits/{PARENT}"): {"tree": {"sha": base_tree}},
+        ("GET", f"{R}/git/trees/{base_tree}?recursive=1"): {
+            "tree": [tree_entry(k, v) for k, v in FILES.items()]
+        },
+        ("GET", f"{R}/git/trees/{head_tree}?recursive=1"): {
+            "tree": [tree_entry(k, v) for k, v in head_files.items()]
+        },
+    }
+    for text in (*FILES.values(), *head_files.values()):
+        body = {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        api.routes[("GET", f"{R}/git/blobs/{_prs.blob_sha(text)}")] = body
+    return api
+
+
+def test_the_real_cut_check_passes_the_apps_tree() -> None:
+    expect(drive(cut_forge(), only="pr", real_cut=True), 0, "every required check passed")
+
+
+def test_the_real_cut_check_refuses_an_extra_file() -> None:
+    api = cut_forge({"extra.txt": "hand-made\n"})
+    expect(drive(api, only="pr", real_cut=True), 1, "not exactly the App's cut")
+
+
+def test_pr_a_draft_is_refused() -> None:
+    expect(drive(forge(pulls=[pull(draft=True)]), only="pr"), 1, "is a draft")
+
+
+def test_pr_flagged_needs_human_is_refused() -> None:
+    flagged = pull(labels=[{"name": "needs-human"}])
+    expect(drive(forge(pulls=[flagged]), only="pr"), 1, "flagged needs-human")
+
+
+def test_flags_match_the_desks() -> None:
+    assert frozenset({"needs-human"}) == release.FLAGS
+
+
+def review(login: str, state: str) -> dict:
+    return {"user": {"login": login}, "state": state}
+
+
+def test_pr_changes_requested_is_refused() -> None:
+    reviews = [review("alice", "APPROVED"), review("alice", "CHANGES_REQUESTED")]
+    expect(
+        drive(forge(pulls=[pull()], reviews=reviews), only="pr"), 1, "changes requested by alice"
+    )
+
+
+def test_pr_changes_requested_then_approved_passes() -> None:
+    reviews = [review("alice", "CHANGES_REQUESTED"), review("alice", "APPROVED")]
+    expect(drive(forge(pulls=[pull()], reviews=reviews), only="pr"), 0)
+
+
+def test_merge_405_where_the_pr_reads_back_merged_is_already_merged() -> None:
+    api = forge(pulls=[pull()], merge_status=405, readback_merged=True)
+    expect(drive(api, only="merged"), 0, f"{REPO}#7 was already merged")
+
+
+def test_merge_405_where_the_pr_is_not_merged_is_refused() -> None:
+    expect(drive(forge(pulls=[pull()], merge_status=405), only="merged"), 1, "would not merge")
+
+
+def test_merge_tree_that_differs_from_the_head_is_refused() -> None:
+    api = forge(pulls=[pull()], merge_tree="e" * 40)
+    expect(drive(api, only="merged"), 1, "moved under the merge")
+
+
+def test_image_merge_tree_that_differs_from_the_head_is_refused() -> None:
+    expect(image(landed(merge_tree="e" * 40)), 1, "moved under the merge")
+
+
+def test_dispatch_ignores_a_run_made_before_the_dispatch() -> None:
+    api = forge(run_created=ORIGINAL)
+    expect(drive(api, only="dispatch"), 2, "waited 300s for the dispatch run")
+
+
+def test_dispatch_ignores_a_run_for_another_sha_or_event() -> None:
+    for knobs in ({"run_sha": "f" * 40}, {"run_event": "push"}):
+        expect(drive(forge(**knobs), only="dispatch"), 2, "waited 300s for the dispatch run")
+
+
+def check_run(app: int) -> dict:
+    return {"name": CHECK, "status": "completed", "conclusion": "success", "app": {"id": app}}
+
+
+def test_required_check_from_another_app_stays_pending() -> None:
+    needs = [{"context": CHECK, "integration_id": 15368}]
+    api = forge(pulls=[pull()], needs=needs, checks=[check_run(999)])
+    expect(drive(api, only="pr"), 2, "waited 3600s")
+
+
+def test_required_check_from_the_right_app_passes() -> None:
+    needs = [{"context": CHECK, "integration_id": 15368}]
+    expect(drive(forge(pulls=[pull()], needs=needs, checks=[check_run(15368)]), only="pr"), 0)
+
+
+def test_classic_protection_requirement_names_its_app_too() -> None:
+    protection = {"required_status_checks": {"checks": [{"context": CHECK, "app_id": 15368}]}}
+    for app, code in ((999, 2), (15368, 0)):
+        api = forge(pulls=[pull()], checks=[check_run(app)])
+        api.routes[("GET", f"{R}/rules/branches/main")] = []
+        api.routes[("GET", f"{R}/branches/main")] = {
+            "commit": {"sha": HEAD},
+            "protection": protection,
+        }
+        assert drive(api, only="pr")[0] == code
 
 
 def main() -> int:
