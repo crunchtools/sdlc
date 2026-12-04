@@ -705,6 +705,13 @@ def test_the_entry_carries_version_to_the_artifact_and_refuses_a_malformed_one()
         assert "wants X.Y.Z" in msg
 
 
+def test_a_listing_past_the_page_cap_is_a_2_never_a_partial_answer() -> None:
+    full = {"items": [{"id": str(n), "Status": "open"} for n in range(deploy.PAGE)]}
+    rt = deploy.Rt(RT_URL, "Deploy", "tok", lambda *_a: Response(200, json.dumps(full).encode()))
+    msg = raises(CannotRunError, rt.live)
+    assert f"ran past {deploy.SEARCH_PAGES} pages" in msg
+
+
 def test_the_in_flight_search_reads_every_page() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         d, _reg, rt, run = setup(tmp)

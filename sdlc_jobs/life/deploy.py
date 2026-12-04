@@ -26,7 +26,9 @@ it needs rather than trusting an earlier one:
               resolved or stalled ticket is history, never adopted.
     wait      on the ticket this run filed or adopted, until the robot answers.
               Resolved, with the robot's NEWEST comment saying "Deployed." of
-              this commit and a digest that is the release's, is a 0; resolved
+              this commit and a digest that is the release's, or "Already
+              deployed." of it (which names no digest, reported unproven), is
+              a 0; resolved
               without it (a person closed it) is a 1, because that is not a
               deploy; stalled is a 1 with the robot's last word; still `new`
               after five minutes is a 2: the robot is not reading its queue.
@@ -66,7 +68,6 @@ from sdlc_jobs.life._runner import RefusedError, Run, Step, Wait
 from sdlc_jobs.life.release import origin_repo
 
 ORG = "crunchtools"
-QUEUE = "Deploy"
 REVISION = "org.opencontainers.image.revision"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 # The robot's registry key: a podman container name, which may carry dots.
@@ -199,7 +200,8 @@ def inspect(reg: Registry, ref: str) -> dict | None:
         err = (proc.stderr or "").strip()
         if re.search(r"manifest unknown|not found|name unknown", err, re.IGNORECASE):
             return None
-        raise CannotRunError(f"cannot read {ref}: {err.splitlines()[-1:] or 'no output'}")
+        last = err.splitlines()[-1] if err else "no output"
+        raise CannotRunError(f"cannot read {ref}: {last}")
     try:
         doc = json.loads(proc.stdout or "")
     except ValueError as exc:
@@ -392,20 +394,20 @@ class Rt:
         except ValueError as exc:
             raise CannotRunError(f"RT's answer to {where} is not JSON: {exc}") from exc
 
-    def _items(self, path: str) -> list[Mapping]:
+    def _items(self, path: str) -> list[Mapping[str, object]]:
         found = self._call(path)
         items = found.get("items") if isinstance(found, Mapping) else None
         if not isinstance(items, list):
             raise CannotRunError(f"RT's answer to {path.split('?', maxsplit=1)[0]} has no items")
         return [i for i in items if isinstance(i, Mapping)]
 
-    def _every(self, path: str, params: Mapping[str, object]) -> list[Mapping]:
+    def _every(self, path: str, params: Mapping[str, object]) -> list[Mapping[str, object]]:
         """Every page of a listing, up to SEARCH_PAGES; a listing cut short is a 2.
 
         A check that refuses on what it finds must see the last item as
         surely as the first, so nothing here stops early.
         """
-        out: list[Mapping] = []
+        out: list[Mapping[str, object]] = []
         for page in range(1, SEARCH_PAGES + 1):
             query = urllib.parse.urlencode({**params, "per_page": PAGE, "page": page})
             items = self._items(f"{path}?{query}")
@@ -450,7 +452,7 @@ class Rt:
             raise CannotRunError(f"RT#{number} has no status")
         return status
 
-    def _history(self, number: int) -> list[Mapping]:
+    def _history(self, number: int) -> list[Mapping[str, object]]:
         params = {"fields": "Type,Creator", "fields[Creator]": "Name"}
         return self._every(f"/ticket/{number}/history", params)
 
@@ -481,7 +483,7 @@ class Rt:
         return None if tid is None else self._said(tid)
 
 
-def _creator(tx: Mapping) -> str:
+def _creator(tx: Mapping[str, object]) -> str:
     """A transaction's creator's name, given as an object (fields[Creator]) or a bare name."""
     creator = tx.get("Creator")
     return str(creator.get("Name", "") if isinstance(creator, Mapping) else creator or "")
@@ -493,7 +495,7 @@ def _number(value: object) -> int | None:
     return int(str(value)) if digits else value if type(value) is int else None
 
 
-def _text(part: Mapping) -> str:
+def _text(part: Mapping[str, object]) -> str:
     """An attachment's Content, which REST2 gives base64-encoded."""
     raw = part.get("Content")
     if not isinstance(raw, str):
@@ -717,6 +719,7 @@ def _stalled(number: int, cfg: Config, last: str | None) -> str:
 
 
 def steps(d: Deploy) -> list[Step]:
+    """resolve, ticket, wait, in that order; only ticket and wait read the rt credential."""
     return [
         Step("resolve", d.resolve),
         Step("ticket", d.file, done=d.filed, needs=("rt",)),
