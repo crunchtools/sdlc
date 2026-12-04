@@ -1888,6 +1888,7 @@ unpin_hook_index() {
 }
 
 run_plan() {           # commit | push | ci | <check>
+  [ "$1" != push ] || refuse_vibe_push
   pin_hook_index
   on_exit 'unpin_hook_index'
   # The image asks this to decide whether CodeQL may defer to CI.
@@ -1946,6 +1947,227 @@ run_plan() {           # commit | push | ci | <check>
   return "$_plan_rc"
 }
 
+# ------------------------------------------------------------------- sdlc vibe
+#
+# docs/lifecycle.md: try an idea in a running build, then keep it or throw it
+# away. The image plans (sdlc_jobs/life/vibe.py): it reads [tool.sdlc.vibe] and
+# names the branch, image and container. This half does what needs the host --
+# git, podman build, podman run -- and holds the line again on what it is
+# asked to run, as run_host does: only the options the planner writes, and a
+# published port on 127.0.0.1 and nowhere else.
+
+vibe_refuse() { printf '%s vibe: REFUSED: %s\n' "$ME" "$*" >&2; exit 1; }
+
+vibe_current() {       # -> the checked-out vibe's name, or nothing
+  _vcb=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || return 0
+  case $_vcb in vibe/?*) printf '%s' "${_vcb#vibe/}" ;; esac
+}
+
+vibe_plan() {          # action args... -> VIBE_* from the image's plan
+  _vplan=$(run_in_image ro nostdin "$IMAGE" life vibe "$@") \
+    || die "the image could not plan 'vibe $1'; nothing was done"
+  VIBE_BRANCH='' VIBE_IMAGE='' VIBE_CONTAINER='' VIBE_BUILD='' VIBE_RUN='' VIBE_REACH='' VIBE_TARGET=''
+  while IFS=$TAB read -r _vk _vv; do
+    case $_vk in
+      branch)    VIBE_BRANCH=$_vv ;;
+      image)     VIBE_IMAGE=$_vv ;;
+      container) VIBE_CONTAINER=$_vv ;;
+      build)     VIBE_BUILD=$_vv ;;
+      run)       VIBE_RUN=$_vv ;;
+      reach)     VIBE_REACH="${VIBE_REACH:+$VIBE_REACH }$_vv" ;;
+      target)    VIBE_TARGET=$_vv ;;
+      *)         die "the vibe plan has a line this launcher does not know: '$_vk'" ;;
+    esac
+  done <<PLAN
+$_vplan
+PLAN
+  case $VIBE_BRANCH in vibe/?*) ;; *) die "the vibe plan names no vibe/* branch" ;; esac
+  case $VIBE_IMAGE in localhost/*:vibe-?*) ;; *) die "the vibe plan names no localhost image" ;; esac
+  [ -n "$VIBE_CONTAINER" ] || die "the vibe plan names no container"
+}
+
+vibe_podman() {        # build|run -> runs the planned argv, checked word by word
+  _vsub=$1
+  if [ "$_vsub" = build ]; then _vargv=$VIBE_BUILD; else _vargv=$VIBE_RUN; fi
+  [ -n "$_vargv" ] || die "the vibe plan has no $_vsub step"
+  _ifs=$IFS
+  IFS=$US
+  # shellcheck disable=SC2086  # splitting on the separator is the point
+  set -- $_vargv
+  IFS=$_ifs
+  # The plan's run step creates; vibe_up starts it once it has looked.
+  _vcmd=$_vsub
+  [ "$_vsub" = run ] && _vcmd=create
+  [ "${1:-}" = podman ] && [ "${2:-}" = "$_vcmd" ] \
+    || die "a vibe $_vsub step must be 'podman $_vcmd'; refused: ${1:-} ${2:-}"
+  shift 2
+  # Every option before the image (run) or the context (build), and nothing
+  # else: a repo's config cannot add --network host, a mount or a capability.
+  _vafter='' _vopt='' _vctx=''
+  for _vw in "$@"; do
+    if [ -n "$_vopt" ]; then
+      case "$_vopt" in
+        -p) case $_vw in
+              127.0.0.1:*) ;;
+              *) die "a vibe publishes on 127.0.0.1 only; refused: -p $_vw" ;;
+            esac ;;
+        --network) [ "$_vw" = none ] || die "a vibe names no network but none; refused: --network $_vw" ;;
+      esac
+      _vopt=
+      continue
+    fi
+    [ -n "$_vafter" ] && continue
+    case "$_vsub:$_vw" in
+      run:--network|run:--name|run:--label|run:-p|run:-e|build:-f|build:-t) _vopt=$_vw ;;
+      run:--) _vafter=yes ;;
+      build:-*) die "a vibe build may not pass '$_vw' to podman" ;;
+      build:*) [ -z "$_vctx" ] || die "a vibe build names two contexts"; _vctx=$_vw ;;
+      *) die "a vibe run may not pass '$_vw' to podman" ;;
+    esac
+  done
+  [ -z "$_vopt" ] || die "a vibe $_vsub step ends with '$_vopt' and no value"
+  if [ "$_vsub" = run ]; then
+    check_image_word "$@"
+    # The same budget every gate container gets, set here rather than by the
+    # plan: a vibe must not take the machine away from the person using it.
+    set -- --cpus "$GATE_CPUS" --memory "$GATE_MEMORY" "$@"
+  else
+    [ -n "$_vctx" ] || die "a vibe build names no context"
+  fi
+  podman "$_vcmd" "$@"
+}
+
+vibe_contained() {     # -> dies, the container removed, unless it is loopback-only
+  # Read back from what podman created, before it starts, so it never listens
+  # anywhere it should not: the machine's default network may be the host's
+  # (containers.conf netns = "host"), where -p is dropped without an error.
+  _vnet=$(podman inspect --format '{{.HostConfig.NetworkMode}}' "$VIBE_CONTAINER") \
+    || die "podman could not inspect $VIBE_CONTAINER"
+  _vips=$(podman inspect --format \
+    '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}} {{end}}{{end}}' \
+    "$VIBE_CONTAINER") || die "podman could not inspect $VIBE_CONTAINER"
+  _vwant=0 _vgot=0 _vwhy=
+  for _vr in $VIBE_REACH; do _vwant=$((_vwant + 1)); done
+  for _vip in $_vips; do
+    _vgot=$((_vgot + 1))
+    [ "$_vip" = 127.0.0.1 ] || _vwhy="it would publish on $_vip"
+  done
+  case $_vnet in
+    host|container:*|ns:*) _vwhy="podman put it on the network '$_vnet', where -p is dropped and it would listen wherever that network does" ;;
+  esac
+  [ -n "$_vwhy" ] || [ "$_vgot" -eq "$_vwant" ] \
+    || _vwhy="podman kept $_vgot of its $_vwant port bindings on the network '$_vnet'"
+  [ -n "$_vwhy" ] || return 0
+  # Created, never started, so nothing listens either way; but a container
+  # that is still there is said to be, not called removed.
+  podman rm -f --ignore "$VIBE_CONTAINER" >/dev/null \
+    || die "$VIBE_CONTAINER was never started, and podman could not remove it: podman rm -f $VIBE_CONTAINER. Why it was refused: $_vwhy"
+  die "$VIBE_CONTAINER was removed, never started: $_vwhy. A vibe listens on 127.0.0.1 only; on this machine, network = false in [tool.sdlc.vibe] runs it with no network"
+}
+
+vibe_up() {            # -> builds and (re)starts the planned vibe, then says where
+  vibe_podman build || fail "the vibe image did not build; fix it and run: $ME vibe up"
+  podman rm -f --ignore "$VIBE_CONTAINER" >/dev/null || die "podman could not remove $VIBE_CONTAINER"
+  vibe_podman run >/dev/null || die "podman could not create $VIBE_CONTAINER"
+  vibe_contained
+  podman start "$VIBE_CONTAINER" >/dev/null || fail "$VIBE_CONTAINER did not start; podman logs $VIBE_CONTAINER"
+  printf '\n%s is running %s from %s\n' "$VIBE_CONTAINER" "$VIBE_IMAGE" "$VIBE_BRANCH"
+  for _vr in $VIBE_REACH; do printf '  reach it at  %s\n' "$_vr"; done
+  printf '  its logs     podman logs -f %s\n' "$VIBE_CONTAINER"
+  printf '  rebuild      %s vibe up\n' "$ME"
+  printf '  keep it      %s vibe promote <type>/<slug>\n' "$ME"
+  printf '  throw away   %s vibe discard\n' "$ME"
+}
+
+vibe_gone() {          # -> the container and the image, removed
+  podman rm -f --ignore "$VIBE_CONTAINER" >/dev/null || die "podman could not remove $VIBE_CONTAINER"
+  podman rmi --ignore "$VIBE_IMAGE" >/dev/null || die "podman could not remove $VIBE_IMAGE"
+}
+
+vibe_main() {          # start <name> | up | promote <type>/<slug> | discard [<name>]
+  case "${1:-}" in
+    start)
+      [ $# -eq 2 ] || die "usage: $ME vibe start <name>"
+      vibe_plan start "$2"
+      if git show-ref --verify --quiet "refs/heads/$VIBE_BRANCH" \
+         || podman container exists "$VIBE_CONTAINER" || podman image exists "$VIBE_IMAGE"; then
+        vibe_refuse "'$2' is in use; '$ME vibe discard $2' first, or pick another name"
+      fi
+      _vbase=$(default_branch)
+      case $_vbase in origin/?*) ;; *) die "origin has no default branch to start a vibe from" ;; esac
+      git fetch --quiet origin "${_vbase#origin/}" || die "cannot fetch $_vbase"
+      # Never tracking: a vibe has no upstream, and reaches one only by promote.
+      git switch --quiet --no-track -c "$VIBE_BRANCH" "$_vbase" \
+        || die "git could not make $VIBE_BRANCH from $_vbase"
+      vibe_up
+      ;;
+    up)
+      [ $# -eq 1 ] || die "usage: $ME vibe up, on a vibe/* branch"
+      _vname=$(vibe_current)
+      [ -n "$_vname" ] || vibe_refuse "not on a vibe/* branch; '$ME vibe start <name>' makes one"
+      vibe_plan up "$_vname"
+      vibe_up
+      ;;
+    promote)
+      [ $# -eq 2 ] || die "usage: $ME vibe promote <type>/<slug>, on a vibe/* branch"
+      _vname=$(vibe_current)
+      [ -n "$_vname" ] || vibe_refuse "not on a vibe/* branch; promote turns the checked-out vibe into real work"
+      vibe_plan promote "$_vname" "$2"
+      [ -n "$VIBE_TARGET" ] || die "the vibe plan names no branch to promote to"
+      ! git show-ref --verify --quiet "refs/heads/$VIBE_TARGET" \
+        || vibe_refuse "$VIBE_TARGET already exists; name another"
+      vibe_gone
+      git branch -m "$VIBE_BRANCH" "$VIBE_TARGET" || die "git could not rename $VIBE_BRANCH"
+      printf '%s is now %s; its container and image are gone.\n' "$VIBE_BRANCH" "$VIBE_TARGET"
+      printf 'The commit hook runs over the whole branch now, so the first push finds\n'
+      printf 'nothing it would. Then: %s push, and a pull request.\n' "$ME"
+      SDLC_DEPTH=0 run_plan commit
+      ;;
+    discard)
+      [ $# -le 2 ] || die "usage: $ME vibe discard [<name>]"
+      _vname=${2:-$(vibe_current)}
+      [ -n "$_vname" ] || vibe_refuse "not on a vibe/* branch; name the vibe: $ME vibe discard <name>"
+      vibe_plan discard "$_vname"
+      _vhad=
+      if git show-ref --verify --quiet "refs/heads/$VIBE_BRANCH"; then
+        _vhad=yes
+        if [ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null || :)" = "$VIBE_BRANCH" ]; then
+          # Uncommitted work is in no commit, so no reflog brings it back, and a
+          # switch would carry it onto the default branch.
+          [ -z "$(git status --porcelain)" ] \
+            || vibe_refuse "$VIBE_BRANCH has uncommitted changes; commit them (then the reflog keeps them) or 'git restore' them, and discard again"
+          _vbase=$(default_branch)
+          git switch --quiet "${_vbase#origin/}" || die "git could not leave $VIBE_BRANCH for ${_vbase#origin/}"
+        fi
+        printf '%s was at %s\n' "$VIBE_BRANCH" "$(git log -1 --format='%H %s' "$VIBE_BRANCH")"
+        printf '  recover it   git branch %s %s\n' "$VIBE_BRANCH" "$(git rev-parse "$VIBE_BRANCH")"
+      fi
+      if podman container exists "$VIBE_CONTAINER" || podman image exists "$VIBE_IMAGE"; then _vhad=yes; fi
+      [ -n "$_vhad" ] || vibe_refuse "there is no vibe named '$_vname'"
+      vibe_gone
+      [ -z "$(git branch --list "$VIBE_BRANCH")" ] || git branch --quiet -D "$VIBE_BRANCH" \
+        || die "git could not delete $VIBE_BRANCH"
+      printf 'discarded %s\n' "$VIBE_BRANCH"
+      ;;
+    *) die "usage: $ME vibe start <name> | up | promote <type>/<slug> | discard [<name>]" ;;
+  esac
+}
+
+# A vibe reaches the forge only by being promoted. Asked of pre-commit's own
+# names for the refs being pushed, and of the checked-out branch when `sdlc
+# push` is run by hand.
+refuse_vibe_push() {
+  for _vref in "${PRE_COMMIT_LOCAL_BRANCH:-}" "${PRE_COMMIT_REMOTE_BRANCH:-}"; do
+    case ${_vref#refs/heads/} in
+      vibe/*) fail "${_vref#refs/heads/} is a vibe; it reaches the forge only by '$ME vibe promote <type>/<slug>'" ;;
+    esac
+  done
+  if [ -z "${PRE_COMMIT_LOCAL_BRANCH:-}${PRE_COMMIT_REMOTE_BRANCH:-}" ] && [ -n "$(vibe_current)" ]; then
+    fail "vibe/$(vibe_current) is a vibe; it reaches the forge only by '$ME vibe promote <type>/<slug>'"
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------------- dispatch
 
 # The one writable path the check job's uploader reads is for `sarif` alone.
@@ -1986,6 +2208,9 @@ usage: $ME commit | push | ci | sarif | test | <check> | tiers | stacks | list |
   list              the built-in checks and the kinds
   versions          the exact tool versions the image carries
   codeql-baseline   accept every current CodeQL finding into the baseline
+  vibe start <name> | up | promote <type>/<slug> | discard [<name>]
+                    try an idea in a running local build, then keep it or
+                    throw it away (docs/lifecycle.md)
 
 Configure each command in pyproject.toml, or in sdlc.toml in a repo without
 one: [tool.sdlc.commit], [tool.sdlc.push], [tool.sdlc.ci]. Skip one check
@@ -2103,6 +2328,7 @@ EOF_PLAN
     esac
     exit "$_t_rc"
     ;;
+  vibe)                shift; vibe_main "$@" ;;
   *)
     _target=$1
     shift

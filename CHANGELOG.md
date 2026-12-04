@@ -40,6 +40,22 @@ All notable changes to this project are documented here, following
   command and runs `boot-command` and `contract-test` against it, as the `boot`
   job does. Advice for the inner loop: `sdlc push` stays the verdict (a2339).
 
+- `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
+  build with no pull request, then keep it or throw it away. `start <name>`
+  branches `vibe/<name>` from origin's default branch, builds
+  `localhost/<repo>:vibe-<name>` and runs it as `<repo>-vibe-<name>`; `up`
+  rebuilds from the working tree, dirty included; `promote <type>/<slug>`
+  renames the branch, removes the container and image and runs the commit
+  tier over it; `discard` removes all three after printing the commit to
+  recover from. A repo's `[tool.sdlc.vibe]` declares `ports`, `env`, `args`
+  and `network`, parameters and never podman options, and every port is
+  published on 127.0.0.1 only. The launcher reads the created container's
+  network and bindings back before starting it, so a machine whose
+  containers.conf defaults to the host's network, where podman drops `-p`
+  silently, refuses (2) instead of listening on every address. The push hook
+  refuses a `vibe/*` ref (1), so a vibe reaches the forge only by promote
+  (a2341).
+
 - `gate`, the required check, now also asks **scott-rules**: a pull request
   that edits a line inside a fenced Scott rule (`<!-- scott-rule -->` …
   `<!-- /scott-rule -->` in Markdown, `# scott-rule` … `# /scott-rule`

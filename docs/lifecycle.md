@@ -204,7 +204,7 @@ release or anyone's review, and a one-step way to turn it into real work.
 
 - `sdlc vibe start <name>` makes the local branch `vibe/<name>` from
   `origin/<default>`, builds the image as `localhost/<repo>:vibe-<name>` and
-  runs it as `<repo>-vibe-<name>` with `[tool.sdlc.vibe]`'s `run` arguments
+  runs it as `<repo>-vibe-<name>` with `[tool.sdlc.vibe]`'s parameters
   (ports bound to `127.0.0.1` only), then prints where to reach it.
 - `sdlc vibe up` rebuilds and restarts it from the working tree, dirty included.
 - `sdlc vibe promote <type>/<slug>` renames the branch to a real one
@@ -212,9 +212,30 @@ release or anyone's review, and a one-step way to turn it into real work.
   whole branch diff so the first real push finds nothing the commit hook
   would. From there it is ordinary work: `sdlc push`, a PR, or `sdlc hotfix`
   when it is small enough.
-- `sdlc vibe discard` stops and removes the container and image and deletes
-  the branch, after printing the branch's last commit so it can be recovered
-  from the reflog.
+- `sdlc vibe discard [<name>]` stops and removes the container and image and
+  deletes the branch, after printing the branch's last commit so it can be
+  recovered from the reflog. Uncommitted work is in no commit, so it refuses
+  that (1) rather than lose it.
+
+```toml
+[tool.sdlc.vibe]
+ports = [8080, "9000:80"]       # each published on 127.0.0.1, and only there
+env = { LOG_LEVEL = "debug" }   # committed config, never a secret (P1, P2)
+args = ["serve"]                # the container's arguments, after the image
+network = true                  # false: --network none, and no ports
+containerfile = "Containerfile" # default: Containerfile, then Dockerfile
+```
+
+Parameters, never podman options, as `deploy`'s `health` is: nothing a repo
+writes can add `--network host`, a mount, a capability or a port on any
+address but loopback, and the launcher checks the planned argv again. Nor is
+the machine's default network trusted: a containers.conf with `netns =
+"host"` (a nested seat's) puts a container on the host's network, where podman
+drops `-p` without an error and the app listens on every address. So the
+launcher creates the container, reads its network and bindings back, and
+starts it only when every binding is there and on 127.0.0.1; otherwise it
+removes it and exits 2. The launcher gives it the gates' own CPU and memory
+budget (O3).
 
 Refusals (1): pushing a `vibe/*` ref. The push hook refuses it, so a vibe
 branch can only reach the forge by being promoted. `start` on a name already

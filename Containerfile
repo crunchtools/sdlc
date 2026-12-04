@@ -431,7 +431,7 @@ RUN set -eu; \
 # interpreter's path through a .pth file. A COPY whose only source is a glob
 # that matches nothing fails, so the package is staged beside a file every
 # tree has: that lets this build on a tree that does not carry it yet. The
-# package is flat, so the glob's copy-the-contents rule loses nothing. The
+# glob copies the package's contents, its subpackages (life/) with them. The
 # pyproject.toml stays beside it: its version is the release this image is,
 # which a check that warns until a named release reads (sdlc_jobs/constitution.py).
 COPY pyproject.toml sdlc_job[s] /tmp/sdlc-lib/

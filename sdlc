@@ -595,18 +595,23 @@ def sdlc_config() -> dict:
             "version-files",
             # `sdlc test`'s map, read by sdlc_jobs/life/test.py.
             "test",
+            "vibe",
         }
     )
     if stray:
         cannot(
             f"[tool.sdlc] has {', '.join(stray)}; the only keys are "
             f"[tool.sdlc.commit], [tool.sdlc.push], [tool.sdlc.ci], `project`, "
-            f"`stacks`, `skip-stacks`, `image`, `publish`, `repo-kinds`, `version-files` "
-            f"and [tool.sdlc.test]"
+            f"`stacks`, `skip-stacks`, `image`, `publish`, `repo-kinds`, `version-files`, "
+            f"[tool.sdlc.test] and [tool.sdlc.vibe]"
         )
     if "publish" in cfg and cfg["publish"] not in PUBLISH_TARGETS:
         cannot(f'[tool.sdlc] publish must be "pypi", not {cfg["publish"]!r}')
     config_image(cfg)
+    try:
+        job_module("life.vibe").settings(cfg.get("vibe"))
+    except ValueError as exc:
+        cannot(str(exc))
     project_dir()  # validated here, so a bad path is caught on the next commit
     stacks = active_stacks(cfg)
     # The WHOLE config is checked whichever command runs, so a typo in the ci
