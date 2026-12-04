@@ -104,10 +104,13 @@ same set and run the same commands. A missing credential is a 2 that names the
 credential and the step that needed it, so "I can't do that here" is said, not
 guessed.
 
-Credentials reach the image the way the gates' secrets already do: the
-launcher passes named variables through (`GH_TOKEN`, `ASHIGARU_TOKEN`,
-`RT_TOKEN`) and never writes them to disk or argv. A command reads only the
-ones its next step needs.
+Credentials reach the image as files, never as environment variables, argv
+or anything written to the tree (constitution P1). The hosts file names, for
+each credential, the path the machine's own secret store decrypts it to
+(tmpfs, under `$XDG_RUNTIME_DIR`), never the credential itself. The launcher
+mounts each one the next step needs read-only at `/run/secrets/<name>`
+(`github`, `desk`, `rt`), and nothing else. A credential that is not there is a
+2 that names it.
 
 ### Host data stays off this repo
 
@@ -277,7 +280,7 @@ service = "acquacotta"        # the CONTAINER name, which is not always the unit
 # for via = "ssh" only:
 host = "web"                  # a role the machine's hosts.toml maps
 unit = "acquacotta.service"
-health = "curl -fsS http://127.0.0.1:8080/health"   # run on the host, deterministic (O6)
+health = { port = 8080, path = "/health" }   # parameters, never a command
 settle = 60                   # seconds the service must stay healthy
 ```
 
@@ -312,7 +315,11 @@ yet:
    `restorecon`, `podman pull` the digest, `daemon-reload`, restart.
 5. **Verify** for `settle` seconds: the unit active, the running container's
    revision label equal to the release's commit, and `health` passing every
-   time it is asked.
+   time it is asked. The probe is sdlc's own: an HTTP GET of `path` on the
+   loopback `port`, a 2xx passing. `port` must be an integer and `path` must
+   match `^/[A-Za-z0-9/._-]*$`, or the deploy refuses (1). A repo supplies
+   parameters, never a command, so nothing a pull request changes runs as
+   the deployer on the host.
 6. **On success**, commit the `/srv` change on the host (`deploy <service>
    X.Y.Z (aN)`) and push it, so the host's record is the deploy and nothing
    drifts, then clear the downtime.
