@@ -8,6 +8,7 @@ forge's. So a journal that cannot be written warns and changes no verdict.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -19,17 +20,43 @@ from sdlc_jobs.life._mounts import JOURNAL
 
 
 class Journal:
+    """One run of a command, across the containers its steps run in.
+
+    bin/sdlc names the run (`--run`); a step of the same run carries on
+    the record its earlier steps wrote, and another run starts a new one.
+    """
+
     def __init__(
-        self, command: str, root: Path = JOURNAL, clock: Callable[[], float] = time.time
+        self,
+        command: str,
+        root: Path = JOURNAL,
+        clock: Callable[[], float] = time.time,
+        run_id: str = "",
     ) -> None:
         self.path = root / f"{command}.json" if root.is_dir() else None
         self.clock = clock
         self.command = command
+        self.run_id = run_id
         self.started = clock()
         self.steps: list[dict[str, object]] = []
         self.printed: list[str] = []
         self.end: dict[str, object] = {}
+        self._carry_on()
         self._write()
+
+    def _carry_on(self) -> None:
+        if self.path is None or not self.run_id:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            doc = json.loads(self.path.read_text())
+            if isinstance(doc, dict) and doc.get("run") == self.run_id:
+                started, steps, printed = doc.get("started"), doc.get("steps"), doc.get("printed")
+                if isinstance(started, (int, float)):
+                    self.started = started
+                if isinstance(steps, list):
+                    self.steps = steps
+                if isinstance(printed, list):
+                    self.printed = [str(line) for line in printed]
 
     def said(self, line: str) -> None:
         self.printed.append(line)
@@ -47,6 +74,7 @@ class Journal:
             return
         doc = {
             "command": self.command,
+            "run": self.run_id,
             "started": self.started,
             "steps": self.steps,
             "printed": self.printed,

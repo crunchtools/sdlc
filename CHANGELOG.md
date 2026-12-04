@@ -34,9 +34,13 @@ All notable changes to this project are documented here, following
   exit contract (a wait that runs out is a 2, and a 1 never hides a 2); the
   reader for the machine's `~/.config/sdlc/hosts.toml`, which must be mode
   0600 and whose every value is checked for shape; and a journal at
-  `<git-dir>/sdlc/life/`. Credentials stay files: the image names which of the
-  hosts file's `[secrets]` a command may have, and the launcher mounts each
-  one read-only at `/run/secrets/<name>`, never in the environment or argv.
+  `<git-dir>/sdlc/life/`. Each step runs in a container of its own with only
+  the credentials it declares: the image plans the steps (`life-plan`) and
+  names the hosts file's `[secrets]` (`life-mounts`), and the launcher mounts
+  each one a step declared read-only at `/run/secrets/<name>`, never in the
+  environment or argv. A step reads only what it declared; anything a step
+  raises that is not a refusal, SystemExit included, is a 2, and a container
+  killed mid-step is a 2.
 
 ### Changed
 

@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import types
 from collections.abc import Callable
 from pathlib import Path
 
@@ -290,12 +291,10 @@ def test_parser_rejects_an_until_that_is_not_a_step() -> None:
 
 
 def test_runner_main_refuses_a_resume_that_is_not_a_ref() -> None:
-    p = _runner.parser("release", [recorder([], "a")])
-    args = p.parse_args(["--resume", "not-a-ref"])
-    raises(
-        CannotRunError,
-        lambda: _runner.main("release", ["--resume", "not-a-ref"], [recorder([], "a")], args),
-    )
+    argv = ["--step", "a", "--resume", "not-a-ref"]
+    args = _runner.parser("release", [recorder([], "a")]).parse_args(argv)
+    msg = raises(CannotRunError, lambda: _runner.main("release", argv, [recorder([], "a")], args))
+    assert "--resume" in msg
 
 
 # --- journal ----------------------------------------------------------------
@@ -588,6 +587,199 @@ def test_dispatch_unknown_command_is_the_same_2_for_both_words() -> None:
         rc, out, err = run_dispatch([word, "bogus"])
         assert (rc, out) == (CANNOT_RUN, ""), word
         assert "usage: sdlc life <command>" in err, (word, err)
+
+
+# --- second-seat check: undo scope, foreign exits, per-step credentials ------
+
+
+def test_done_that_raises_never_undoes() -> None:
+    undone: list[str] = []
+
+    def done(_r: Run) -> bool:
+        raise CannotRunError("the forge did not answer")
+
+    step = Step("deploy", lambda _r: None, done=done, undo=lambda _r: undone.append("undo"))
+    run = new_run()
+    assert _runner.run_steps(run, [step]) == CANNOT_RUN
+    assert undone == []
+    assert "STOPPED at deploy: COULD NOT RUN: the forge did not answer" in output(run)
+
+
+def test_system_exit_in_a_step_is_a_2_and_ends_the_run() -> None:
+    calls: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = Journal("release", root=Path(tmp), run_id="r1")
+        run = new_run(journal=journal)
+        steps = [recorder(calls, "a", fail=SystemExit(0)), recorder(calls, "b")]
+        assert _runner.run_steps(run, steps) == CANNOT_RUN
+        doc = json.loads((Path(tmp) / "release.json").read_text())
+    assert calls == ["run:a"]
+    assert doc["status"] == CANNOT_RUN
+    assert "COULD NOT RUN: SystemExit: 0" in output(run)
+
+
+def test_keyboard_interrupt_in_a_step_undoes_and_is_a_2() -> None:
+    undone: list[str] = []
+
+    def run_(_r: Run) -> None:
+        raise KeyboardInterrupt
+
+    step = Step("deploy", run_, undo=lambda _r: undone.append("undo"))
+    assert _runner.run_steps(new_run(), [step]) == CANNOT_RUN
+    assert undone == ["undo"]
+
+
+def test_wait_for_does_not_take_false_for_an_answer() -> None:
+    clock, sleep, _ = fake_time()
+    msg = raises(
+        WaitExpiredError,
+        lambda: _runner.wait_for(
+            lambda: False,
+            _runner.Wait("the checks", "https://example.org/pr/1", timeout=3, every=1),
+            timer=(clock, sleep),
+        ),
+    )
+    assert "the checks" in msg
+
+
+def secret_steps() -> list[Step]:
+    return [
+        Step("lease", lambda _r: None, secrets=("desk",)),
+        Step("check", lambda _r: None),
+        Step("merge", lambda _r: None, secrets=("github",)),
+    ]
+
+
+def test_plan_names_each_step_and_its_credentials_up_to_until() -> None:
+    assert _runner.plan("release", secret_steps(), None) == [
+        "lease\tdesk",
+        "check\t",
+        "merge\tgithub",
+    ]
+    assert _runner.plan("release", secret_steps(), "check") == ["lease\tdesk", "check\t"]
+
+
+def test_a_step_may_not_declare_what_its_command_may_not_have() -> None:
+    steps = [Step("x", lambda _r: None, secrets=("rt",))]
+    assert "rt" in raises(CannotRunError, lambda: _runner.plan("release", steps, None))
+
+
+def test_a_step_reads_only_the_credentials_it_declared() -> None:
+    read: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "github").write_text("gh\n")
+        (Path(tmp) / "desk").write_text("dk\n")
+
+        def check(r: Run) -> None:
+            r.credential("github")
+
+        def merge(r: Run) -> None:
+            read.append(r.credential("github"))
+
+        steps = [Step("check", check), Step("merge", merge, secrets=("github",))]
+        run = new_run()
+        run.secrets_root = Path(tmp)
+        assert _runner.run_steps(run, steps, only="merge") == 0
+        assert read == ["gh"]
+        run = new_run()
+        run.secrets_root = Path(tmp)
+        assert _runner.run_steps(run, steps, only="check") == CANNOT_RUN
+    assert "step check does not declare the github credential" in output(run)
+
+
+def test_one_step_runs_alone_and_only_the_last_prints_the_result() -> None:
+    calls: list[str] = []
+
+    def last(r: Run) -> None:
+        calls.append("run:b")
+        r.result = {"version": "1.2.3"}
+
+    steps = [recorder(calls, "a"), Step("b", last)]
+    run = new_run()
+    assert _runner.run_steps(run, steps, only="a") == 0
+    assert calls == ["run:a"]
+    run = new_run()
+    assert _runner.run_steps(run, steps, only="b") == 0
+    assert output(run).splitlines()[-1] == '{"version": "1.2.3"}'
+
+
+def test_main_plans_or_runs_one_step_and_nothing_else() -> None:
+    calls: list[str] = []
+    steps = [recorder(calls, "a"), recorder(calls, "b")]
+    p = _runner.parser("release", steps)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert _runner.main("release", ["--plan"], steps, p.parse_args(["--plan"])) == 0
+    assert out.getvalue() == "a\t\nb\t\n"
+    msg = raises(CannotRunError, lambda: _runner.main("release", [], steps, p.parse_args([])))
+    assert "one step at a time" in msg
+    argv = ["--step", "b", "--until", "b"]
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert _runner.main("release", argv, steps, p.parse_args(argv)) == 0
+    assert calls == ["run:b"]
+
+
+def test_a_step_failure_resumes_with_the_persons_own_arguments() -> None:
+    steps = [recorder([], "a", fail=RefusedError("no"))]
+    argv = ["--step", "a", "--until", "a"]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = _runner.main("release", argv, steps, _runner.parser("release", steps).parse_args(argv))
+    assert rc == 1
+    assert "  resume: sdlc release --until a" in out.getvalue()
+
+
+def test_journal_carries_one_run_across_its_steps() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        Journal("release", root=root, run_id="r1").step("a", "done", 1.0)
+        Journal("release", root=root, run_id="r1").step("b", "done", 2.0)
+        doc = json.loads((root / "release.json").read_text())
+        assert [s["step"] for s in doc["steps"]] == ["a", "b"]
+        Journal("release", root=root, run_id="r2").step("a", "done", 1.0)
+        doc = json.loads((root / "release.json").read_text())
+        assert (doc["run"], [s["step"] for s in doc["steps"]]) == ("r2", ["a"])
+
+
+def test_hosts_link_to_nothing_cannot_run() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        link = Path(tmp) / "hosts.toml"
+        link.symlink_to(Path(tmp) / "nowhere")
+        assert "link to nothing" in raises(CannotRunError, lambda: _hosts.load(link))
+
+
+def with_module(main: Callable[[list[str]], object]) -> tuple[int, str, str]:
+    """dispatch a fake lifecycle command whose main is `main`."""
+    module = types.ModuleType("sdlc_jobs.life.fake")
+    module.__dict__["main"] = main
+    commands = life.COMMANDS
+    life.COMMANDS = (*commands, "fake")
+    sys.modules["sdlc_jobs.life.fake"] = module
+    try:
+        return run_dispatch(["life", "fake"])
+    finally:
+        life.COMMANDS = commands
+        del sys.modules["sdlc_jobs.life.fake"]
+
+
+def test_dispatch_maps_anything_foreign_to_a_2() -> None:
+    def crash(_argv: list[str]) -> int:
+        raise RuntimeError("boom")
+
+    def exits(code: object) -> Callable[[list[str]], int]:
+        def main(_argv: list[str]) -> int:
+            raise SystemExit(code)
+
+        return main
+
+    rc, _, err = with_module(crash)
+    assert (rc, "RuntimeError: boom" in err) == (CANNOT_RUN, True)
+    assert with_module(lambda _a: 5)[0] == CANNOT_RUN
+    assert with_module(lambda _a: 1)[0] == 1
+    assert with_module(exits(0))[0] == 0  # argparse's --help
+    assert with_module(exits(2))[0] == CANNOT_RUN
+    assert with_module(exits(1))[0] == CANNOT_RUN
+    assert with_module(exits("text"))[0] == CANNOT_RUN
 
 
 def main() -> int:

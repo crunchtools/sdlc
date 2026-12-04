@@ -570,6 +570,7 @@ RESERVED = (
     "scan-rootfs",
     "npm-install",
     "egress-refused",
+    "life-plan",
     "life-mounts",
 )
 
@@ -4280,7 +4281,7 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         # A lifecycle command parses its own arguments, so it is not main()'s.
-        life = sys.argv[1:2] in (["life"], ["life-mounts"])
+        life = sys.argv[1:2] in (["life"], ["life-plan"], ["life-mounts"])
         sys.exit(t_life(sys.argv[1:]) if life else main())
     except CannotRunError as exc:
         print(f"GATE CANNOT RUN: {exc}", file=sys.stderr)

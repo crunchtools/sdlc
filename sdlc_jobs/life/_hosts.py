@@ -115,6 +115,9 @@ def _trusted_text(path: Path) -> str | None:
     try:
         st = path.stat()
     except FileNotFoundError:
+        # A link to nothing is a hosts file that went missing, not a machine without one.
+        if path.is_symlink():
+            raise CannotRunError(f"{where} is a link to nothing") from None
         return None
     except OSError as exc:
         raise CannotRunError(f"{where} cannot be read: {exc}") from exc

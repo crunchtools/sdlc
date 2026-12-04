@@ -17,7 +17,14 @@ The exit contract is the gates' own:
 
 A wait that runs out is a 2, never a 0 or a 1: nothing was judged. A 1 never
 hides a 2: when a step's undo fails after the step was refused, the command
-exits 2 and the undo's failure is printed first.
+exits 2 and the undo's failure is printed first. Anything a step raises that
+is not a refusal, SystemExit and KeyboardInterrupt included, is a 2.
+
+bin/sdlc runs a command one step at a time, each in a container of its own
+with only the credentials that step declares: it asks `--plan` for the steps
+and their credentials, then runs `--step <name>` for each in turn, stopping at
+the first that does not exit 0. Nothing a step sets outlives its container,
+so what a later step needs it reads back from the forge, as `done` does.
 """
 
 from __future__ import annotations
@@ -30,10 +37,13 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TextIO
 
 from sdlc_jobs._core import CANNOT_RUN, CLEAN, FOUND, CannotRunError
+from sdlc_jobs.life import CREDENTIALS, _secrets
 from sdlc_jobs.life._journal import Journal
+from sdlc_jobs.life._mounts import SECRETS
 
 
 class RefusedError(Exception):
@@ -57,7 +67,7 @@ def parse_ref(text: str) -> tuple[str, int]:
 
 @dataclass
 class Run:
-    """One run of a command: what it was asked, and what its steps pass on."""
+    """One run of a command's step: what it was asked, and what the step may read."""
 
     command: str
     argv: list[str]
@@ -66,16 +76,42 @@ class Run:
     # Set by a step once the work has a name another machine can resume from,
     # a pull request: the STOPPED message then prints `--resume <ref>`.
     resume_ref: str | None = None
-    state: dict[str, object] = field(default_factory=dict)
-    # Printed as the last line, one JSON object, when every step succeeded.
+    # Printed as the last line, one JSON object, when the command's last step
+    # succeeded. That step builds it from the forge, not from earlier steps.
     result: dict[str, object] | None = None
     out: TextIO = field(default_factory=lambda: sys.stdout)
     journal: Journal | None = None
+    secrets_root: Path = SECRETS
+    # The step running, and the credentials it declared: the only ones it may read.
+    current: str = ""
+    declared: tuple[str, ...] = ()
 
     def say(self, line: str) -> None:
         print(line, file=self.out, flush=True)
         if self.journal is not None:
             self.journal.said(line)
+
+    def credential(self, name: str) -> str:
+        """The credential `name`, when the running step declared it; a 2 otherwise."""
+        if name not in self.declared:
+            raise CannotRunError(
+                f"step {self.current} does not declare the {name} credential, so it has none"
+            )
+        return _secrets.credential(name, self.current, self.secrets_root)
+
+    def stopped(self, step: str, failures: list[tuple[int, str]]) -> int:
+        """Say where and why the run stopped, the worst first, and how to resume it."""
+        # A 1 never hides a 2. Stable, so equals keep their order.
+        head, *rest = sorted(failures, key=lambda f: -f[0])
+        first, *more = head[1].splitlines() or [""]
+        self.say(f"sdlc {self.command}: STOPPED at {step}: {first}")
+        for line in more:
+            self.say(f"  {line}")
+        for _, msg in rest:
+            for line in msg.splitlines():
+                self.say(f"  after: {line}")
+        self.say(f"  resume: {self.resume_line()}")
+        return head[0]
 
     def resume_line(self) -> str:
         if self.resume_ref is None:
@@ -92,14 +128,17 @@ class Step:
     """One step: `done` asks whether its result exists, `run` makes it.
 
     A step with no `done` always runs. `undo`, when there is one, runs after
-    this step failed, to put back what the step changed (a deploy's rollback).
-    Its own failure is the worse news.
+    this step's `run` failed, to put back what it changed (a deploy's
+    rollback); never when only `done` failed, because then nothing was changed.
+    Its own failure is the worse news. `secrets` names the credentials the step
+    reads, and the launcher mounts those and no others for it.
     """
 
     name: str
     run: Callable[[Run], None]
     done: Callable[[Run], bool] | None = None
     undo: Callable[[Run], None] | None = None
+    secrets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,7 +165,8 @@ def wait_for[T](
     deadline = clock() + wait.timeout
     while True:
         got = probe()
-        if got is not None:
+        # False is "no" as much as None is "not yet": neither is an answer.
+        if got is not None and got is not False:
             return got
         left = deadline - clock()
         if left <= 0:
@@ -144,83 +184,112 @@ def _verdict(exc: BaseException) -> tuple[int, str]:
     return (FOUND, text) if refused else (CANNOT_RUN, f"COULD NOT RUN: {text}")
 
 
-def run_steps(run: Run, steps: list[Step]) -> int:
-    """Each step in order, skipping the done; the command's 0, 1 or 2."""
+def _check(command: str, steps: list[Step], until: str | None) -> list[str]:
     names = [s.name for s in steps]
     if len(set(names)) != len(names):
-        raise CannotRunError(f"{run.command} names a step twice: {names}")
-    if run.until is not None and run.until not in names:
-        raise CannotRunError(f"--until {run.until}: {run.command}'s steps are {', '.join(names)}")
-    status = _run(run, steps)
+        raise CannotRunError(f"{command} names a step twice: {names}")
+    if until is not None and until not in names:
+        raise CannotRunError(f"--until {until}: {command}'s steps are {', '.join(names)}")
+    allowed = CREDENTIALS.get(command, ())
+    for step in steps:
+        extra = sorted(set(step.secrets) - set(allowed))
+        if extra:
+            raise CannotRunError(
+                f"step {step.name} declares credentials {command} may not have: {extra}"
+            )
+    return names
+
+
+def plan(command: str, steps: list[Step], until: str | None) -> list[str]:
+    """`step TAB credential,credential` for each step bin/sdlc is to run, in order."""
+    names = _check(command, steps, until)
+    last = names.index(until) + 1 if until is not None else len(names)
+    return [f"{s.name}\t{','.join(s.secrets)}" for s in steps[:last]]
+
+
+def run_steps(run: Run, steps: list[Step], only: str | None = None) -> int:
+    """Each step in order, or the step `only`, skipping the done; 0, 1 or 2."""
+    names = _check(run.command, steps, run.until)
+    if only is not None and only not in names:
+        raise CannotRunError(f"{run.command} has no step {only}: {', '.join(names)}")
+    status = CLEAN
+    for step in [s for s in steps if only in (None, s.name)]:
+        started = time.monotonic()
+        outcome, failures = _attempt(run, step)
+        if run.journal is not None:
+            run.journal.step(step.name, outcome, time.monotonic() - started)
+        if failures:
+            status = run.stopped(step.name, failures)
+            break
+        if step.name == run.until:
+            run.say(f"sdlc {run.command}: stopped after {step.name}, as --until asked")
+            break
+        if step.name == names[-1] and run.result is not None:
+            run.say(json.dumps(run.result, sort_keys=True))
     if run.journal is not None:
         run.journal.finish(status)
     return status
 
 
-def _run(run: Run, steps: list[Step]) -> int:
-    for step in steps:
-        started = time.monotonic()
-        failures: list[tuple[int, str]] = []
-        try:
-            if step.done is not None and step.done(run):
-                run.say(f"== {step.name}: already done")
-                outcome = "skipped"
-            else:
-                run.say(f"== {step.name}")
-                step.run(run)
-                outcome = "done"
-        except Exception as exc:
-            failures.append(_verdict(exc))
-            if step.undo is not None:
-                try:
-                    step.undo(run)
-                except Exception as undo_exc:
-                    failures.append(_verdict(undo_exc))
-            outcome = "failed"
-        if run.journal is not None:
-            run.journal.step(step.name, outcome, time.monotonic() - started)
-        if failures:
-            return _stopped(run, step.name, failures)
-        if step.name == run.until:
-            run.say(f"sdlc {run.command}: stopped after {step.name}, as --until asked")
-            return CLEAN
-    if run.result is not None:
-        run.say(json.dumps(run.result, sort_keys=True))
-    return CLEAN
-
-
-def _stopped(run: Run, step: str, failures: list[tuple[int, str]]) -> int:
-    # The worst first: a 1 never hides a 2. Stable, so equals keep their order.
-    failures.sort(key=lambda f: -f[0])
-    head, *rest = failures
-    first, *more = head[1].splitlines() or [""]
-    run.say(f"sdlc {run.command}: STOPPED at {step}: {first}")
-    for line in more:
-        run.say(f"  {line}")
-    for _, msg in rest:
-        for line in msg.splitlines():
-            run.say(f"  after: {line}")
-    run.say(f"  resume: {run.resume_line()}")
-    return head[0]
+def _attempt(run: Run, step: Step) -> tuple[str, list[tuple[int, str]]]:
+    """The step's outcome and its failures, worst news included."""
+    run.current, run.declared = step.name, step.secrets
+    try:
+        if step.done is not None and step.done(run):
+            run.say(f"== {step.name}: already done")
+            return "skipped", []
+    except BaseException as exc:  # an unjudged question is a 2; nothing ran, so no undo
+        return "failed", [_verdict(exc)]
+    run.say(f"== {step.name}")
+    try:
+        step.run(run)
+    except BaseException as exc:  # SystemExit and KeyboardInterrupt too: never a crash
+        failures = [_verdict(exc)]
+        if step.undo is not None:
+            try:
+                step.undo(run)
+            except BaseException as undo_exc:
+                failures.append(_verdict(undo_exc))
+        return "failed", failures
+    return "done", []
 
 
 def parser(command: str, steps: list[Step]) -> argparse.ArgumentParser:
     """The options every lifecycle command takes; a command adds its own.
 
     A usage error is argparse's exit 2, which is the contract's "could not run".
+    `--plan`, `--step` and `--run` (the run's name, so its steps keep one
+    journal) are the launcher's, never a person's.
     """
     p = argparse.ArgumentParser(prog=f"sdlc {command}")
     p.add_argument("--until", choices=[s.name for s in steps], help="stop, exit 0, after this step")
     p.add_argument(
         "--resume", metavar="OWNER/REPO#N", help="carry on with this pull request's work"
     )
+    p.add_argument("--plan", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--step", choices=[s.name for s in steps], help=argparse.SUPPRESS)
+    p.add_argument("--run", default="", help=argparse.SUPPRESS)
     return p
 
 
 def main(command: str, argv: list[str], steps: list[Step], args: argparse.Namespace) -> int:
-    """Run `steps` for parsed `args`, journalled: what a command's main returns."""
-    run = Run(command, argv, until=args.until, resume=args.resume, journal=Journal(command))
+    """`--plan`, or the one step `--step` names, for parsed `args`: a command's main."""
+    if args.plan:
+        for line in plan(command, steps, args.until):
+            print(line)
+        return CLEAN
+    if args.step is None:
+        raise CannotRunError(
+            f"{command} runs one step at a time, each with its own credentials: "
+            f"run it as `sdlc {command}`, which plans it and runs each step"
+        )
+    # The launcher puts its own options first; the resume line is the person's.
+    asked = list(argv)
+    while asked[:1] in (["--step"], ["--run"]):
+        asked = asked[2:]
+    journal = Journal(command, run_id=args.run)
+    run = Run(command, asked, until=args.until, resume=args.resume, journal=journal)
     if args.resume is not None:
         parse_ref(args.resume)
         run.resume_ref = args.resume
-    return run_steps(run, steps)
+    return run_steps(run, steps, only=args.step)

@@ -3,7 +3,7 @@
 
 Tag ruleset 27841014 lets only the App create v*.*.* tags, so the hotfix path
 must ask the App: break-glass.sh mints `write`'s TAG token for this repo alone
-(tests/test_break-glass.sh drives that), and _hotfix runs Ashigaru's
+(tests/test_hotfix.sh drives that), and _hotfix runs Ashigaru's
 release_publish with that token and nothing else. A tag already at the commit
 is a re-run; one at another commit refuses.
 """
