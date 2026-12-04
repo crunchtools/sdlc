@@ -524,3 +524,15 @@ justification = """
   no line, call or identifier; the match is a silhouette of guards that each \
   end in a raise or return, as the other CH012 exceptions here record.
 """
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/_runner.py"
+classification = "gourmand_bug"
+justification = """
+  _runner.main (prints a command's plan, or runs the one step the launcher \
+  named after checking its own options) and vibe.plan (checks a vibe \
+  action's arguments and lists its branch, image and container) share no \
+  line, call or identifier; the match is a run of guards that raise or \
+  return, the silhouette the other CH012 exceptions here record.
+"""

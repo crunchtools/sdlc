@@ -782,6 +782,21 @@ def test_dispatch_maps_anything_foreign_to_a_2() -> None:
     assert with_module(exits("text"))[0] == CANNOT_RUN
 
 
+def test_a_persons_arguments_cannot_pick_the_step() -> None:
+    calls: list[str] = []
+    steps = [recorder(calls, "check"), recorder(calls, "merge")]
+    p = _runner.parser("release", steps)
+    for extra in (["--step", "merge"], ["--step=merge"], ["--run", "x"], ["--plan"]):
+        argv = ["--step", "check", "--run", "r1", *extra]
+        msg = raises(
+            CannotRunError, lambda a=argv: _runner.main("release", a, steps, p.parse_args(a))
+        )
+        assert "launcher's option" in msg, (extra, msg)
+    # And argparse never takes an abbreviation for one.
+    raises(SystemExit, lambda: p.parse_args(["--ste", "merge"]))
+    assert calls == []
+
+
 def main() -> int:
     tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
     failed = 0

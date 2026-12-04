@@ -2281,6 +2281,17 @@ for case_ in 'step:Bad Step	' 'name:pr	aws' 'none:'; do
 done
 rm -f "$SHIM/life-plan"
 
+for word in --step --step=merge --run --plan; do
+  log_mark
+  life release "$word" merge && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && ! grep -q -- ' life' "$RUN/podman.log"; then
+    ok "a person's $word is refused (exit 2) before anything runs"
+  else
+    bad "a person's $word was not refused (exit $rc)"
+  fi
+done
+
 printf '2\n' > "$SHIM/life-mounts-rc"
 log_mark
 life deploy && rc=0 || rc=$?

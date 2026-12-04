@@ -261,7 +261,8 @@ def parser(command: str, steps: list[Step]) -> argparse.ArgumentParser:
     `--plan`, `--step` and `--run` (the run's name, so its steps keep one
     journal) are the launcher's, never a person's.
     """
-    p = argparse.ArgumentParser(prog=f"sdlc {command}")
+    # No abbreviations: `--ste` must never reach `--step`.
+    p = argparse.ArgumentParser(prog=f"sdlc {command}", allow_abbrev=False)
     p.add_argument("--until", choices=[s.name for s in steps], help="stop, exit 0, after this step")
     p.add_argument(
         "--resume", metavar="OWNER/REPO#N", help="carry on with this pull request's work"
@@ -272,22 +273,43 @@ def parser(command: str, steps: list[Step]) -> argparse.ArgumentParser:
     return p
 
 
+LAUNCHER_OPTIONS = ("--plan", "--step", "--run")
+
+
+def _launcher_options(argv: list[str]) -> tuple[dict[str, str], list[str]]:
+    """The launcher's leading `--step S --run R`, and the person's arguments after them.
+
+    The person's own may name none of the launcher's options, in any spelling
+    argparse would read as one: the step that runs is the one its credentials
+    were mounted for, never one a later argument picks.
+    """
+    ours: dict[str, str] = {}
+    asked = list(argv)
+    while asked[:1] in (["--step"], ["--run"]) and len(asked) > 1 and asked[0] not in ours:
+        ours[asked[0]] = asked[1]
+        asked = asked[2:]
+    for word in asked:
+        if any(word == o or word.startswith(f"{o}=") for o in LAUNCHER_OPTIONS):
+            raise CannotRunError(f"{word.split('=')[0]} is the launcher's option, never a person's")
+    return ours, asked
+
+
 def main(command: str, argv: list[str], steps: list[Step], args: argparse.Namespace) -> int:
     """`--plan`, or the one step `--step` names, for parsed `args`: a command's main."""
-    if args.plan:
+    if argv[:1] == ["--plan"]:  # how dispatch asks for the plan
+        _launcher_options(argv[1:])
         for line in plan(command, steps, args.until):
             print(line)
         return CLEAN
+    ours, asked = _launcher_options(argv)
     if args.step is None:
         raise CannotRunError(
             f"{command} runs one step at a time, each with its own credentials: "
             f"run it as `sdlc {command}`, which plans it and runs each step"
         )
-    # The launcher puts its own options first; the resume line is the person's.
-    asked = list(argv)
-    while asked[:1] in (["--step"], ["--run"]):
-        asked = asked[2:]
-    journal = Journal(command, run_id=args.run)
+    if ours.get("--step") != args.step:
+        raise CannotRunError("the step to run is the launcher's first option, and only that")
+    journal = Journal(command, run_id=ours.get("--run", ""))
     run = Run(command, asked, until=args.until, resume=args.resume, journal=journal)
     if args.resume is not None:
         parse_ref(args.resume)
