@@ -549,11 +549,38 @@ def test_sdlc_routes_life_to_dispatch_and_returns_its_status() -> None:
     assert "usage: sdlc life <command>" in proc.stderr
 
 
-def test_sdlc_life_mounts_with_no_hosts_file_names_nothing() -> None:
-    if _mounts.HOSTS.exists():
-        return  # a machine that mounts one; the dispatch tests cover the reader
-    proc = run_sdlc("life-mounts", "release")
-    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+def run_sdlc_with_hosts(hosts: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    """The `sdlc` script as __main__, with the hosts file it reads moved to `hosts`."""
+    code = (
+        "import runpy, sys\n"
+        "from pathlib import Path\n"
+        "from sdlc_jobs.life import _mounts\n"
+        "_mounts.HOSTS = Path(sys.argv[1])\n"
+        "sys.argv = [sys.argv[2], *sys.argv[3:]]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", code, str(hosts), str(SDLC), *argv],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=SDLC.parent,
+    )
+
+
+def test_sdlc_life_mounts_reads_the_hosts_file() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        hosts = Path(tmp) / "hosts.toml"
+        proc = run_sdlc_with_hosts(hosts, "life-mounts", "release")
+        assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+        hosts.write_text('[secrets]\ngithub = "/h/github"\nrt = "/h/rt"\n')
+        hosts.chmod(0o600)
+        proc = run_sdlc_with_hosts(hosts, "life-mounts", "release")
+        assert (proc.returncode, proc.stdout) == (0, "github\t/h/github\n"), proc.stderr
+        hosts.chmod(0o644)
+        proc = run_sdlc_with_hosts(hosts, "life-mounts", "release")
+        assert proc.returncode == CANNOT_RUN, proc.stdout
+        assert "0600" in proc.stderr
 
 
 def test_dispatch_unknown_command_is_the_same_2_for_both_words() -> None:

@@ -146,6 +146,8 @@ case " \$* " in
     [ ! -f "$SHIM/life-mounts-rc" ] || exit "\$(cat "$SHIM/life-mounts-rc")"
     cat "$SHIM/life-mounts" 2>/dev/null
     exit 0 ;;
+  # life COMMAND: the lifecycle command's own status, as \$SHIM/life-rc says.
+  *" life "*) [ ! -f "$SHIM/life-rc" ] || exit "\$(cat "$SHIM/life-rc")" ;;
 esac
 # sdlc launcher REF: print this repo's launcher with the ref written in, as
 # the image does -- or fail, or print nothing, as $SHIM/launchcase says.
@@ -2231,6 +2233,19 @@ if [ "$rc" -eq 2 ] && ! grep -q -- ' life deploy' "$RUN/podman.log"; then
 else
   bad "an untrusted hosts file did not stop the command (exit $rc)"
 fi
+
+# The command's own verdict is the launcher's: a 1 stays a 1, a 2 a 2.
+: > "$SHIM/life-mounts"
+for want in 1 2; do
+  printf '%s\n' "$want" > "$SHIM/life-rc"
+  life release && rc=0 || rc=$?
+  if [ "$rc" -eq "$want" ]; then
+    ok "a lifecycle command's exit $want is the launcher's exit"
+  else
+    bad "a lifecycle command's exit $want came back as $rc"
+  fi
+done
+rm -f "$SHIM/life-rc"
 
 rm -f "$LIFE_CFG/sdlc/hosts.toml"
 for cmd in hotfix release deploy; do
