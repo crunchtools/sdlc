@@ -2238,6 +2238,23 @@ else
   ok "no credential's value is ever in podman's argv"
 fi
 
+# Whether an agent runs it is the one name a step container is told by
+# environment, so release can refuse an agent with no --item; it is no credential.
+log_mark
+JOSUI_NAME="Example Seat" life release --until merge || :
+log_since
+case "$(step_run lease)" in
+  *" -e JOSUI_NAME "*) ok "a step is told JOSUI_NAME, by name, when the launcher has one" ;;
+  *) bad "a step was not told JOSUI_NAME: $(step_run lease)" ;;
+esac
+log_mark
+(unset JOSUI_NAME; life release --until merge) || :
+log_since
+case "$(step_run lease)" in
+  *JOSUI_NAME*) bad "a step was told JOSUI_NAME the launcher does not have: $(step_run lease)" ;;
+  *) ok "a step is told no JOSUI_NAME when the launcher has none" ;;
+esac
+
 # The first step that does not exit 0 ends the command with its status; a
 # container that ended any other way (killed: 137, 143) is a 2.
 for case_ in 1:1 2:2 137:2 143:2; do

@@ -258,9 +258,14 @@ offline, and it keeps `promote` from inheriting a pile of lint.
 Replaces `josui-land-release` and every hand dispatch.
 
 Inputs: run from a clone of the repo. `--version X.Y.Z` (default: derived),
-`--item aN`, `--includes aX,aY`, `--until pr|merged|image`.
+`--item aN`, `--includes aX,aY`, `--until <step>`: any step below, most
+often `pr`, `merged` or `image`.
 
-Steps:
+Steps (`identify`, `preflight`, `lease`, `dispatch`, `pr`, `merged`,
+`image`), each in its own container. Once the release PR exists its ref is the
+resume point: `--resume owner/repo#N` reads the version from its branch, and
+only it skips preflight, lease and dispatch. Without it, a release whose PR or
+tag already exists is refused at preflight, never adopted as this run's.
 
 1. **Identify the repo** from `origin`'s URL, parsed strictly
    (`github.com/<owner>/<name>`, nothing else), then confirmed with
@@ -277,13 +282,24 @@ Steps:
 3. **Take the Desk lease** (above).
 4. **Dispatch** `ci.yml` on the default branch with `version`, `item` and
    `includes`, then identify the run: `workflow_dispatch`, this head sha,
-   created after the dispatch. More than one candidate is a 2.
+   not among the runs listed just before the dispatch, and created no earlier
+   than the dispatch, less a stated clock skew.
+   More than one candidate is a 2. The step waits for that run, which opens
+   the release PR; a run that fails is a 1 naming its failed jobs.
 5. **Wait for the release PR**, found by its head branch
    `ashigaru/release-X.Y.Z` in this repo and authored by the Ashigaru App, never
    by a title search. Then wait for its required checks, reading each job's
    conclusion; a failure prints the failed job and stops (1).
 6. **Merge it**, squash, pinned to the head it waited on
-   (`--match-head-commit`), as the Desk's cut does.
+   (`--match-head-commit`), as the Desk's cut does, and refused as the Desk's
+   cut refuses: a draft, a `needs-human` label, changes requested. The head
+   must be the App's one commit whose tree is exactly `release_edits` on its
+   parent (phase 0's tree equality), so nothing pushed after the cut ships.
+   After the merge, the merge commit's tree must be the head's: a base that
+   moved under the merge is a 1, said rather than shipped. A default branch that
+   moved after the cut is a 1 naming what landed: merging over it would put
+   those entries under a section about to be frozen. Close the PR and cut
+   again.
 7. **Wait for the release to land:** the push run on the merge commit runs
    `image`, `boot`, `write` (which tags `vX.Y.Z`) and `promote`. Done means
    the tag names the merge commit, the GitHub Release exists, and
@@ -296,7 +312,11 @@ Steps:
 Refusals (1): not on the default branch, or behind `origin`; an empty
 `Unreleased`; a version not newer than the newest tag; a lease held by another
 release; a release PR not authored by the App or not on
-`ashigaru/release-X.Y.Z`; a required check that failed. Could not run (2): the
+`ashigaru/release-X.Y.Z`; a required check that failed; a default branch that
+moved after the cut; a draft, a flag or changes requested; a release PR head
+that is not exactly the App's cut; a release already cut, without `--resume`;
+a landing that is not whole (tag, Release, digest,
+signature). Could not run (2): the
 repo does not resolve; a missing credential; no run, or two, for the dispatch;
 a wait that ran out, with the wait and the URL it was watching.
 

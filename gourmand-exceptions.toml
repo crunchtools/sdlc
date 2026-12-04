@@ -536,3 +536,14 @@ justification = """
   line, call or identifier; the match is a run of guards that raise or \
   return, the silhouette the other CH012 exceptions here record.
 """
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/release.py"
+classification = "gourmand_bug"
+justification = """
+  release_of (works out the repo, head and version a release step acts on) \
+  is paired with vibe.publish, and step_image (verifies a release landed) \
+  with _hosts.load: assign/if/raise statements of similar length with no \
+  line, call or identifier in common. Shape, not duplicated logic.
+"""
