@@ -547,3 +547,16 @@ justification = """
   with _hosts.load: assign/if/raise statements of similar length with no \
   line, call or identifier in common. Shape, not duplicated logic.
 """
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/deploy.py"
+classification = "gourmand_bug"
+justification = """
+  The matches pair deploy's readers with functions that share only a \
+  silhouette (run a tool or read a table, guard, return): tag_commit \
+  (git ls-remote, the peeled tag) with renovate's Job.discover and \
+  Deploy.wait, artifact (skopeo, the digest) with vibe.publish, inspect \
+  with write.check_plan. No line, call or identifier is shared, so there \
+  is no helper to extract.
+"""

@@ -30,6 +30,18 @@ All notable changes to this project are documented here, following
   adopted. An agent (`JOSUI_NAME` set, now passed into the step's
   container) must name its `--item`.
 
+- `sdlc deploy` via the deploy robot (docs/lifecycle.md, phase 5; a2359).
+  It resolves the release from its tag (never an image label), verifies the
+  signed digest in every step, checks the service against the robot's
+  registry, and files the `Deploy` ticket under the Desk's subject. Only a
+  ticket in flight for this service and commit is adopted; a resolved or
+  stalled one never is, and another commit in flight is refused. A deploy
+  counts only when the robot's newest comment, by the `[rt] robot` user
+  hosts.toml now names, says "Deployed." of the commit with the release's
+  digest, or "Already deployed." of it, which names no digest and is reported
+  as unproven; a ticket closed by a person is a 1. `via = "ssh"` keys are
+  shape-checked, then exit 2 until phase 6.
+
 - `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
   build with no pull request, then keep it or throw it away. `start <name>`
   branches `vibe/<name>` from origin's default branch, builds
