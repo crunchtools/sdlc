@@ -27,8 +27,6 @@ own merge commit is never behind.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import os
 import re
@@ -155,6 +153,7 @@ TIMER: tuple[Callable[[], float], Callable[[float], None]] = (time.monotonic, ti
 
 
 def now() -> datetime:
+    """This machine's time, in UTC: when a dispatch was made, for matching its run."""
     return datetime.now(UTC)
 
 
@@ -747,7 +746,11 @@ class ForgeTools(Tools):
     def http(
         self, method: str, url: str, headers: Mapping[str, str], payload: bytes | None = None
     ) -> Response:
-        del headers  # the Api carries its own credential
+        """`url`'s path on the Api: its answer as a 200 with JSON, an ApiError as its status.
+
+        `headers` are dropped, because the Api carries its own credential and media type.
+        """
+        del headers
         path = url.removeprefix("https://api.github.com")
         try:
             got = self.api.request(method, path, None if payload is None else json.loads(payload))
@@ -769,12 +772,11 @@ def the_apps_cut(rel: Release, head: str) -> None:
         raise RefusedError(
             f"the release PR's head {head[:12]} is by {', '.join(sorted(who))}, not the App alone"
         )
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        parent = _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version)
-    if parent is None:
-        why = said.getvalue().strip().removeprefix("gates: ").removesuffix(": gating")
-        raise RefusedError(f"the release PR is not exactly the App's cut of {rel.version}: {why}")
+    # _prs prints its own "gates:" line saying why; it stays on the output as it is.
+    if _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version) is None:
+        raise RefusedError(
+            f"the release PR is not exactly the App's cut of {rel.version}; the line above says why"
+        )
 
 
 def as_passed(rel: Release, number: int, head: str) -> None:
