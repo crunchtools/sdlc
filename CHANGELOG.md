@@ -32,6 +32,15 @@ All notable changes to this project are documented here, following
   the new `ci.yml` into each repo for the input to exist there; `image` now
   also gets `check`'s plan.
 
+### Fixed
+
+- `check` no longer dies "GATE CANNOT RUN: `git fetch -q` exited 128: fatal:
+  shallow file has changed since we read it" (a2333). Every `git fetch` ends by
+  detaching `git maintenance run --auto`, which repacks the depth-1 workspace
+  while check's next fetch (the diff base, then the newest tag) is writing it;
+  whichever loses exits 128. sdlc's git environment now carries
+  `maintenance.auto=false` and `gc.auto=0`, so its fetches are the only writer.
+
 ## [0.27.0] - 2026-12-03
 
 ### Fixed

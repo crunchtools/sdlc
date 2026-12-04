@@ -142,8 +142,27 @@ def safe_directory(env: Mapping[str, str], path: Path) -> dict[str, str]:
     }
 
 
+def no_auto_maintenance(env: Mapping[str, str]) -> dict[str, str]:
+    """GIT_CONFIG_* that keep git from starting its own maintenance, after `env`'s entries.
+
+    Every fetch ends by detaching `git maintenance run --auto`, which repacks the
+    clone while sdlc's next fetch is already writing it; on a shallow clone the
+    loser dies "shallow file has changed since we read it" (a2333). A job's tree
+    lives minutes, so nothing is lost by never packing it. gc.auto is the same
+    switch for a git older than maintenance (2.29).
+    """
+    n = int(env.get("GIT_CONFIG_COUNT") or "0")
+    return {
+        "GIT_CONFIG_COUNT": str(n + 2),
+        f"GIT_CONFIG_KEY_{n}": "maintenance.auto",
+        f"GIT_CONFIG_VALUE_{n}": "false",
+        f"GIT_CONFIG_KEY_{n + 1}": "gc.auto",
+        f"GIT_CONFIG_VALUE_{n + 1}": "0",
+    }
+
+
 def git_env(path: Path, token: str = "", base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """git_auth(token), or no prompt without one, plus safe_directory(path).
+    """git_auth(token), or no prompt without one, no_auto_maintenance, then safe_directory(path).
 
     Numbered after the GIT_CONFIG_* entries `base` already carries, so merging
     the result over `base` keeps them.
@@ -159,6 +178,7 @@ def git_env(path: Path, token: str = "", base: Mapping[str, str] | None = None) 
                 f"GIT_CONFIG_VALUE_{n}": auth["GIT_CONFIG_VALUE_0"],
             }
         )
+    env.update(no_auto_maintenance(env))
     env.update(safe_directory(env, path))
     return env
 
