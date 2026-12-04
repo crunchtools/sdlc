@@ -28,8 +28,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sdlc_jobs import _bootstrap, _core, _tools, check
+from sdlc_jobs import _bootstrap, _bump, _core, _tools, check
 from sdlc_jobs._core import CannotRunError, Response, Tools
+from sdlc_jobs._prs import blob_sha, tested_line
 
 
 def no_container_id(mountinfo: str = "") -> str:
@@ -45,6 +46,7 @@ REPO = "crunchtools/demo"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 BASE_SHA = "b" * 40
 DEFAULT_TIP = "d" * 40
+RELEASE_DAY = "2026-12-04"  # the day the fake's commits were made
 DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 EVENT = {"repository": {"default_branch": "main"}}
@@ -85,7 +87,18 @@ class FakeTools(Tools):
         self.envs: list[dict[str, str]] = []  # each run's env, in argvs' order
         self.env: dict[str, str] = {}  # added to the job's environment
         self.trees: dict[str, str] = {}  # commit -> tree, for gated_on_pr
+        self.parents: dict[str, list[str]] = {}  # commit -> its parents, for release_of
+        self.listings: dict[str, list[dict]] = {}  # tree -> its recursive listing
+        self.blobs: dict[str, str] = {}  # blob -> its text
+        self.blob_answers: dict[str, dict] = {}  # blob -> what the API answers instead
+        self.truncated: set[str] = set()  # trees whose listing GitHub truncates
+        self.head_ref = ""  # a pull request's head branch, in the event
+        self.head_sha = ""  # a pull request's head commit, in the event
         self.jobs: list[dict] = []  # the jobs of the merged PR head's ci.yml run
+        self.runs: list[dict] = [{"id": 9}]  # the merged PR head's ci.yml runs, `jobs` run 9's
+        self.run_jobs: dict[int, list[dict]] = {}  # another run's jobs
+        self.logs: dict[int, str] = {}  # job id -> its log; absent: 410, GitHub let it expire
+        self.checkout_tree = "7" * 40  # `git rev-parse HEAD^{tree}` in the workspace
         self.runs_status = 200  # what listing the merged PR head's Actions runs answers
         self.pulls_status = 200  # what listing the pushed commit's pull requests answers
         self.pulls_said = b'{"message": "Resource not accessible by integration"}'
@@ -175,8 +188,9 @@ class FakeTools(Tools):
         """Tags, the fetched commit, and the base's CHANGELOG; any other git succeeds."""
         if argv[:2] == ["git", "ls-remote"]:
             return cp(0, self.tags)
-        if argv[:3] == ["git", "rev-parse", "FETCH_HEAD"]:
-            return cp(0, DEFAULT_TIP + "\n")
+        if argv[:2] == ["git", "rev-parse"]:
+            parsed = {"FETCH_HEAD": DEFAULT_TIP, "HEAD^{tree}": self.checkout_tree}
+            return cp(0, parsed.get(argv[2], "") + "\n")
         if argv[:2] == ["git", "ls-tree"]:
             return cp(0, "" if self.base_log is None else "CHANGELOG.md\n")
         if argv[:2] == ["git", "show"]:
@@ -206,22 +220,43 @@ class FakeTools(Tools):
                 self.pulls_status, json.dumps(self.prs).encode() if ok else self.pulls_said
             )
         if method == "GET" and "/git/commits/" in path:
-            tree = self.trees[path.rpartition("/")[2]]
-            return Response(200, json.dumps({"tree": {"sha": tree}}).encode())
-        if method == "GET" and "/actions/runs?" in path:
-            run = {
-                "id": 9,
-                "path": ".github/workflows/ci.yml",
-                "head_repository": {"full_name": REPO},
+            sha = path.rpartition("/")[2]
+            doc = {
+                "tree": {"sha": self.trees[sha]},
+                "parents": [{"sha": p} for p in self.parents.get(sha, [])],
+                "committer": {"date": f"{RELEASE_DAY}T12:00:00Z"},
             }
-            listed = {"workflow_runs": [run]} if self.runs_status == HTTPStatus.OK else {}
+            return Response(200, json.dumps(doc).encode())
+        if method == "GET" and "/actions/runs?" in path:
+            runs = [
+                {"path": ".github/workflows/ci.yml", "head_repository": {"full_name": REPO}, **r}
+                for r in self.runs
+            ]
+            listed = {"workflow_runs": runs} if self.runs_status == HTTPStatus.OK else {}
             return Response(self.runs_status, json.dumps(listed).encode())
-        if method == "GET" and path.endswith("/actions/runs/9/jobs"):
-            return Response(200, json.dumps({"jobs": self.jobs}).encode())
+        if method == "GET" and path.endswith("/jobs") and "/actions/runs/" in path:
+            run = int(path.split("/")[-2])
+            jobs = self.jobs if run == 9 else self.run_jobs.get(run, [])
+            return Response(200, json.dumps({"jobs": jobs}).encode())
         return self.rest(method, path)
 
     def rest(self, method: str, path: str) -> Response:
-        """A ref lookup answers `branches`; the SARIF upload `upload_status`; the rest succeed."""
+        """A ref lookup answers `branches`; the SARIF upload `upload_status`; the rest succeed.
+
+        A tree is listed from `listings` and a blob read from `blobs`.
+        """
+        if method == "GET" and "/actions/jobs/" in path and path.endswith("/logs"):
+            log = self.logs.get(int(path.split("/")[-2]))
+            return Response(410, b"") if log is None else Response(200, log.encode())
+        if method == "GET" and "/git/trees/" in path:
+            tree = path.partition("/git/trees/")[2].removesuffix("?recursive=1")
+            doc = {"tree": self.listings[tree], "truncated": tree in self.truncated}
+            return Response(200, json.dumps(doc).encode())
+        if method == "GET" and "/git/blobs/" in path:
+            blob = path.rpartition("/")[2]
+            text = self.blobs[blob]
+            body = {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"}
+            return Response(200, json.dumps(self.blob_answers.get(blob, body)).encode())
         if method == "GET" and "/git/ref/heads/" in path:
             status = self.branches.get(path.partition("/git/ref/heads/")[2], 404)
             return Response(status, b'{"object": {"sha": "c"}}' if status == 200 else b"")
@@ -235,8 +270,14 @@ def pr(ref: str = "ashigaru/release-1.2.3", user: str = "ashigaru[bot]", repo: s
         "number": 7,
         "merged_at": "2026-11-23T00:00:00Z",
         "head": {"ref": ref, "repo": {"full_name": repo}},
+        "base": {"ref": "main"},
         "user": {"login": user},
     }
+
+
+def logged(*lines: str) -> str:
+    """A job log: each line after its timestamp, as GitHub serves it."""
+    return "".join(f"2026-12-04T14:41:51.1234567Z {line}\n" for line in lines)
 
 
 def go(
@@ -267,7 +308,13 @@ def go(
         event = dict(EVENT)
         if event_name == "pull_request":
             head = {"repo": {"full_name": tools.head_repo or REPO}}
-            event["pull_request"] = {"number": 1, "head": head, "base": {"sha": tools.pr_base}}
+            if tools.head_ref:
+                head |= {"ref": tools.head_ref, "sha": tools.head_sha}
+            event["pull_request"] = {
+                "number": 1,
+                "head": head,
+                "base": {"sha": tools.pr_base, "ref": "main"},
+            }
             event["repository"] = {**event.get("repository", {}), "private": tools.private}
         if tools.before is not None:
             event["before"] = tools.before
@@ -397,12 +444,20 @@ def test_pull_request_whose_files_cannot_be_read_test_builds() -> None:
     assert not skipped(t), "only a short page ends the listing"
 
 
-def merged(head_tree: str, conclusion: str = "success") -> FakeTools:
+def merged(
+    tested_tree: str, conclusion: str = "success", number: int = 7, base: str = "main"
+) -> FakeTools:
+    """SHA merged pull request #7 (head e..., tree c..., the same as SHA's).
+
+    Its newest check concluded `conclusion` and logged that it tested `tested_tree`
+    for pull request `number` into `base`.
+    """
     p = pr(ref="fix/x")
     p["head"]["sha"] = "e" * 40
     t = FakeTools(prs=[p])
-    t.trees = {SHA: "c" * 40, "e" * 40: head_tree}
-    t.jobs = [{"name": check.REQUIRED_CHECK, "conclusion": conclusion}]
+    t.trees = {SHA: "c" * 40, "e" * 40: "c" * 40}
+    t.jobs = [{"id": 90, "name": check.REQUIRED_CHECK, "conclusion": conclusion}]
+    t.logs = {90: logged("== gates", tested_line(tested_tree, number, base), "ok")}
     return t
 
 
@@ -1212,10 +1267,10 @@ def test_a_file_from_an_earlier_run_is_not_uploaded() -> None:
     assert scanned(t) and not uploads(t)
 
 
-def printed(event_name: str, tools: FakeTools) -> tuple[int, str]:
+def printed(event_name: str, tools: FakeTools, **kwargs: Any) -> tuple[int, str]:
     """`go`, with what the job printed."""
     with contextlib.redirect_stdout(io.StringIO()) as out:
-        rc, _ = go(event_name, tools)
+        rc, _ = go(event_name, tools, **kwargs)
     return rc, out.getvalue()
 
 
@@ -1606,6 +1661,229 @@ def test_a_promote_tag_off_the_default_branch_cannot_run() -> None:
     assert not t.launched
 
 
+def test_a_release_dispatch_on_a_tree_its_pr_passed_runs_no_gates() -> None:
+    """Phase 0 (docs/lifecycle.md): the release cut does not rerun what the PR judged."""
+    t = merged("c" * 40)
+    t.inputs = {"version": "1.2.3"}
+    rc, plan = go("workflow_dispatch", t, files=IMAGE)
+    assert rc == 0 and not gated(t) and not launched(t)
+    assert plan["image"] is False and plan["release"] is None
+
+
+def test_a_release_dispatch_gates_when_the_tree_or_the_check_differs() -> None:
+    for t in (merged("d" * 40), merged("c" * 40, "failure"), FakeTools()):
+        t.inputs = {"version": "1.2.3"}
+        rc, _ = go("workflow_dispatch", t, files=IMAGE)
+        assert rc == 0 and gated(t)
+
+
+def test_only_a_default_branch_version_dispatch_reuses_the_pr() -> None:
+    """A bare dispatch, or one off the default branch, asks for no evidence and gates."""
+    t = merged("c" * 40)
+    go("workflow_dispatch", t)
+    assert gated(t) and not any("/pulls" in c[1] for c in t.calls)
+    t = merged("c" * 40)
+    t.inputs = {"version": "1.2.3"}
+    go("workflow_dispatch", t, ref="refs/heads/topic")
+    assert gated(t)
+
+
+def test_a_release_dispatch_write_would_refuse_is_refused_before_any_reuse() -> None:
+    t = merged("c" * 40)
+    t.inputs = {"version": "not-semver"}
+    rc, _ = go("workflow_dispatch", t)
+    assert rc == 1 and not gated(t) and not any("/pulls" in c[1] for c in t.calls)
+
+
+PARENT, HEAD = "1" * 40, "2" * 40
+VERSION = "6.33.0"
+
+
+def released(
+    files: dict[str, str], *, extra: dict[str, str] | None = None, conclusion: str = "success"
+) -> tuple[FakeTools, dict[str, str]]:
+    """The App's release PR of VERSION on PARENT, whose files are `files`.
+
+    HEAD's tree is `release_edits` over PARENT's, plus `extra`, which a release
+    never writes. PARENT merged a pull request whose check concluded `conclusion`.
+    Returns the fake and HEAD's files, the checkout's.
+    """
+    edits = _bump.release_edits(files.get, VERSION, RELEASE_DAY)
+    head_files = {**files, **edits, **(extra or {})}
+    p = pr(ref="fix/x")
+    p["head"]["sha"] = "e" * 40
+    t = FakeTools(prs=[p])
+    t.jobs = [{"id": 90, "name": check.REQUIRED_CHECK, "conclusion": conclusion}]
+    t.logs = {90: logged(tested_line("a" * 40, 7, "main"))}
+    t.trees = {PARENT: "a" * 40, HEAD: "f" * 40, "e" * 40: "a" * 40}
+    t.parents = {HEAD: [PARENT]}
+    for tree, held in (("a" * 40, files), ("f" * 40, head_files)):
+        t.listings[tree] = [
+            {"path": k, "mode": "100644", "type": "blob", "sha": blob_sha(v)}
+            for k, v in held.items()
+        ]
+        t.blobs |= {blob_sha(v): v for v in held.values()}
+    t.head_ref, t.head_sha, t.pr_base = f"ashigaru/release-{VERSION}", HEAD, PARENT
+    return t, head_files
+
+
+def test_a_blob_id_is_gits() -> None:
+    """`release_of` compares the API's blob ids with ones it computes, so they must be git's."""
+    assert blob_sha("") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    assert blob_sha("h\u00e9llo\n") == "5fb50d3c93474f139362304b663fe44e9d17a26e"
+
+
+def test_the_apps_release_pr_of_a_gated_tree_runs_only_version_and_changelog() -> None:
+    t, head = released(RELEASABLE)
+    rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert rc == 0 and not launched(t), out
+    assert f"the release of {VERSION} on {PARENT}; only version and changelog" in out
+    assert not any("/pulls/1/files" in c[1] for c in t.calls), "it asked for the image gates"
+
+
+def test_the_release_pr_still_answers_the_version_and_changelog_checks() -> None:
+    t, head = released(RELEASABLE)
+    drifted = {**head, "pyproject.toml": '[project]\nname = "demo"\nversion = "6.32.0"\n'}
+    rc, out = printed("pull_request", t, files=drifted, ref="refs/pull/1/merge")
+    assert rc == 1 and not launched(t) and "check: FAILED: version" in out, out
+    t, head = released(RELEASABLE)
+    t.tags, t.base_log = f"{SHA}\trefs/tags/v6.32.0\n", RELEASABLE["CHANGELOG.md"]
+    moved = head["CHANGELOG.md"] + "\n- slipped in\n"  # under 6.32.0, which v6.32.0 released
+    rc, out = printed(
+        "pull_request", t, files={**head, "CHANGELOG.md": moved}, ref="refs/pull/1/merge"
+    )
+    assert rc == 1 and not launched(t) and "check: FAILED: changelog" in out, out
+
+
+def test_a_release_pr_that_is_not_exactly_the_release_gates() -> None:
+    """One byte past the release's edits, an ungated parent or a moved base: every gate runs."""
+    t, head = released(RELEASABLE, extra={"src/x.py": "print('hi')\n"})
+    rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert rc == 0 and launched(t) == ["ci", check.REVIEW], out
+    assert f"is not exactly the release of {VERSION}" in out
+    t, head = released(RELEASABLE, conclusion="failure")
+    go("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert launched(t) == ["ci", check.REVIEW]
+    t, head = released(RELEASABLE)
+    t.pr_base = BASE_SHA
+    rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert launched(t) == ["ci", check.REVIEW] and "the base moved past" in out
+    t, head = released(RELEASABLE)
+    t.parents = {HEAD: [PARENT, "9" * 40]}
+    go("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert launched(t) == ["ci", check.REVIEW]
+
+
+def test_only_a_release_branch_of_this_repo_is_asked() -> None:
+    for ref, repo in (("fix/a1-x", REPO), (f"ashigaru/release-{VERSION}", "fork/demo")):
+        t, head = released(RELEASABLE)
+        t.head_ref, t.head_repo = ref, repo
+        go("pull_request", t, files=head, ref="refs/pull/1/merge")
+        assert launched(t) == ["ci", check.REVIEW]
+        assert not any("/git/" in c[1] for c in t.calls), "it read trees it had no cause to"
+
+
+def test_a_pull_requests_check_records_the_tree_it_checked_out() -> None:
+    """The merge with the base as it stood, read back by `gated_on_pr`; printed once."""
+    t = FakeTools()
+    rc, out = printed("pull_request", t, ref="refs/pull/1/merge")
+    assert rc == 0, out
+    assert out.splitlines().count(tested_line("7" * 40, 1, "main")) == 1, out
+    assert ["git", "rev-parse", "HEAD^{tree}"] in t.argvs
+
+
+def push_and_dispatch(t: Callable[[], FakeTools]) -> list[FakeTools]:
+    """The two runs `gated_on_pr` may spare, each on a fresh fake from `t`."""
+    push = t()
+    go("push", push, files=IMAGE)
+    dispatch = t()
+    dispatch.inputs = {"version": "1.2.3"}
+    go("workflow_dispatch", dispatch, files=IMAGE)
+    return [push, dispatch]
+
+
+def test_a_retargeted_pull_request_gates() -> None:
+    """Opened on `dev`, tested as head+dev, retargeted to main and merged unretested.
+
+    The head's tree is the merged tree; the tree the check tested is not, and the
+    record names `dev`, not the base the pull request merged into.
+    """
+    for t in push_and_dispatch(lambda: merged("d" * 40, base="dev")):
+        assert gated(t)
+    for t in push_and_dispatch(lambda: merged("c" * 40, base="dev")):
+        assert gated(t)
+
+
+def test_a_pull_request_tested_over_a_commit_later_reverted_gates() -> None:
+    """Tested as head+X while main held X; X reverted, the merge is the head's tree alone."""
+    for t in push_and_dispatch(lambda: merged("9" * 40)):
+        assert gated(t), "the gates never saw the head's own tree"
+
+
+def test_a_pass_on_another_pull_request_of_the_same_head_is_no_evidence() -> None:
+    for t in push_and_dispatch(lambda: merged("c" * 40, number=8)):
+        assert gated(t)
+
+
+def test_an_older_pass_behind_a_newer_failure_is_no_evidence() -> None:
+    def shadowed() -> FakeTools:
+        t = merged("c" * 40)
+        t.runs = [{"id": 9}, {"id": 10}]
+        t.run_jobs = {10: [{"id": 100, "name": check.REQUIRED_CHECK, "conclusion": "failure"}]}
+        return t
+
+    for t in push_and_dispatch(shadowed):
+        assert gated(t)
+        assert not any(c[1].endswith("/actions/jobs/90/logs") for c in t.calls)
+
+
+def test_a_check_with_no_single_record_is_no_evidence() -> None:
+    """A run from before the record, a log GitHub let expire, or a second line repo code printed."""
+    for log in (None, logged("== gates", "ok"), logged(*[tested_line("c" * 40, 7, "main")] * 2)):
+
+        def fake(log: str | None = log) -> FakeTools:
+            t = merged("c" * 40)
+            t.logs = {} if log is None else {90: log}
+            return t
+
+        for t in push_and_dispatch(fake):
+            assert gated(t), log
+    t = merged("c" * 40)
+    t.logs = {90: f"echo {tested_line('c' * 40, 7, 'main')}\n"}  # not where the job wrote it
+    go("push", t, files=IMAGE)
+    assert gated(t)
+
+
+def test_a_release_pr_whose_tree_github_truncated_gates() -> None:
+    """A listing GitHub cut short cannot be compared, whichever side it is."""
+    for tree in ("a" * 40, "f" * 40):
+        t, head = released(RELEASABLE)
+        t.truncated = {tree}
+        rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+        assert rc == 0 and launched(t) == ["ci", check.REVIEW] and "truncated a tree" in out, out
+
+
+def test_a_release_pr_whose_files_cannot_be_read_gates() -> None:
+    """A CHANGELOG that is no regular file, or a blob not whole, UTF-8 base64, is no release."""
+    log = blob_sha(RELEASABLE["CHANGELOG.md"])
+    for answer in (
+        {"content": "x", "encoding": "utf-8"},
+        {"content": "not base64!", "encoding": "base64"},
+        {"content": base64.b64encode(b"\xff\xfe").decode(), "encoding": "base64"},
+    ):
+        t, head = released(RELEASABLE)
+        t.blob_answers = {log: answer}
+        rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+        assert rc == 0 and launched(t) == ["ci", check.REVIEW], (answer, out)
+        assert "has no release of" in out, (answer, out)
+    t, head = released(RELEASABLE)
+    for entry in t.listings["a" * 40]:
+        if entry["path"] == "CHANGELOG.md":
+            entry["mode"] = "120000"  # a symlink: release_edits may not read it
+    rc, out = printed("pull_request", t, files=head, ref="refs/pull/1/merge")
+    assert rc == 0 and launched(t) == ["ci", check.REVIEW] and "has no release of" in out, out
+
+
 def test_launcher_trusts_the_mounted_workspace() -> None:
     """bin/sdlc runs git in the runner's workspace, owned by another uid (#157)."""
     t = FakeTools()
@@ -1635,6 +1913,7 @@ def test_fetch_tree_trusts_only_the_workspace_and_keeps_git_config() -> None:
         ["git", "remote"],
         ["git", "fetch"],
         ["git", "checkout"],  # no CHANGELOG.md here, so no release_tags (a2254)
+        ["git", "rev-parse"],  # the tree the pull request's check tested (record_tested)
     ]
     for env in fetched:
         assert env["GIT_CONFIG_COUNT"] == "5"

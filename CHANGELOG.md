@@ -6,6 +6,25 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- A release no longer reruns gates that already passed on the same bytes
+  (docs/lifecycle.md, phase 0; a2335). A `version` dispatch whose
+  default-branch head has the tree its merged pull request's `sdlc / check`
+  tested and passed runs no gates, as a default-branch push already did.
+  Both now ask the tree the check actually tested, which `check` records in
+  its log on every pull request (`sdlc-tested: tree=… pr=… base=…`), not the
+  pull request head's tree: a retargeted pull request, or one tested over a
+  commit later reverted, merges a tree its gates never saw. The evidence is
+  the newest run on that head, not the newest success, and must name the
+  pull request that merged and its base. A run from before the record does
+  not qualify, and the gates run. The App's
+  `ashigaru/release-X.Y.Z` pull request runs only the version and changelog
+  checks when its head is one commit on its base whose tree is exactly
+  `release_edits` applied to that base, file for file by blob id, and that
+  base's own pull request passed `check` on its tree. Anything else, a
+  hand-made release branch, a moved base or one byte more, runs every gate.
+
 ## [0.28.0] - 2026-12-04
 
 ### Added

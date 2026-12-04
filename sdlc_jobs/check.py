@@ -26,8 +26,12 @@ code is never published. A `promote_tag` dispatch plans it for that tag's commit
 this job gates in place of the default branch's head (sdlc_jobs/_tagged.py). A pull
 request runs the container gates only when it changes a Containerfile or a lockfile
 (IMAGE_INPUTS); its other changes wait for the release build. A default-branch push
-whose tree is the tree its merged pull request passed `check` on runs no gates: they
-already judged these exact bytes.
+whose tree is the tree its merged pull request's newest `check` passed on, as that
+check recorded it (`record_tested`), runs no gates: they already judged these exact
+bytes. Nor does a `version` dispatch on such a head, the
+release cut. The App's release pull request whose tree is exactly `release_edits` on
+such a commit (`_prs.release_of`) runs only the version and changelog checks: the
+release's own edits are what they judge, and the gates judged the rest.
 
 An exit that is not a verdict (the launcher's 2 or 3, an unreadable digest, an API
 that refused) is a 2. A 3 is "CI will judge it", and here we are CI.
@@ -77,7 +81,16 @@ from sdlc_jobs._core import (
     workspace,
 )
 from sdlc_jobs._prs import CHECK_JOB as REQUIRED_CHECK
-from sdlc_jobs._prs import merged_head, pr_job, pulls_of, tree_of
+from sdlc_jobs._prs import (
+    TREE,
+    merged_pull,
+    newest_job,
+    pulls_of,
+    release_of,
+    tested_by,
+    tested_line,
+    tree_of,
+)
 from sdlc_jobs._tools import git_env, safe_directory
 
 SDLC = "sdlc"  # this image's own in-image half, found on PATH
@@ -178,20 +191,21 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         if landed:
             failed_tail(root, [], ["changelog"])
         return FOUND if landed else CLEAN
-    skip: tuple[str, ...] = ()
-    if event_name == "pull_request":
-        extra = pr_build_paths(image_settings(root, repo))
-        if not touches_image(tools, env, repo, event, extra):
-            skip = CONTAINER_GATES
+    if is_release_dispatch(event_name, event, env, tag) and gated_on_pr(tools, env, repo):
+        # `dispatch_refused` already asked the release's own questions of this tree.
+        return CLEAN
+    reused, skip = pr_gates(tools, env, root, event_name, event)
     base = diff_base(tools, env, root, event_name, event)
     frozen = landed or (
         event_name == "pull_request"
         and frozen_refusal(pr_refrozen(tools, env, root, base), "this pull request")
     )
     drifted = event_name == "pull_request" and version_refused(root)
-    stale = event_name in ("pull_request", "push") and bootstrap_refused(root)
-    gate_rc = gates(tools, env, root, skip=skip, base=base)
-    review_rc = review(tools, env, root)
+    stale = event_name in ("pull_request", "push") and not reused and bootstrap_refused(root)
+    gate_rc = review_rc = CLEAN
+    if not reused:
+        gate_rc = gates(tools, env, root, skip=skip, base=base)
+        review_rc = review(tools, env, root)
     rc = max(gate_rc, review_rc)
     if frozen or drifted or stale:
         rc = max(rc, FOUND)
@@ -298,6 +312,19 @@ def is_bare_dispatch(event_name: str, event: Mapping[str, Any], env: Mapping[str
         and env.get("GITHUB_REF")
         == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
         and not str((event.get("inputs") or {}).get("version") or "").strip()
+    )
+
+
+def is_release_dispatch(
+    event_name: str, event: Mapping[str, Any], env: Mapping[str, str], tag: str | None
+) -> bool:
+    """Whether this is a dispatch from the default branch that names a `version`."""
+    return (
+        event_name == "workflow_dispatch"
+        and tag is None
+        and env.get("GITHUB_REF")
+        == f"refs/heads/{(event.get('repository') or {}).get('default_branch', '')}"
+        and bool(str((event.get("inputs") or {}).get("version") or "").strip())
     )
 
 
@@ -739,24 +766,99 @@ def review(tools: Tools, env: Mapping[str, str], root: Path) -> int:
     return proc.returncode if proc.returncode in (CLEAN, FOUND) else CANNOT_RUN
 
 
-def gated_on_pr(tools: Tools, env: Mapping[str, str], repo: str) -> bool:
-    """Did the pull request this push merges pass `check` on this very tree?
+def gated_on_pr(tools: Tools, env: Mapping[str, str], repo: str, sha: str | None = None) -> bool:
+    """Did the pull request that merged `sha` pass `check` on this very tree?
 
-    Its head's tree must be this commit's tree, so the gates judged these exact files,
-    and the pass must be a job GitHub ran from ci.yml (sdlc_jobs/_prs.pr_job), not
-    a check run anything could post. Anything less and the push runs the gates itself.
-    Main's code scanning is then the pull request's: no SARIF is uploaded from here.
+    `sha` is this run's commit unless named: a push's, or a release dispatch's
+    default-branch head. The newest ci.yml run on its merged pull request's head
+    must have passed `check` (`_prs.newest_job`), and that job's log must name,
+    once, this commit's tree as the tree it checked out, for that pull request
+    and its base (`record_tested`). The head's own tree is not the question: a
+    pull request's run tests the merge with its base as the base then stood, so
+    a retargeted pull request, or one tested over a commit later reverted, merges
+    a tree its gates never saw. Anything less and the run gates itself. Main's
+    code scanning is then the pull request's: no SARIF is uploaded from here.
     """
-    sha = env.get("GITHUB_SHA", "")
-    head = merged_head(tools, env, repo, sha)
-    if head is None:
+    sha = sha or env.get("GITHUB_SHA", "")
+    pull = merged_pull(tools, env, repo, sha)
+    if pull is None:
         return False
-    if tree_of(tools, env, repo, head) != tree_of(tools, env, repo, sha):
-        print("the merged pull request was checked on another tree: gating")
+    head = str(pull["head"]["sha"])
+    job = newest_job(tools, env, repo, head, REQUIRED_CHECK)
+    if job is None or job.get("conclusion") != "success":
+        print(f"gates: the newest check of the pull request at {head} did not pass: gating")
         return False
-    if pr_job(tools, env, repo, head, REQUIRED_CHECK) is None:
+    base = str((pull.get("base") or {}).get("ref") or "")
+    want = tested_line(tree_of(tools, env, repo, sha), pull.get("number"), base)
+    if tested_by(tools, env, repo, job) != want:
+        print("gates: the pull request's check did not record testing this tree: gating")
         return False
-    print(f"gates: passed on the pull request at {head}, the same tree; not rerun")
+    print(f"gates: passed on pull request #{pull.get('number')}, which tested this tree; not rerun")
+    return True
+
+
+def record_tested(tools: Tools, env: Mapping[str, str], root: Path, event: Mapping) -> None:
+    """Print the tree this pull request's run checked out, for `gated_on_pr` to read back.
+
+    It is the merge of the head with the base as it stood, not the head's tree.
+    """
+    pull = event.get("pull_request") or {}
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    tree = must(tools, ["git", "rev-parse", "HEAD^{tree}"], cwd=str(root), env=genv).strip()
+    if not TREE.fullmatch(tree):
+        cannot(f"the checkout's tree {tree!r} is not a tree id")
+    base = str((pull.get("base") or {}).get("ref") or "")
+    print(tested_line(tree, pull.get("number"), base), flush=True)
+
+
+def pr_gates(
+    tools: Tools, env: Mapping[str, str], root: Path, event_name: str, event: dict
+) -> tuple[bool, tuple[str, ...]]:
+    """Whether this run is a release pull request the gates spare, and the gates it skips.
+
+    A pull request runs the container gates only when it changes an image input.
+    """
+    if event_name != "pull_request":
+        return False, ()
+    record_tested(tools, env, root, event)
+    repo = env.get("GITHUB_REPOSITORY", "")
+    if release_reused(tools, env, repo, event):
+        return True, ()
+    extra = pr_build_paths(image_settings(root, repo))
+    return False, (() if touches_image(tools, env, repo, event, extra) else CONTAINER_GATES)
+
+
+def release_reused(
+    tools: Tools, env: Mapping[str, str], repo: str, event: Mapping[str, Any]
+) -> bool:
+    """Is this pull request the App's release of a commit whose tree `check` passed?
+
+    Its head branch is `ashigaru/release-X.Y.Z` in this repo, its head's tree is
+    exactly the release of X.Y.Z on its parent (`_prs.release_of`), that parent is
+    the base this run merged into, so the checkout is that same tree, and the
+    parent's merged pull request passed `check` on the parent's tree. Then the
+    gates already judged every byte but the release's own edits.
+    """
+    pull = event.get("pull_request") or {}
+    head = pull.get("head") or {}
+    ref, sha = str(head.get("ref") or ""), str(head.get("sha") or "")
+    version = ref.removeprefix(RELEASE_REF)
+    if not (
+        ref.startswith(RELEASE_REF)
+        and SEMVER.fullmatch(version)
+        and (head.get("repo") or {}).get("full_name") == repo
+        and TREE.fullmatch(sha)
+    ):
+        return False
+    parent = release_of(tools, env, repo, sha, version)
+    if parent is None:
+        return False
+    if parent != str((pull.get("base") or {}).get("sha") or ""):
+        print(f"gates: the base moved past {parent}, the release's parent: gating")
+        return False
+    if not gated_on_pr(tools, env, repo, parent):
+        return False
+    print(f"gates: the release of {version} on {parent}; only version and changelog are checked")
     return True
 
 
