@@ -570,6 +570,7 @@ RESERVED = (
     "scan-rootfs",
     "npm-install",
     "egress-refused",
+    "life-mounts",
 )
 
 
@@ -4238,11 +4239,11 @@ TOOL_COMMANDS = {
 
 
 def t_life(argv: list[str]) -> int:
-    """`sdlc life <command> [args]`: a lifecycle command's in-image half,
-    sdlc_jobs/life/<command>.py (docs/lifecycle.md)."""
-    if not argv or not JOB_NAME.fullmatch(argv[0]):
-        cannot("life needs a lifecycle command, as: sdlc life test map")
-    return int(job_module(f"life.{argv[0]}").main(argv[1:]))
+    """`life <command> [args]` and `life-mounts <command>`: a lifecycle command's
+    in-image half, sdlc_jobs/life/<command>.py, through sdlc_jobs.life.dispatch
+    (docs/lifecycle.md)."""
+    job_module("life")  # puts sdlc_jobs on the path, as a job finds it
+    return int(importlib.import_module("sdlc_jobs.life").dispatch(argv))
 
 
 def main() -> int:
@@ -4279,7 +4280,8 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         # A lifecycle command parses its own arguments, so it is not main()'s.
-        sys.exit(t_life(sys.argv[2:]) if sys.argv[1:2] == ["life"] else main())
+        life = sys.argv[1:2] in (["life"], ["life-mounts"])
+        sys.exit(t_life(sys.argv[1:]) if life else main())
     except CannotRunError as exc:
         print(f"GATE CANNOT RUN: {exc}", file=sys.stderr)
         sys.exit(CANNOT_RUN)

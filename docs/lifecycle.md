@@ -132,6 +132,11 @@ queue = "Deploy"
 [host.web]                      # the name [tool.sdlc.deploy] uses
 ssh = "deploy@web.example.org"  # an ssh_config alias works too
 srv = "/srv"                    # where the host's config record lives
+
+[secrets]                       # where this machine's secret store decrypts each
+github = "/run/user/1000/sdlc/github"
+desk = "/run/user/1000/sdlc/desk"
+rt = "/run/user/1000/sdlc/rt"
 ```
 
 A repo names a host by its role (`host = "web"`), the file maps the role to a

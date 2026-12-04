@@ -614,9 +614,9 @@ for gha in true ''; do
   check "  and nothing is attested" [ "$(n_log ' attest --yes ')" -eq 0 ]
 done
 
-printf '\n%s\n' '-- sign release: a scripts/hotfix.sh build (#275)'
-# What hotfix.sh's image step stamps: no run id, its own attempt, no workflow.
-HF=https://github.com/crunchtools/sdlc/blob/$REV/scripts/hotfix.sh
+printf '\n%s\n' '-- sign release: a scripts/break-glass.sh build (#275)'
+# What break-glass.sh's image step stamps: no run id, its own attempt, no workflow.
+HF=https://github.com/crunchtools/sdlc/blob/$REV/scripts/break-glass.sh
 hf_labels() { labels_json "https://github.com/crunchtools/sdlc/actions/runs//attempts/$1" ''; }
 hf_setup() { rel_setup; setrecord "$A@$D1" "$(hf_labels 42)"; setrecord "$B@$DB" "$(hf_labels 42)"; }
 # shellcheck disable=SC2086
@@ -626,10 +626,10 @@ mv_any=$(first '^skopeo copy'); at_p=$(first " attest --yes .*--type slsaprovena
 if [ "$RC" -eq 0 ] && has_att "$A@$D1" slsaprovenance1 && has_att "$B@$DB" slsaprovenance1 \
    && [ -n "$at_p" ] && [ -n "$mv_any" ] && [ "$at_p" -lt "$mv_any" ] \
    && [ "$(printf '%s' "$OUT" | grep -cF "provenance: $HF#attempt-42")" -eq 2 ]; then
-  ok "hotfix: this run's own build gets provenance naming hotfix.sh at the commit, before any tag moves"
+  ok "hotfix: this run's own build gets provenance naming break-glass.sh at the commit, before any tag moves"
 else bad "hotfix provenance: exit $RC"; dump; fi
 for change in GITHUB_RUN_ATTEMPT=43 GITHUB_RUN_ATTEMPT= GITHUB_RUN_ID=7 GITHUB_REF=refs/pull/1/merge \
-    "SDLC_LOCAL_BUILDER=${HF%/"$REV"/*}/main/scripts/hotfix.sh" \
+    "SDLC_LOCAL_BUILDER=${HF%/"$REV"/*}/main/scripts/break-glass.sh" \
     "SDLC_LOCAL_BUILDER=$(printf '%s' "$HF" | sed "s/$REV/$(printf '%040d' 0)/")" \
     "SDLC_LOCAL_BUILDER=${HF%/*}/local-release.sh" SDLC_LOCAL_BUILDER=; do
   hf_setup; hf "$change"

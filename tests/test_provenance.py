@@ -107,7 +107,9 @@ def run(
         return proc.returncode, proc.stderr, written
 
 
-HF_BUILDER = f"https://github.com/{REPO}/blob/{COMMIT}/scripts/hotfix.sh"
+HF_BUILDER = f"https://github.com/{REPO}/blob/{COMMIT}/scripts/break-glass.sh"
+# Releases cut before the rename name scripts/hotfix.sh at their commit.
+HF_OLD_BUILDER = HF_BUILDER.replace("break-glass.sh", "hotfix.sh")
 HF_RUN = f"https://github.com/{REPO}/actions/runs//attempts/42"
 HF_ENV = {
     "SDLC_LOCAL_BUILDER": HF_BUILDER,
@@ -116,14 +118,14 @@ HF_ENV = {
 }
 HF_LABELS = with_labels(run=HF_RUN, builder="", workflow="")
 
-# hotfix.sh is no workflow: its own build type, naming the script at its commit.
+# break-glass.sh is no workflow: its own build type, naming the script at its commit.
 HF_EXPECTED = {
     "buildDefinition": {
         "buildType": "https://crunchtools.com/sdlc/buildtypes/hotfix/v1",
         "externalParameters": {
             "script": {
                 "repository": f"https://github.com/{REPO}",
-                "path": "scripts/hotfix.sh",
+                "path": "scripts/break-glass.sh",
                 "commit": COMMIT,
                 "ref": "refs/tags/v1.2.3",
             }
@@ -166,7 +168,7 @@ HF_REFUSALS = [
     (
         "hotfix: builder names scripts/local-release.sh",
         HF_LABELS,
-        hf_env(SDLC_LOCAL_BUILDER=HF_BUILDER.replace("hotfix.sh", "local-release.sh")),
+        hf_env(SDLC_LOCAL_BUILDER=HF_BUILDER.replace("break-glass.sh", "local-release.sh")),
         COMMIT,
     ),
     ("hotfix: GITHUB_RUN_ID set", HF_LABELS, hf_env(GITHUB_RUN_ID="9"), COMMIT),
@@ -193,7 +195,7 @@ HF_REFUSALS = [
     ),
     *[
         (
-            f"hotfix: builder has {name} after hotfix.sh",
+            f"hotfix: builder has {name} after break-glass.sh",
             HF_LABELS,
             hf_env(SDLC_LOCAL_BUILDER=HF_BUILDER + suffix),
             COMMIT,
@@ -371,6 +373,15 @@ def main() -> int:
         code, err, written = run(inspect(labels), extra_env=env, commit=commit)
         ok = code == 0 and written is None and "::warning::" in err
         failed += check(f"refused: {name}", ok, f"exit {code}, file {written is not None}, {err!r}")
+
+    old_env = {**HF_ENV, "SDLC_LOCAL_BUILDER": HF_OLD_BUILDER}
+    code, _, written = run(inspect(HF_LABELS), extra_env=old_env, commit=COMMIT)
+    old_expected = json.loads(json.dumps(HF_EXPECTED).replace("break-glass.sh", "hotfix.sh"))
+    failed += check(
+        "a record from before the rename (builder hotfix.sh) still verifies",
+        code == 0 and written == old_expected,
+        repr(written),
+    )
 
     code, _, written = run(inspect(VALID), extra_env=HF_ENV, commit=COMMIT)
     failed += check(

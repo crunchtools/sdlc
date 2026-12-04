@@ -72,7 +72,7 @@ tree_version() {
 # ------------------------------------------------------------- building/testing
 
 SHELL_FILES='bin/sdlc bin/sdlc-bootstrap boot/sdlc scripts/self.sh scripts/release-version.sh
-  scripts/hotfix.sh scripts/revision-of.sh scripts/sign-digest.sh scripts/attest-digest.sh
+  scripts/break-glass.sh scripts/revision-of.sh scripts/sign-digest.sh scripts/attest-digest.sh
   scripts/mirror-parent.sh tests/test_mirror_parent.sh tests/contract.sh
   tests/test_host_contract.sh tests/test_container_stack.sh tests/test_node_stack.sh
   tests/test_bootc_stack.sh tests/test_docs_stack.sh tests/test_revision_of.sh
@@ -457,7 +457,7 @@ LAST_UNATTESTED=0.18.0
 
 # The SLSA v1 predicate of $1@$2 into $work/rec/<name>.json, unless it already
 # carries one (a re-run). Before anything is signed, so a digest with no build
-# record, from ci.yml or from this very hotfix.sh run, is refused with nothing
+# record, from ci.yml or from this very break-glass.sh run, is refused with nothing
 # signed (#275); only $3 = unattested, a rollback to $LAST_UNATTESTED or older,
 # goes without. provenance.py parses the image and never sees the key.
 build_record() {
@@ -468,7 +468,7 @@ build_record() {
     return
   fi
   skopeo inspect --authfile "$AUTH" "docker://$1@$2" > "$work/inspect.json" || die "cannot inspect $1@$2"
-  # --commit is the tree this step runs from, which a hotfix.sh build must be.
+  # --commit is the tree this step runs from, which a break-glass.sh build must be.
   env -u SDLC_KEY -u SDLC_KEY_PASSWORD python3 -I "$here/scripts/provenance.py" \
     --repo crunchtools/sdlc --commit "$(git -C "$here" rev-parse HEAD)" \
     --out "$_rec" < "$work/inspect.json" \

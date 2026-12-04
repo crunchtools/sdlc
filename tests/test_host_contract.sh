@@ -139,6 +139,14 @@ case " \$* " in
   # Removing the container ends an exec hung inside it.
   *" rm -f "*) rm -f "$SHIM/hanging"; exit 0 ;;
 esac
+# life-mounts COMMAND: the credentials the image names for a lifecycle
+# command, as \$SHIM/life-mounts lists them, or its failure.
+case " \$* " in
+  *" life-mounts "*)
+    [ ! -f "$SHIM/life-mounts-rc" ] || exit "\$(cat "$SHIM/life-mounts-rc")"
+    cat "$SHIM/life-mounts" 2>/dev/null
+    exit 0 ;;
+esac
 # sdlc launcher REF: print this repo's launcher with the ref written in, as
 # the image does -- or fail, or print nothing, as $SHIM/launchcase says.
 case " \$* " in
@@ -2147,6 +2155,95 @@ printf 'true\n' > "$SHIM/apparmor"
 nnp_sites on
 rm -f "$SHIM/apparmor"
 nnp_sites off
+
+printf '\n== lifecycle commands: the hosts file and the credentials\n\n'
+
+# The image names, in `life-mounts`, which of the machine's credential files a
+# command may have; the launcher mounts each one that exists read-only at
+# /run/secrets/<name>, and never puts one in the environment or an argv.
+LIFE_CFG="$RUN/xdg"
+LIFE_SECRETS="$RUN/secrets"
+mkdir -p "$LIFE_CFG/sdlc" "$LIFE_SECRETS"
+printf 'life-token-value\n' > "$LIFE_SECRETS/github"
+printf '[desk]\nurl = "https://desk.example.org"\n' > "$LIFE_CFG/sdlc/hosts.toml"
+chmod 600 "$LIFE_CFG/sdlc/hosts.toml"
+life() { PATH="$SHIM" XDG_CONFIG_HOME="$LIFE_CFG" sh bin/sdlc "$@" > "$RUN/out" 2>&1; }
+
+printf 'github\t%s\ndesk\t%s\n' "$LIFE_SECRETS/github" "$LIFE_SECRETS/desk" > "$SHIM/life-mounts"
+log_mark
+life release --until pr && rc=0 || rc=$?
+log_since
+_run=$(grep -- ' life release ' "$RUN/podman.log" || :)
+_ask=$(grep -- ' life-mounts release$' "$RUN/podman.log" || :)
+case "$rc:$_ask" in
+  0:*"-v $LIFE_CFG/sdlc/hosts.toml:/run/sdlc/hosts.toml:ro,z "*) ok "the image is asked which credentials release may have, with the hosts file read-only" ;;
+  *) bad "release did not ask life-mounts (exit $rc): $_ask" ;;
+esac
+case "$_run" in
+  *"-v $LIFE_SECRETS/github:/run/secrets/github:ro,z "*" life release --until pr") ;;
+  *) _run="BAD $_run" ;;
+esac
+case "$_run" in
+  "BAD "*) bad "release's run does not mount github read-only: $_run" ;;
+  *"-v $LIFE_CFG/sdlc/hosts.toml:/run/sdlc/hosts.toml:ro,z "*)
+    ok "a named credential that exists is mounted read-only at /run/secrets/<name>, beside the hosts file" ;;
+  *) bad "release's run does not mount the hosts file read-only: $_run" ;;
+esac
+case "$_run" in
+  *"/run/secrets/desk"*) bad "a named credential with no file was mounted: $_run" ;;
+  *) ok "a named credential with no file behind it is not mounted" ;;
+esac
+case "$_run" in
+  *":/run/sdlc/journal:rw,z "*) ok "the journal directory is mounted" ;;
+  *) bad "the journal directory is not mounted: $_run" ;;
+esac
+if [ -d "$(git rev-parse --git-path sdlc/life)" ]; then
+  ok "the journal directory is made under the git directory"
+else
+  bad "no <git-dir>/sdlc/life after a lifecycle command"
+fi
+if grep -q 'life-token-value' "$RUN/podman.log"; then
+  bad "a credential's value reached podman's argv"
+else
+  ok "no credential's value is ever in podman's argv"
+fi
+
+for case_ in 'colon:github	/tmp/a:b' 'comma:github	/tmp/a,ro' 'dotdot:github	/tmp/../etc/shadow' \
+             'relative:github	tmp/x' 'unknown:aws	/tmp/x'; do
+  name=${case_%%:*}; printf '%s\n' "${case_#*:}" > "$SHIM/life-mounts"
+  log_mark
+  life release && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 2 ] && ! grep -q -- ' life release' "$RUN/podman.log"; then
+    ok "a $name credential line is refused (exit 2) before the command runs"
+  else
+    bad "a $name credential line was not refused before running (exit $rc)"
+  fi
+done
+
+printf '2\n' > "$SHIM/life-mounts-rc"
+log_mark
+life deploy && rc=0 || rc=$?
+log_since
+rm -f "$SHIM/life-mounts-rc"
+if [ "$rc" -eq 2 ] && ! grep -q -- ' life deploy' "$RUN/podman.log"; then
+  ok "a hosts file the image cannot trust is a 2, and nothing runs"
+else
+  bad "an untrusted hosts file did not stop the command (exit $rc)"
+fi
+
+rm -f "$LIFE_CFG/sdlc/hosts.toml"
+for cmd in hotfix release deploy; do
+  log_mark
+  life "$cmd" --until x && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -eq 0 ] && grep -q -- " life $cmd --until x\$" "$RUN/podman.log" \
+     && ! grep -q -- 'life-mounts\|/run/secrets/\|hosts.toml' "$RUN/podman.log"; then
+    ok "with no hosts file, $cmd runs in the image with no credentials and no hosts file"
+  else
+    bad "with no hosts file, $cmd did not run cleanly in the image (exit $rc): $(cat "$RUN/podman.log")"
+  fi
+done
 
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then

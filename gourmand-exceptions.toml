@@ -478,3 +478,49 @@ justification = """
   line, call or identifier: the match is nine guards, assignments and \
   returns of similar length, the shape of most short functions here.
 """
+
+[[exceptions]]
+check = "CH001-absolute_paths"
+path = "sdlc_jobs/life/_mounts.py"
+classification = "by_design"
+justification = """
+  HOSTS, JOURNAL and SECRETS are the mount points bin/sdlc's run_life creates \
+  in the container for a lifecycle command, the same on every machine, as \
+  sdlc names /repo and /cache. Nothing here guesses at a host path: what \
+  varies by machine comes from the hosts file, and tests point the readers \
+  at temporary paths.
+"""
+
+[[exceptions]]
+check = "DC004-dead_structs"
+path = "sdlc_jobs/life/_runner.py"
+classification = "by_design"
+justification = """
+  Step is the unit every lifecycle command is built from (docs/lifecycle.md, \
+  build plan phase 1, the skeleton). The commands that construct it, release, \
+  deploy and hotfix, are phases 4 to 7, each its own pull request; until the \
+  first lands only tests/test_life.py builds one. Remove this exception with \
+  sdlc_jobs/life/release.py.
+"""
+
+[[exceptions]]
+check = "DC004-dead_structs"
+path = "sdlc_jobs/life/_journal.py"
+classification = "by_design"
+justification = """
+  Journal is built by _runner.main, which every lifecycle command's main \
+  calls; the first such command is phase 4 of docs/lifecycle.md's build plan, \
+  its own pull request. Until it lands only tests/test_life.py reaches it. \
+  Remove this exception with sdlc_jobs/life/release.py.
+"""
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/_relock.py"
+classification = "gourmand_bug"
+justification = """
+  _relock's shim and lock_beside (run uv in a sibling container and take \
+  back its lock) and life/_hosts.load (read and check the hosts file) share \
+  no line, call or identifier; the match is a silhouette of guards that each \
+  end in a raise or return, as the other CH012 exceptions here record.
+"""

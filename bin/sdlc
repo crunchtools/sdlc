@@ -2168,6 +2168,47 @@ refuse_vibe_push() {
   return 0
 }
 
+# ------------------------------------------------------------------ lifecycle
+#
+# hotfix, release and deploy (docs/lifecycle.md) run in the image as `sdlc life
+# <command>`; test and vibe have host halves of their own above. The host's part is what only the host has: the
+# machine's hosts file, mounted read-only at /run/sdlc/hosts.toml; the journal
+# directory, <git-dir>/sdlc/life, at /run/sdlc/journal; and the credentials.
+#
+# Credentials are files, never environment variables or argv (constitution
+# P1). The image reads the hosts file and answers `life-mounts <command>` with
+# `name TAB path` for each credential that command may have, as `plan` names
+# the steps this script runs; this mounts each one that exists, read-only, at
+# /run/secrets/<name>, and nothing else. A name or path outside the shape is
+# refused before podman runs. One the step needs that is not mounted is the
+# image's 2, naming it.
+LIFE_HOSTS=${XDG_CONFIG_HOME:-$HOME/.config}/sdlc/hosts.toml
+
+run_life() {           # command [args] -> the command's own 0, 1 or 2
+  _lcmd=$1; shift
+  set -- "$IMAGE" life "$_lcmd" "$@"
+  _ljournal=$(git rev-parse --git-path sdlc/life 2>/dev/null) || _ljournal=
+  case $_ljournal in ''|/*) ;; *) _ljournal="$REPO/$_ljournal" ;; esac
+  if [ -n "$_ljournal" ] && mkdir -p "$_ljournal" 2>/dev/null; then
+    set -- -v "$_ljournal:/run/sdlc/journal:rw,z" "$@"
+  fi
+  [ -f "$LIFE_HOSTS" ] || { run_in_image ro nostdin "$@"; return; }
+  _lmounts=$(run_in_image ro nostdin -v "$LIFE_HOSTS:/run/sdlc/hosts.toml:ro,z" \
+    "$IMAGE" life-mounts "$_lcmd") || die "could not read $LIFE_HOSTS; nothing was run"
+  while IFS= read -r _lline; do
+    [ -n "$_lline" ] || continue
+    _lname=${_lline%%"$TAB"*}; _lpath=${_lline#*"$TAB"}
+    case $_lname in github|desk|rt) ;; *) die "the image named a credential sdlc does not know: $_lname" ;; esac
+    case $_lpath in
+      /*[!A-Za-z0-9/._@+-]*|*/../*|*/..|[!/]*) die "the path for the $_lname credential is not one sdlc mounts: $_lpath" ;;
+    esac
+    if [ -f "$_lpath" ]; then set -- -v "$_lpath:/run/secrets/$_lname:ro,z" "$@"; fi
+  done <<EOF
+$_lmounts
+EOF
+  run_in_image ro nostdin -v "$LIFE_HOSTS:/run/sdlc/hosts.toml:ro,z" "$@"
+}
+
 # ---------------------------------------------------------------------- dispatch
 
 # The one writable path the check job's uploader reads is for `sarif` alone.
@@ -2190,6 +2231,7 @@ case "${1:---help}" in
     [ -n "$STATE_HINT" ] || STATE_HINT='<git-dir>/sdlc'
     cat <<EOF
 usage: $ME commit | push | ci | sarif | test | <check> | tiers | stacks | list | versions | codeql-baseline
+       $ME hotfix | release | deploy [args]   (docs/lifecycle.md)
 
   commit            the pre-commit hook: seconds, offline, free
   push              the pre-push hook: every verdict, no container builds
@@ -2329,6 +2371,7 @@ EOF_PLAN
     exit "$_t_rc"
     ;;
   vibe)                shift; vibe_main "$@" ;;
+  hotfix|release|deploy) _target=$1; shift; run_life "$_target" "$@" ;;
   *)
     _target=$1
     shift

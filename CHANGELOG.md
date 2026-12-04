@@ -25,6 +25,26 @@ All notable changes to this project are documented here, following
   base's own pull request passed `check` on its tree. Anything else, a
   hand-made release branch, a moved base or one byte more, runs every gate.
 
+- The lifecycle commands' skeleton (docs/lifecycle.md, phase 1, a2337).
+  `sdlc hotfix`, `release` and `deploy` now reach the image as
+  `sdlc life <command>`, as `test` and `vibe` do, each one a 2 saying "not
+  built yet" until its phase lands. `sdlc_jobs/life/` holds what they share: a runner of idempotent steps
+  with `--until` (stop on purpose, exit 0) and `--resume owner/repo#N`, a
+  STOPPED message that ends with the command that resumes it, and the gates'
+  exit contract (a wait that runs out is a 2, and a 1 never hides a 2); the
+  reader for the machine's `~/.config/sdlc/hosts.toml`, which must be mode
+  0600 and whose every value is checked for shape; and a journal at
+  `<git-dir>/sdlc/life/`. Credentials stay files: the image names which of the
+  hosts file's `[secrets]` a command may have, and the launcher mounts each
+  one read-only at `/run/secrets/<name>`, never in the environment or argv.
+
+### Changed
+
+- `scripts/hotfix.sh`, sdlc's own release from a host when the pipeline is
+  broken, is now `scripts/break-glass.sh`, so it is never confused with the
+  coming `sdlc hotfix` (a2337). Provenance still verifies a release the old
+  name built, under the same build type.
+
 ## [0.28.0] - 2026-12-04
 
 ### Added

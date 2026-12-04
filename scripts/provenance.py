@@ -15,9 +15,9 @@ workflow; sdlc hand-rolls its own, so the builder is this repo's ci.yml.
 scripts/self.sh's sign step calls it (#266); it moved from container.yml
 (retired, a1790) to ci.yml with the build.
 
-scripts/hotfix.sh builds outside Actions, so its image records no run. As
+scripts/break-glass.sh builds outside Actions, so its image records no run. As
 promote's local_provenance trusts scripts/local-release.sh, this trusts a build
-hotfix.sh names itself as (SDLC_LOCAL_BUILDER, pinned to the commit it released),
+break-glass.sh names itself as (SDLC_LOCAL_BUILDER, pinned to the commit it released),
 with an attempt unique to that invocation and no run id, and only from the sign
 step of that same invocation: the image's run label must name this very attempt
 (#275).
@@ -46,11 +46,13 @@ COMMIT = re.compile(r"^[0-9a-f]{40}$")
 # other ref (a pull request's merge ref, a dispatched branch) is not one.
 RELEASED_REF = re.compile(r"^(refs/heads/main|refs/tags/v[^/]+)$")
 BUILD_TYPE = "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1"
-# hotfix.sh is no workflow: its builds say so, with a build type of their own.
+# break-glass.sh is no workflow: its builds say so, with a build type of their own.
 HOTFIX_BUILD_TYPE = "https://crunchtools.com/sdlc/buildtypes/hotfix/v1"
-HOTFIX = "scripts/hotfix.sh"
+# Releases cut before the rename name scripts/hotfix.sh at their commit, and still verify.
 LOCAL_RUN = "https://github.com/{repo}/actions/runs//attempts/{attempt}"
-LOCAL_BUILDER = r"https://github\.com/{repo}/blob/([0-9a-f]{{40}})/scripts/hotfix\.sh"
+LOCAL_BUILDER = (
+    r"https://github\.com/{repo}/blob/([0-9a-f]{{40}})/(scripts/(?:hotfix|break-glass)\.sh)"
+)
 ATTEMPT = re.compile(r"[0-9]+")
 
 
@@ -95,9 +97,9 @@ def provenance(labels: dict[str, str], repo: str) -> dict | None:
 def local_provenance(
     labels: dict[str, str], repo: str, env: dict[str, str], commit: str
 ) -> dict | None:
-    """The predicate for a build scripts/hotfix.sh ran, None for any other.
+    """The predicate for a build scripts/break-glass.sh ran, None for any other.
 
-    hotfix.sh runs self.sh's image and sign in one invocation, with one
+    break-glass.sh runs self.sh's image and sign in one invocation, with one
     GITHUB_RUN_ATTEMPT unique to it and no GITHUB_RUN_ID, which image wrote into
     the run label; it releases the tree it runs from, so its builder names
     `commit`, the tree sign runs from, and so does every built label.
@@ -108,7 +110,7 @@ def local_provenance(
     # fullmatch: `$` would also take a trailing newline.
     pinned = re.fullmatch(LOCAL_BUILDER.format(repo=re.escape(repo)), builder)
     run_label, builder_label, workflow_label, built = recorded(labels)
-    # The image names no builder of its own: hotfix.sh's is in the environment.
+    # The image names no builder of its own: break-glass.sh's is in the environment.
     this_run = ATTEMPT.fullmatch(attempt) and not env.get("GITHUB_RUN_ID")
     honest = (
         pinned
@@ -119,10 +121,10 @@ def local_provenance(
         and COMMIT.fullmatch(commit)
         and pinned.group(1) == built == labels.get(REVISION) == commit
     )
-    if not honest:
+    if pinned is None or not honest:
         return None
     source = f"https://github.com/{repo}"
-    script = {"repository": source, "path": HOTFIX, "commit": commit, "ref": ref}
+    script = {"repository": source, "path": pinned.group(2), "commit": commit, "ref": ref}
     return predicate(
         HOTFIX_BUILD_TYPE, {"script": script}, commit, builder, f"{builder}#attempt-{attempt}"
     )
@@ -130,7 +132,7 @@ def local_provenance(
 
 def predicate(build_type: str, parameters: dict, commit: str, builder: str, run: str) -> dict:
     """SLSA v1 for either recorded build: `build_type` with its `parameters` (ci.yml's
-    workflow, or hotfix.sh at its commit) built `commit` of the repository the
+    workflow, or break-glass.sh at its commit) built `commit` of the repository the
     parameters name, run as `run` by `builder`."""
     source = next(iter(parameters.values()))["repository"]
     return {
@@ -147,7 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     p.add_argument("--out", required=True, help="the predicate, written only if there is one")
-    p.add_argument("--commit", default="", help="the commit the signing tree is at (hotfix.sh)")
+    p.add_argument(
+        "--commit", default="", help="the commit the signing tree is at (break-glass.sh)"
+    )
     a = p.parse_args(argv)
     if not a.repo:
         print("no --repo and no GITHUB_REPOSITORY", file=sys.stderr)
@@ -159,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     if found is None:
         print(
             f"::warning::the image records no ci.yml run of {a.repo} on main or a v* tag "
-            "at its own revision, nor this hotfix.sh run's own build (built before a997, "
+            "at its own revision, nor this break-glass.sh run's own build (built before a997, "
             "a branch build, or a base image's record); no provenance attested",
             file=sys.stderr,
         )

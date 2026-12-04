@@ -384,7 +384,7 @@ def publish(site: Site, token: str, version: str, sha: str) -> int:
     """Tag `sha` as v`version` and publish its GitHub Release, as Ashigaru does.
 
     Only the caller decides that `sha` is that release: `publish_release` from
-    the merged release pull request, `_hotfix` from the tree scripts/hotfix.sh
+    the merged release pull request, `_hotfix` from the tree scripts/break-glass.sh
     just signed.
     """
     done = site.runner(
