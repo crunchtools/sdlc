@@ -4,11 +4,11 @@
 a2371: `--source-root=.` took a gitignored 2.9 GB `build/uvcache` into
 trentina's database, and the analysis crawled at 2 of 55 queries for ten
 minutes. CI's checkout never has that directory, so neither may the local
-database. Where the image's `codeql` is on PATH a real database is built and
-its source archive read back, so this proves what CodeQL extracted, not just
-what was copied.
+database. The image's `codeql` builds a real database and its source
+archive is read back, so this proves what CodeQL extracted, not just
+what was copied. Without codeql on PATH the suite exits 2.
 
-Run: tests/test_codeql_tracked.py   (needs the image's python3, git and PyYAML)
+Run: tests/test_codeql_tracked.py   (needs the image: python3, PyYAML, git and codeql)
 """
 
 from __future__ import annotations
@@ -34,7 +34,15 @@ assert _SPEC is not None and _SPEC.loader is not None
 _SDLC = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_SDLC)
 
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
+GIT = [
+    "git",
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "init.defaultBranch=main",
+]
 
 
 def check(ok: bool, what: str) -> bool:
@@ -79,9 +87,6 @@ def export(tmp: Path) -> tuple[bool, Path]:
 
 
 def database(tmp: Path, src: Path) -> bool:
-    if shutil.which("codeql") is None:
-        print("skip no codeql on PATH; the database itself is checked in the image")
-        return True
     db = tmp / "db"
     proc = subprocess.run(
         ["codeql", "database", "create", str(db), "--language=python", f"--source-root={src}"],
@@ -127,4 +132,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The image carries codeql; without it the database check cannot run,
+    # which is a 2, never a pass.
+    if shutil.which("codeql") is None:
+        print("codeql tracked CANNOT RUN: no codeql on PATH")
+        sys.exit(2)
     sys.exit(main())
