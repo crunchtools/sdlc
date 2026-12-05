@@ -560,3 +560,36 @@ justification = """
   with write.check_plan. No line, call or identifier is shared, so there \
   is no helper to extract.
 """
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/hotfix.py"
+classification = "gourmand_bug"
+justification = """
+  limits (read [tool.sdlc.hotfix]) and guard (judge the working tree's \
+  change), and their matches in vibe and _boot, share a silhouette of \
+  checks that each end in a raise, and no line, call or identifier. Shape, \
+  not duplicated logic.
+"""
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/_disk.py"
+classification = "gourmand_bug"
+justification = """
+  disk_settings (the disk budget from the environment) is matched to \
+  life/hotfix.py's hotfix_pull (is a pull request one a hotfix opened): a \
+  run of guards that each raise, sharing no line, call or identifier.
+"""
+
+[[exceptions]]
+check = "EV010-single_use_helpers"
+path = "sdlc_jobs/gate.py"
+classification = "by_design"
+justification = """
+  _carried is one of triage's judgements ported from gatehouse's \
+  triage.yml, each kept under its own name and docstring because each was \
+  paid for by a real pull request (the module docstring lists them). It \
+  is unchanged; its one caller, findings, was split out of _triage so \
+  sdlc hotfix stops on the same findings the gate holds a PR for.
+"""

@@ -77,7 +77,7 @@ SHELL_FILES='bin/sdlc bin/sdlc-bootstrap boot/sdlc scripts/self.sh scripts/relea
   tests/test_host_contract.sh tests/test_container_stack.sh tests/test_node_stack.sh
   tests/test_bootc_stack.sh tests/test_docs_stack.sh tests/test_revision_of.sh
   tests/test_bootstrap.sh tests/test_sign_digest.sh tests/test_attest_digest.sh
-  tests/test_boot.sh tests/test_self.sh tests/test_hotfix.sh tests/test_apparmor.sh tests/test_vibe.sh
+  tests/test_boot.sh tests/test_self.sh tests/test_hotfix.sh tests/test_apparmor.sh tests/test_vibe.sh tests/test_life_hotfix.sh
   .semgrep/run-tests.sh'
 SHELLCHECK=quay.io/crunchtools/shellcheck:latest@sha256:65e4e24aa913e454914cd7588b2df676beac5ad2a9e82a8fc900e9388121a719
 # The Containerfile's syft stage, by the same digest: sign scans what it attests with it.
@@ -119,7 +119,7 @@ test_all() {
   for t in tests/test_host_contract.sh tests/test_bootstrap.sh tests/test_sign_digest.sh \
            tests/test_attest_digest.sh tests/test_provenance.py tests/test_revision_of.sh \
            tests/test_release_version.py tests/test_boot.sh tests/test_self.sh \
-           tests/test_hotfix.sh tests/test_mirror_parent.sh tests/test_vibe.sh; do
+           tests/test_hotfix.sh tests/test_mirror_parent.sh tests/test_vibe.sh tests/test_life_hotfix.sh; do
     "$t"
   done
   tests/contract.sh "$1"

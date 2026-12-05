@@ -422,20 +422,28 @@ robot's registry is one `via` line changed, and when the list is empty the
 For the one-line fix that should take minutes. It is `release` and `deploy`
 with a guard and a PR in front, nothing new.
 
-Inputs: the uncommitted change in the working tree, on the default branch;
+Inputs: the uncommitted change in the working tree, on the default branch at
+`origin`'s head (a local commit would ship unguarded, so it is refused);
 `--message "fix: ..."` (a Conventional Commit subject, `fix` or `perf`);
-`--item aN`; `--until pr|merged|released`; `--resume <owner/repo#N>`.
+`--item aN`; `--until pr|checks|merged|released`; `--resume <owner/repo#N>`.
 
 Guard, before anything is written (each a refusal, 1, that says "use the
 normal path"):
 
 - at most `[tool.sdlc.hotfix] max-lines` changed lines (default 20, ceiling
   50) in at most 3 files;
-- none of: a lockfile, `pyproject.toml`, a `Containerfile`, anything under
-  `.github/`, `.sdlc/` or `.pre-commit*`, a migration, or a repo's own
-  `[tool.sdlc.hotfix] deny` globs (which may only add to the list);
+- none of: a lockfile or other dependency manifest (`pyproject.toml`,
+  `package.json`, `go.mod`, `Cargo.toml`, `requirements*.txt`), `sdlc.toml`
+  (which holds this guard's own config, so a change never loosens its guard),
+  a `Containerfile` or `Dockerfile`, anything under `.github/`, `.sdlc/` or
+  `.pre-commit*`, a migration, or a repo's own `[tool.sdlc.hotfix] deny`
+  globs (which may only add to the list), or a submodule pointer; a rename
+  counts both paths, an untracked file counts, and a binary file, an
+  untracked one over 64 KiB, or one that is not a regular file is refused;
 - `Unreleased` already holding entries a hotfix would ship unreviewed as part
-  of its release, unless `--with-unreleased` says that is meant;
+  of its release, unless `--with-unreleased` says that is meant. Asked again
+  at the merge, of the PR's head, and of the default branch for a PR already
+  merged, because the default branch can gain entries while a hotfix waits;
 - a subject that is not `fix:` or `perf:`; a `feat` is not a hotfix.
 
 Steps:
@@ -457,7 +465,21 @@ Steps:
 
 The target is under fifteen minutes from command to running, of which the
 image build is most. `--resume` runs the same steps from the PR forward,
-skipping each one whose result exists.
+skipping each one whose result exists. Without it nothing is adopted: a branch
+that already has a PR is a refusal naming it, and the later steps take only
+the one PR whose head is this clone's HEAD, and a PR that a release tag
+already holds is never carried on. The merge needs a head that holds the
+default branch, so the squash is exactly the tree that was judged. When a
+commit or push hook refuses, fix it, commit and push through the hooks, and
+run the same command again from the hotfix's branch: the guard judges its
+commits as it judged the change, and it starts at the PR.
+
+As built, the image guards and plans (`sdlc_jobs/life/hotfix.py`: `guard`,
+`changelog`, `deploys`) and runs the PR's steps (`pr`, `checks`, `merged`);
+`bin/sdlc` makes the branch, commits and pushes through the hooks, then runs
+`sdlc release` and `sdlc deploy` from the default branch as a person would.
+A release that stops is carried on with the resume line it prints, then
+`sdlc deploy`.
 
 `hotfix` here is a new name next to an old one: sdlc's own break-glass release,
 run from a host when the pipeline itself is broken, was `scripts/hotfix.sh`.

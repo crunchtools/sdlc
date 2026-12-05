@@ -278,23 +278,34 @@ def _unanswered(comments: list[Any], commits: list[str], *, fresh: bool) -> list
     return out
 
 
-def _triage(api: Api, repo: str, pr: Mapping[str, Any]) -> list[str]:
-    """Why the head's review and findings do not clear, as a list of failures."""
+def findings(api: Api, repo: str, pr: Mapping[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """(why the head has no finished review, or ""; the required findings with no answer).
+
+    The findings are read only once the head's review finished. `sdlc hotfix`
+    asks this too, so it stops on the findings this job would hold the PR for.
+    """
     number, head = pr["number"], (pr.get("head") or {}).get("sha") or ""
     base = f"/repos/{repo}/pulls/{number}"
     reviews = api.pages(f"{base}/reviews")
     problem, fresh = _review_problem(reviews, head, release=_is_release_pr(pr, repo))
     if problem:
-        return [f"no finished Gatehouse review of {head[:7]}: {problem}"]
+        return f"no finished Gatehouse review of {head[:7]}: {problem}", []
     comments = api.pages(f"{base}/comments")
     commits = [c["sha"] for c in api.pages(f"{base}/commits")] + _carried(reviews)
-    findings = _unanswered(comments, commits, fresh=fresh)
-    for f in findings:
+    return "", _unanswered(comments, commits, fresh=fresh)
+
+
+def _triage(api: Api, repo: str, pr: Mapping[str, Any]) -> list[str]:
+    """Why the head's review and findings do not clear, as a list of failures."""
+    problem, found = findings(api, repo, pr)
+    if problem:
+        return [problem]
+    for f in found:
         print(
             f"::error file={_escape(str(f['path']), prop=True)},line={f['line']}"
             f"::Unanswered Gatehouse finding: {_escape(str(f['url']))}"
         )
-    return [f"{len(findings)} unanswered Gatehouse finding(s)"] if findings else []
+    return [f"{len(found)} unanswered Gatehouse finding(s)"] if found else []
 
 
 # --- the two events ---------------------------------------------------------

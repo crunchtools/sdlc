@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from sdlc_jobs import _bump, _prs
 from sdlc_jobs._core import (
@@ -173,6 +173,18 @@ class Asked:
     item: str | None
     includes: list[str]
     resume: str | None
+
+
+class Forge(Protocol):
+    """What the check, review and merge helpers read: GitHub, the repo, its default branch.
+
+    A Release is one; so is `sdlc hotfix`'s pull request, which waits and
+    merges the same way.
+    """
+
+    api: Api
+    repo: str
+    default: str
 
 
 @dataclass
@@ -418,7 +430,7 @@ def resuming(run: Run) -> bool:
 Need = tuple[str, int | None]
 
 
-def required(rel: Release) -> set[Need]:
+def required(rel: Forge) -> set[Need]:
     """The checks the default branch requires, by ruleset or classic protection, with their Apps."""
     branch = urllib.parse.quote(rel.default, safe="")
     needs: set[Need] = set()
@@ -439,7 +451,7 @@ def required(rel: Release) -> set[Need]:
     return needs
 
 
-def reported(rel: Release, sha: str) -> list[tuple[str, int | None, str]]:
+def reported(rel: Forge, sha: str) -> list[tuple[str, int | None, str]]:
     """(name, App, verdict) for each check run and commit status on `sha`; "pending" until done."""
     seen: list[tuple[str, int | None, str]] = []
     runs = rel.api.pages(f"/repos/{rel.repo}/commits/{sha}/check-runs?filter=latest", "check_runs")
@@ -471,7 +483,7 @@ def verdict(need: Need, seen: list[tuple[str, int | None, str]]) -> str:
     return next((v for v in states if v not in PASSING), states[0])
 
 
-def judged(rel: Release, pull: Mapping[str, Any]) -> bool | None:
+def judged(rel: Forge, pull: Mapping[str, Any], what: str = "the release PR") -> bool | None:
     """True when every required check passed on the PR's head; None while any is pending.
 
     A required check that failed is a 1 naming it.
@@ -479,14 +491,14 @@ def judged(rel: Release, pull: Mapping[str, Any]) -> bool | None:
     need = required(rel)
     if not need:
         raise RefusedError(
-            f"{rel.default} requires no checks, and release merges nothing nothing judged"
+            f"{rel.default} requires no checks, and nothing is merged that nothing judged"
         )
     seen = reported(rel, pull["head"]["sha"])
     states = {n: verdict(n, seen) for n in need}
     failed = sorted(n[0] for n, v in states.items() if v not in (*PASSING, "pending"))
     if failed:
         raise RefusedError(
-            "required checks failed on the release PR: "
+            f"required checks failed on {what}: "
             + ", ".join(failed)
             + f"\n{pull.get('html_url', '')}"
         )
@@ -717,7 +729,7 @@ def step_merged(run: Run) -> None:
     run.say(f"merged {run.resume_ref} at {head[:12]}")
 
 
-def flagged(rel: Release, pull: Mapping[str, Any]) -> None:
+def flagged(rel: Forge, pull: Mapping[str, Any]) -> None:
     """The Desk's cut refusals (ashigaru desk/cuts.py `refusal`): a draft, a flag, changes asked."""
     where = f"{rel.repo}#{pull['number']}"
     if pull.get("draft"):
@@ -779,7 +791,7 @@ def the_apps_cut(rel: Release, head: str) -> None:
         )
 
 
-def as_passed(rel: Release, number: int, head: str) -> None:
+def as_passed(rel: Forge, number: int, head: str) -> None:
     """A 1 unless the merge commit's tree is the head's that passed: nothing else came with it.
 
     The base can move between the last look and the merge; a squash over a base
