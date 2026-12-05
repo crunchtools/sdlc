@@ -153,6 +153,7 @@ class FakeTools(Tools):
         self.tag_sha: str | None = None  # the commit refs/tags/v1.2.3 names; None, no tag served
         self.registry_has: set[str] = set()  # X.Y.Z version tags the registry already holds
         self.probe_err = ""  # what a version tag's `skopeo inspect` says when it is not held
+        self.tags = ""  # what `git ls-remote --tags origin` prints; empty, no release tags
 
     def run(self, argv: list[str], **kw: Unpack[RunOptions]) -> subprocess.CompletedProcess[str]:
         done = self._answer(argv, **kw)
@@ -172,8 +173,8 @@ class FakeTools(Tools):
             return self.skopeo(argv)
         if argv[0] == "cosign":
             return cp(self.verify_rc)
-        if argv[:2] == ["git", "rev-parse"]:
-            return cp(0, TREE + "\n")
+        if argv[0] == "git":  # rev-parse names the tree, ls-remote the release tags
+            return cp(0, TREE + "\n" if argv[1] == "rev-parse" else self.tags)
         if argv[:2] == ["sdlc", "plan"]:
             rows = (self.plan or plan_text(bootc=self.bootc)).splitlines(keepends=True)
             keep = (
@@ -512,6 +513,58 @@ def test_a_local_release_build_overrides_its_parents_run_and_earns_provenance() 
     p = promote.local_provenance(job)
     assert p is not None, labels
     assert p["runDetails"]["metadata"]["invocationId"] == f"{builder}#attempt-{attempt}"
+
+
+def stamped(t: FakeTools) -> dict[str, str]:
+    """The labels the built image carries over a python:3.14 parent's, as podman merges them."""
+    argv = t.build_argv()
+    written = dict(argv[i + 1].split("=", 1) for i, word in enumerate(argv) if word == "--label")
+    return {"org.opencontainers.image.version": "3.14.10", **written}
+
+
+def test_a_release_build_is_labelled_its_version_over_the_parents() -> None:
+    """A release merge's image reads as the release, not python:3.14's 3.14.10 (a2401)."""
+    t = FakeTools()
+    plan = {"image": True, "release": {"version": "6.40.0", "publish": "", "pr": 9}}
+    rc, _ = go(t, QUAY_PARENT, extra={"SDLC_CHECK": json.dumps(plan)})
+    assert rc == 0, t.log
+    labels = stamped(t)
+    assert labels["org.opencontainers.image.version"] == "6.40.0"
+    assert labels["org.opencontainers.image.revision"] == SHA
+    assert promote.label_version(labels) == (6, 40, 0)
+    assert not any(a[:2] == ["git", "ls-remote"] for a in t.argvs)  # the plan said it
+
+
+def test_a_rebuild_is_labelled_the_release_its_commit_carries() -> None:
+    """The weekly or parent rebuild runs only on a released commit; its tag is the version."""
+    t = FakeTools()
+    t.tags = (
+        f"{'e' * 40}\trefs/tags/v6.41.0\n{SHA}\trefs/tags/v6.39.0\n{SHA}\trefs/tags/v6.40.0^{{}}\n"
+    )
+    rc, _ = go(t, QUAY_PARENT, event="schedule")
+    assert rc == 0, t.log
+    assert stamped(t)["org.opencontainers.image.version"] == "6.40.0"
+
+
+def test_a_malformed_planned_version_falls_back_to_the_commits_tag() -> None:
+    """A plan whose version is not strict SemVer names nothing; the release tag still does."""
+    for said in ("v6.40.0", 6, None):
+        t = FakeTools()
+        t.tags = f"{SHA}\trefs/tags/v6.39.0\n"
+        plan = {"image": True, "release": {"version": said}}
+        rc, _ = go(t, QUAY_PARENT, extra={"SDLC_CHECK": json.dumps(plan)})
+        assert rc == 0, t.log
+        assert stamped(t)["org.opencontainers.image.version"] == "6.39.0", said
+
+
+def test_a_build_of_no_release_blanks_the_parents_version() -> None:
+    """No release to name: the label is still written, empty, so none is inherited."""
+    t = FakeTools()
+    rc, _ = go(t, QUAY_PARENT, event="schedule")
+    assert rc == 0, t.log
+    labels = stamped(t)
+    assert labels["org.opencontainers.image.version"] == ""
+    assert promote.label_version(labels) is None
 
 
 def test_red_hat_parent_verified() -> None:
@@ -2502,6 +2555,7 @@ def test_a_promote_tag_dispatch_builds_the_tags_commit() -> None:
     probe = next(a for a in t.argvs if a[:2] == ["skopeo", "inspect"] and a[-1].endswith(":1.2.3"))
     assert probe[-1] == f"docker://{OWN}:1.2.3" and "--authfile" in probe
     assert t.argvs.index(probe) < t.argvs.index(t.build_argv())  # asked before anything is built
+    assert stamped(t)["org.opencontainers.image.version"] == "1.2.3"
 
 
 def test_a_promote_tag_already_in_the_registry_is_refused_before_a_build() -> None:

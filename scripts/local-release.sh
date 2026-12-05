@@ -328,8 +328,9 @@ registry='-e QUAY_USERNAME -e QUAY_PASSWORD'
 for name in RHSM_ACTIVATION_KEY RHSM_ORG_ID REGISTRY_REDHAT_IO_USER REGISTRY_REDHAT_IO_PASSWORD; do
   eval "[ -z \"\${$name:-}\" ]" || registry="$registry -e $name"
 done
+# The plan names the release the image is labelled; image reads nothing else of it.
 # shellcheck disable=SC2086 # names only, never values
-job image $registry
+SDLC_CHECK=$plan job image -e SDLC_CHECK $registry
 built=$(output image result)
 printf '%s' "$built" | jq -e 'type == "object"' > /dev/null || die "image named no digest"
 

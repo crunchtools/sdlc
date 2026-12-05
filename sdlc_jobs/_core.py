@@ -356,6 +356,22 @@ def fetch_tree(tools: Tools, env: Mapping[str, str], root: Path, repo: str) -> N
         must(tools, argv, cwd=str(root), env=genv)
 
 
+def release_tags_here(tools: Tools, env: Mapping[str, str], root: Path) -> list[str]:
+    """The X.Y.Z of each release tag (vX.Y.Z) naming GITHUB_SHA, newest first."""
+    sha = env.get("GITHUB_SHA", "")
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    out = must(
+        tools, ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], cwd=str(root), env=genv
+    )
+    found: set[str] = set()
+    for line in out.splitlines():
+        commit, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/tags/").removesuffix("^{}").removeprefix("v")
+        if commit == sha and SEMVER.fullmatch(name):
+            found.add(name)
+    return sorted(found, key=lambda v: tuple(map(int, v.split("."))), reverse=True)
+
+
 def tool_sdlc(root: Path) -> dict:
     """The repo's [tool.sdlc]: pyproject.toml, or sdlc.toml without one; {} for neither."""
     # sdlc.toml holds the same [tool.sdlc] tables as pyproject.toml, as `sdlc` reads it.

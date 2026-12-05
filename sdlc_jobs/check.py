@@ -75,6 +75,7 @@ from sdlc_jobs._core import (
     must,
     parse_includes,
     pr_build_paths,
+    release_tags_here,
     set_output,
     step,
     tool_sdlc,
@@ -581,16 +582,8 @@ def pages_plan(
 
 def released_here(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
     """Does a release tag (vX.Y.Z) name this very commit? A rebuild publishes only a release."""
-    sha = env.get("GITHUB_SHA", "")
-    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
-    out = must(
-        tools, ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], cwd=str(root), env=genv
-    )
-    for line in out.splitlines():
-        commit, _, ref = line.partition("\t")
-        name = ref.removeprefix("refs/tags/").removesuffix("^{}")
-        if commit == sha and SEMVER.fullmatch(name.removeprefix("v")):
-            return True
+    if release_tags_here(tools, env, root):
+        return True
     print("rebuild: no release tags this commit; the next release takes the new parent")
     return False
 
