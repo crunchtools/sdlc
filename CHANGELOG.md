@@ -6,6 +6,22 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- Stack detection in the `sdlc` script, and `scripts/convert_repo.py`, read a
+  Containerfile with sdlc_jobs' own parser, the one that follows buildah,
+  instead of a copy each that read a heredoc's body as instructions and ended a
+  continued instruction at a blank line; either could call a container bootc,
+  or a bootc image a container (a2396). `final_base` now lives in `_core`, and
+  a test holds all three callers to it over the buildah fixture corpus.
+- The release-asset pin check no longer refuses a Containerfile for a heredoc
+  or a blank or comment line inside a continued instruction: the parser reads
+  both as buildah does, so the image either would hide is checked as any other.
+  Across the fleet's 89 Containerfiles that is 13 no longer refused, with no
+  parent or copy source read differently. A non-standard escape directive, a
+  quoted `--mount` and an image named through a variable it cannot follow
+  still refuse (a2396).
+
 ## [0.29.1] - 2026-12-05
 
 ### Fixed

@@ -68,7 +68,7 @@ from sdlc_jobs._core import (
     call,
     cannot,
     fetch_tree,
-    final_stage,
+    final_base,
     host_mount,
     image_settings,
     images,
@@ -904,14 +904,6 @@ def audit(tools: Tools, env: Mapping[str, str], root: Path) -> dict | None:
     if not isinstance(report, dict) or not isinstance(report.get("dependencies"), list):
         cannot("pip-audit's report has no dependencies list")
     return report
-
-
-def final_base(text: str, overrides: Mapping[str, str] | None = None) -> str | None:
-    """The image the last stage of a Containerfile is built on; None for scratch or unknown."""
-    found = final_stage(text, strict=False, overrides=overrides)
-    if found is None or not found[1] or found[1].lower() == "scratch":
-        return None
-    return found[1]
 
 
 def parent_moved(tools: Tools, root: Path, repo: str) -> bool:

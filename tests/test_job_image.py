@@ -647,7 +647,9 @@ def test_a_continuation_is_concatenated_as_buildah_does() -> None:
     assert _core.final_stage(indented, strict=True) == (1, "q:1")
     mount = "FROM a:1\nRUN --mount=type=bind,fr\\\nom=q:1,target=/m true\n"
     assert image.copy_sources(mount) == ["q:1"]
-    assert "heredoc" in image.unmodelled("FROM a:1\nRUN <\\\n<EOF\nx\nEOF\n")
+    split = "FROM a:1\nRUN <\\\n<EOF\nFROM x:1\nEOF\n"
+    assert _core.logical_lines(split) == ["FROM a:1", "RUN <<EOF"]
+    assert image.unmodelled(split) == ""
 
 
 def test_a_heredoc_body_is_no_instruction() -> None:
