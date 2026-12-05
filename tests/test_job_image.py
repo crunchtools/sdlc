@@ -622,7 +622,7 @@ def test_comment_ending_in_a_backslash_does_not_swallow_the_next_from() -> None:
 
 def test_escape_directive_backtick_continues_lines() -> None:
     cf = "# escape=`\nFROM a:1 AS b\nRUN true `\n FROM x\nFROM c:2\n"
-    assert _core.logical_lines(cf) == ["FROM a:1 AS b", "RUN true FROM x", "FROM c:2"]
+    assert _core.logical_lines(cf) == ["FROM a:1 AS b", "RUN true  FROM x", "FROM c:2"]
     assert _core.final_stage(cf, strict=True) == (1, "c:2")
     # without the directive a backtick continues nothing, and a directive late is a comment
     late = "FROM a:1\n# escape=`\nRUN true `\nFROM c:2\n"
@@ -632,18 +632,164 @@ def test_escape_directive_backtick_continues_lines() -> None:
 
 def test_comment_inside_a_continued_run_is_dropped() -> None:
     cf = "FROM a:1\nRUN one \\\n  # two \\\n  three\nFROM c:2\n"
-    assert _core.logical_lines(cf) == ["FROM a:1", "RUN one three", "FROM c:2"]
+    assert _core.logical_lines(cf) == ["FROM a:1", "RUN one   three", "FROM c:2"]
 
 
 def test_a_continuation_is_concatenated_as_buildah_does() -> None:
-    """buildah joins `FR\\` and `OM x` into FROM x: no space goes between (sdlc#268)."""
-    cf = "FROM a:1@sha256:x AS b\nFR\\\n  OM p:1 AS c\nCOPY --fr\\\nom=q:1 /a /b\n"
+    """buildah drops the escape and appends the next line as it stands: `FR\\` and `OM x`
+    make FROM x, but `FR\\` and `  OM x` make `FR  OM x`, no FROM (sdlc#268, sdlc#279)."""
+    cf = "FROM a:1@sha256:x AS b\nFR\\\nOM p:1 AS c\nCOPY --fr\\\nom=q:1 /a /b\n"
     assert _core.logical_lines(cf)[1:] == ["FROM p:1 AS c", "COPY --from=q:1 /a /b"]
     assert [p.image for p in image.builder_stages(cf, 0)] == ["p:1"]
     assert image.copy_sources(cf) == ["q:1"]
+    indented = "FROM a:1\nFR\\\n  OM p:1 AS c\nFROM q:1\\\n  AS d\nFROM d\n"
+    assert _core.logical_lines(indented)[1:] == ["FR  OM p:1 AS c", "FROM q:1  AS d", "FROM d"]
+    assert _core.final_stage(indented, strict=True) == (1, "q:1")
     mount = "FROM a:1\nRUN --mount=type=bind,fr\\\nom=q:1,target=/m true\n"
     assert image.copy_sources(mount) == ["q:1"]
     assert "heredoc" in image.unmodelled("FROM a:1\nRUN <\\\n<EOF\nx\nEOF\n")
+
+
+def test_a_heredoc_body_is_no_instruction() -> None:
+    """A `FROM scratch AS p` in a heredoc is no stage, so `FROM p` pulls an image named p:
+    podman 6.2.1 ran STEP FROM p (sdlc#279)."""
+    cf = "FROM a:1 AS one\nRUN <<EOF\nFROM scratch AS p\necho hi\nEOF\nFROM p\n"
+    assert _core.logical_lines(cf) == ["FROM a:1 AS one", "RUN <<EOF", "FROM p"]
+    assert _core.final_stage(cf, strict=True) == (1, "p")
+    assert image.parent_stage(cf) == image.Parent(1, "p")
+    assert [p.image for p in image.builder_stages(cf, 1)] == ["a:1"]
+    body = "FROM a:1\nCOPY <<EOF /x\nCOPY --from=q:1 /a /b\nEOF\nFROM c:2\n"
+    assert image.copy_sources(body) == []
+    assert _core.final_stage(body, strict=True) == (1, "c:2")
+
+
+def test_a_blank_line_inside_a_continuation_is_skipped() -> None:
+    """buildah skips a blank or blanks-only line in a continued instruction, so the
+    instruction goes on past it (sdlc#279)."""
+    alias = "FROM a:1 \\\n\n  AS b\nFROM b\n"
+    assert _core.logical_lines(alias) == ["FROM a:1   AS b", "FROM b"]
+    assert _core.final_stage(alias, strict=True) == (0, "a:1")
+    swallowed = "FROM a:1\nRUN echo \\\n\t \nFROM p:1\nRUN true\n"
+    assert _core.logical_lines(swallowed) == ["FROM a:1", "RUN echo FROM p:1", "RUN true"]
+    assert _core.final_stage(swallowed, strict=True) == (0, "a:1")
+    assert image.builder_stages(swallowed, 0) == []
+
+
+def test_the_escape_directive_is_read_as_buildah_reads_it() -> None:
+    """imagebuilder takes the first character after `escape=` and ignores the rest; any
+    other leading line, `# syntax=` too, ends the directives (sdlc#279)."""
+    for junk in ("` junk", "`junk", "``", " `  "):
+        cf = f"# escape={junk}\nFROM a:1\nRUN echo `\nFROM p:1\n"
+        assert _core.logical_lines(cf) == ["FROM a:1", "RUN echo FROM p:1"], junk
+        assert _core.final_stage(cf, strict=True) == (0, "a:1"), junk
+    late = "# syntax=x/y\n# escape=`\nFROM a:1\nRUN echo `\nFROM p:1\n"
+    assert _core.final_stage(late, strict=True) == (1, "p:1")
+    assert _core.final_stage("  # Escape = `\nFROM a:1 `\n AS b\nFROM b\n", strict=True) == (
+        0,
+        "a:1",
+    )
+    assert "refuses" in refusal_of(_core.logical_lines, "# escape=x\nFROM a:1\n")
+    assert "two escape" in refusal_of(_core.logical_lines, "# escape=`\n# escape=\\\nFROM a:1\n")
+
+
+def test_heredocs_are_found_as_buildkit_lexes_them() -> None:
+    """Each case as podman 6.2.1 built it: which lines a heredoc owned (sdlc#279)."""
+    owned = {
+        "RUN cat <<EOF": "EOF",
+        "RUN cat << EOF": "EOF",
+        'RUN cat <<"EOF"': "EOF",
+        "RUN cat <<\\EOF": "EOF",
+        'RUN cat <<E"O"F': "EOF",
+        "RUN cat <<'E F'": "E F",
+        "RUN cat <<EOF;": "EOF;",
+        "run cat <<EOF": "EOF",
+        "ONBUILD RUN cat <<EOF": "EOF",
+        "ADD <<EOF /y": "EOF",
+        "RUN --mount=type=tmpfs,target=/t cat <<EOF": "EOF",
+        'RUN echo "a\\" <<EOF" <<EOF': "EOF",
+        "RUN cat <<$X": "$X",
+        "RUN cat <<'$X'": "$X",
+        'RUN cat <<"${X}"': "${X}",
+        "RUN cat <<${X}": "${X}",
+        "RUN cat <<E$": "E$",
+    }
+    for line, name in owned.items():
+        cf = f"FROM a:1\n{line}\nFROM p:1\n{name}\nFROM c:2\n"
+        assert _core.final_stage(cf, strict=True) == (1, "c:2"), line
+        assert image.builder_stages(cf, 1) == [image.Parent(0, "a:1")], line
+    for line in (
+        "RUN cat<<EOF",
+        'RUN echo "<<EOF"',
+        "RUN echo a\\ <<EOF",
+        'RUN ["cat", "<<EOF"]',
+        "ENV X=<<EOF",
+        "RUN echo 'it <<EOF",
+        "RUN cat <<'EOF",
+    ):
+        cf = f"FROM a:1\n{line}\nFROM p:1\n"
+        assert _core.final_stage(cf, strict=True) == (1, "p:1"), line
+    chomped = "FROM a:1\nRUN cat <<-EOF\nFROM p:1\n\t\tEOF\nFROM c:2\n"
+    assert _core.final_stage(chomped, strict=True) == (1, "c:2")
+    exact = "FROM a:1\nRUN cat <<EOF\nFROM p:1\n\tEOF\nEOF \nEOF\nFROM c:2\n"
+    assert _core.logical_lines(exact) == ["FROM a:1", "RUN cat <<EOF", "FROM c:2"]
+    two = "FROM a:1\nRUN cat <<A 3<<B\nFROM p:1\nA\nFROM q:1\nB\nFROM c:2\n"
+    assert _core.final_stage(two, strict=True) == (1, "c:2")
+    joined = "FROM a:1\nRUN cat <<EOF \\\n  && true\nFROM p:1\nEOF\nFROM c:2\n"
+    assert _core.logical_lines(joined) == ["FROM a:1", "RUN cat <<EOF   && true", "FROM c:2"]
+
+
+def test_a_heredoc_not_modelled_or_not_built_is_refused() -> None:
+    for line, why in (
+        ("RUN cat <<EOF\nFROM p:1\n", "never terminated"),
+        ("RUN cat <<${X:-E}\nE\n", "not modelled"),
+        ("RUN cat ${X:-y} <<EOF\nEOF\n", "not modelled"),
+    ):
+        assert why in refusal_of(_core.logical_lines, f"FROM a:1\n{line}"), line
+
+
+def test_the_parents_are_those_podman_pulled() -> None:
+    """tests/fixtures/buildah_parents.json: each Containerfile as podman 6.2.1 (buildah
+    1.46.0) built it with --skip-unused-stages=false, and the FROM images it stepped
+    through (an earlier stage's alias is no pull). The check must name exactly those."""
+    fixture = Path(__file__).parent / "fixtures" / "buildah_parents.json"
+    for case in json.loads(fixture.read_text())["cases"]:
+        cf = case["containerfile"]
+        parent = image.parent_stage(cf)
+        ours = {parent.image} if parent else set()
+        ours |= {p.image for p in image.builder_stages(cf, parent.index if parent else -1)}
+        assert sorted(ours) == case["pulled"], cf
+
+
+def test_the_edges_of_the_line_reader() -> None:
+    assert _core.logical_lines("# escape=`\n") == []
+    assert _core.logical_lines("FROM a:1") == ["FROM a:1"]
+    assert _core.instructions("\n\nFROM a:1\n\n  \nRUN x \\\n  y\n") == [
+        (2, "FROM a:1"),
+        (5, "RUN x   y"),
+    ]
+    assert _core.heredocs("RUN cat <<''") == []
+    assert _core.heredocs('RUN cat <<-"E\\$"') == [("E$", True)]
+
+
+def test_the_shell_lexer_where_buildkit_errs() -> None:
+    """None where buildkit's ProcessWords errs, so heredocsFromLine finds no heredoc."""
+    for text in ('a "b', '"a\\', '"x${}"', '"${x"', "${", "${x", "${}", "${:x}", "'a"):
+        assert _core.shell_words(text, raw=True) is None, text
+    assert _core.shell_words('a "\\$b" c', raw=False) == ["a", "$b", "c"]
+    assert _core.shell_words('a "\\$b" c', raw=True) == ["a", '"\\$b"', "c"]
+    assert _core.shell_words('"a\\qb"', raw=False) == ["a\\qb"]
+    assert _core.shell_words('"a\\qb"', raw=True) == ['"a\\\\qb"']
+    assert _core.shell_words("'' x\\ y $ ${A} ${0}", raw=False) == ["x y", "$", "${A}", "${0}"]
+    assert "not modelled" in refusal_of(lambda t: _core.shell_words(t, raw=True), "${x/a/b}")
+
+
+def test_pin_args_refuses_a_stage_it_cannot_find() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        job = type("J", (), {"root": Path(tmp), "sha": "0" * 40})()
+        stages = [image.Parent(0, "a:1", "a@x"), image.Parent(3, "c:2", "c@y")]
+        cf = "FROM a:1 AS b\nRUN <<EOF\nFROM x:1\nEOF\nFROM c:2\n"
+        why = refusal_of(lambda t: image.pin_args(job, t, stages, ["-f", "C", "."]), cf)
+        assert "miscounted" in why
 
 
 def refusal_of(parse: Callable[[str], object], text: str) -> str:
@@ -703,6 +849,34 @@ def test_a_continued_line_that_starts_with_from_is_not_rewritten() -> None:
     lines = t.built_file.splitlines()
     assert lines[2] == "from tools.deps import missing; \\"
     assert lines[4] == f"FROM quay.io/crunchtools/ubi10-core@{PARENT}"
+
+
+def test_each_from_is_pinned_where_buildah_reads_it() -> None:
+    """pin_args counts FROMs with the parser the check uses: a FROM in a heredoc body,
+    or swallowed by a continuation, is no stage and keeps its text, and the FROM after
+    it gets the digest. podman 6.2.1 pulled the bare one otherwise (sdlc#354)."""
+    a, sh, evil, c = (f"quay.io/crunchtools/{n}" for n in ("a", "sh", "evil", "c"))
+    for cf, kept, final, stages in (
+        (f"FROM {a}:1 AS one\nFROM {sh}:1\nRUN <<EOT\nFROM {evil}:1\nEOT\nFROM {c}:2\n", 3, 5, 3),
+        (f"FROM {a}:1 AS one\nRUN echo \\\n \t\nFROM {evil}:1\nFROM {c}:2\n", 3, 4, 2),
+        (f"# escape=`\nFROM {a}:1 AS one\nRUN echo `\nFROM {evil}:1\nFROM {c}:2\n", 3, 4, 2),
+    ):
+        t = FakeTools()
+        go(t, cf + "COPY --from=one /a /a\n")
+        lines = t.built_file.splitlines()
+        assert lines[kept] == f"FROM {evil}:1", cf
+        assert lines[final] == f"FROM {c}@{PARENT}", cf
+        assert sum(PARENT in line for line in lines) == stages, cf
+        assert f"{evil}" not in " ".join(" ".join(a) for a in t.argvs), cf
+
+
+def test_a_from_whose_image_is_on_another_line_is_refused() -> None:
+    t = FakeTools()
+    cf = (
+        "FROM quay.io/crunchtools/builder:1 AS b\nRUN true\n"
+        "FROM \\\n  quay.io/crunchtools/ubi10-core:latest\nCOPY --from=b /a /a\n"
+    )
+    assert "cannot be pinned" in refused(t, cf)
 
 
 def test_builder_stage_is_verified_and_pinned() -> None:

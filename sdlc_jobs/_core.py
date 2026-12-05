@@ -809,7 +809,7 @@ def expand_build_vars(image: str, args: Mapping[str, str], *, strict: bool) -> s
     return BUILD_VAR.sub(value, image)
 
 
-DIRECTIVE = re.compile(r"\s*#\s*([a-z]+)\s*=\s*(\S*)\s*$", re.IGNORECASE | re.ASCII)
+ESCAPE_DIRECTIVE = re.compile(r"#[ \t]*escape[ \t]*=[ \t]*(.).*", re.DOTALL)
 
 
 def containerfile_text(path: Path) -> str:
@@ -832,44 +832,208 @@ def plain_text(text: str, where: str = "the Containerfile") -> None:
 
 
 def escape_of(lines: list[str]) -> str:
-    """The escape character the leading parser directives set: `\\` unless `# escape=`."""
-    escape = "\\"
+    """The escape character the leading parser directives set, as imagebuilder reads them.
+
+    Each leading line, left-trimmed, that is `# escape=` sets it from the first
+    character after the `=` (the rest is ignored); a second one, or a character that
+    is not `\\` or a backtick, fails the build, so it is a 2 here. Any other line, a
+    blank or `# syntax=` too, ends the directives.
+    """
+    escape, seen = "\\", False
     for line in lines:
-        found = DIRECTIVE.fullmatch(line)
+        found = ESCAPE_DIRECTIVE.fullmatch(line.lstrip(" \t").lower())
         if not found:
             break
-        if found[1].lower() == "escape" and found[2] in ("\\", "`"):
-            escape = found[2]
+        if seen:
+            cannot("the Containerfile has two escape directives, which buildah refuses")
+        if found[1] not in ("\\", "`"):
+            cannot(f"the Containerfile's escape directive sets {found[1]!r}, which buildah refuses")
+        escape, seen = found[1], True
     return escape
 
 
 def logical_lines(text: str) -> list[str]:
-    """A Containerfile's instructions, one string each, as buildah reads them.
+    """A Containerfile's instructions, one string each, as buildah reads them."""
+    return [joined for _start, joined in instructions(text)]
 
-    Parser directives are honoured only at the very top (`# escape=` takes `\\` or a
-    backtick). Lines break on \\n only (`plain_text` refuses anything else that could).
-    A comment line is dropped before continuations are joined, even inside a continued
-    instruction, and never continues. A continued line is concatenated as buildah does:
-    the escape goes, the next line's leading blanks go, and nothing is put between.
+
+def instructions(text: str) -> list[tuple[int, str]]:
+    """Each instruction as buildah reads it, with the index of the line it starts on.
+
+    imagebuilder's Parse: lines break on \\n only (`plain_text` refuses anything else
+    that could). A line that is a comment once left-trimmed is dropped, and never
+    continues. An escape at the end of a line, before any blanks, continues it: the
+    escape and those blanks go, and the next line is appended as it stands, leading
+    blanks and all, except that a blank or comment line inside is skipped. A RUN,
+    COPY or ADD (or an ONBUILD of one) that names a heredoc owns the lines up to its
+    terminator; they are no instructions.
     """
     plain_text(text)
     lines = text.split("\n")
-    escape = escape_of(lines)
-    out: list[str] = []
-    pending: list[str] = []
-    for line in lines:
-        if line.lstrip(" \t").startswith("#"):
+    if lines and not lines[-1]:
+        lines.pop()
+    continued = re.compile(re.escape(escape_of(lines)) + r"[ \t]*$")
+    out: list[tuple[int, str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].lstrip(" \t")
+        if line.startswith("#"):
+            i += 1
             continue
-        body = line.rstrip(" \t")
-        part = body.lstrip(" \t") if pending else body
-        if body.endswith(escape):
-            pending.append(part[: -len(escape)])
-        elif pending or body:
-            out.append("".join([*pending, part]))
-            pending = []
-    if pending:
-        out.append("".join(pending))
+        start = i
+        joined, i = instruction(lines, i, continued)
+        if joined is not None:
+            out.append((start, joined))
+            i = past_heredocs(lines, i, heredocs(joined))
     return out
+
+
+def instruction(lines: list[str], i: int, continued: re.Pattern[str]) -> tuple[str | None, int]:
+    """The instruction that starts at line `i`, joined, and the line after it; None for
+    a blank line. Blank and comment lines inside it are skipped."""
+    line = lines[i].lstrip(" \t")
+    i += 1
+    parts: list[str] = []
+    while True:
+        found = continued.search(line)
+        parts.append(line[: found.start()] if found else line)
+        while found and i < len(lines) and lines[i].lstrip(" \t")[:1] in ("", "#"):
+            i += 1
+        if not found or i == len(lines):
+            break
+        line = lines[i]
+        i += 1
+    joined = "".join(parts)
+    return (joined if joined or found else None), i
+
+
+def past_heredocs(lines: list[str], i: int, docs: list[tuple[str, bool]]) -> int:
+    """The line after the bodies of `docs`, which start at line `i`, one after another."""
+    for name, chomp in docs:
+        while i < len(lines) and (lines[i].lstrip("\t") if chomp else lines[i]) != name:
+            i += 1
+        if i == len(lines):
+            cannot(f"the heredoc {name!r} is never terminated, which buildah refuses")
+        i += 1
+    return i
+
+
+HEREDOC_WORD = re.compile(r"(\d*)<<(-?)[ \t]*([^<]*)", re.ASCII)
+DOLLAR_NAME = re.compile(r"\d+|[@*#?$!-]|[^\W\d]\w*")
+
+
+def heredocs(instruction: str) -> list[tuple[str, bool]]:
+    """Each heredoc an instruction opens, (terminator, whether leading tabs go), in order.
+
+    buildkit's heredocsFromLine over imagebuilder's node: only a RUN, COPY or ADD, or
+    an ONBUILD of one; a word of the line, lexed as its shell lexer does with quotes
+    and escapes kept, that is `[n]<<[-]word`. With nothing set,
+    `$X` and `${X}` stay as written; `shell_words` refuses a `${...}` it would mangle.
+    """
+    words = [w.upper() for w in instruction.split()[:2]]
+    if words[:1] == ["ONBUILD"]:
+        words = words[1:]
+    if "<<" not in instruction or not words or words[0] not in HEREDOC_OPS:
+        return []
+    out: list[tuple[str, bool]] = []
+    for word in shell_words(instruction, raw=True) or []:
+        found = HEREDOC_WORD.fullmatch(word)
+        if not found or not found[3]:
+            continue
+        names = shell_words(found[3], raw=False) or []  # the line lexed, so this does
+        if len(names) == 1:
+            out.append((names[0], found[2] == "-"))
+    return out
+
+
+HEREDOC_OPS = ("RUN", "COPY", "ADD")
+
+
+def shell_words(text: str, *, raw: bool) -> list[str] | None:
+    """buildkit's shell lexer's word split, with no variables set; None where it errs.
+
+    `raw` keeps quotes and escapes, as heredocsFromLine lexes a line; otherwise they
+    go, as ParseHeredoc reads a terminator. `<<` keeps the blanks after it in its word.
+    A `${...}` with a modifier is a 2: the lexer mangles the word it sits in.
+    """
+    words: list[str] = []
+    buf, i = "", 0
+    while i < len(text):
+        if text[i] in " \t":
+            words += [buf] if buf else []
+            buf, i = "", i + 1
+            continue
+        piece, i = shell_piece(text, i, raw=raw)
+        if piece is None:
+            return None
+        buf += piece
+    return [*words, buf] if buf else words
+
+
+def shell_piece(text: str, i: int, *, raw: bool) -> tuple[str | None, int]:
+    """The lexer's text for what starts at `i`, and where it ends; None where it errs."""
+    ch = text[i]
+    if ch == "'":
+        end = text.find("'", i + 1)
+        quoted = None if end < 0 else text[i : end + 1] if raw else text[i + 1 : end]
+        return quoted, end + 1
+    if ch == '"':
+        return double_quoted(text, i, raw=raw)
+    if ch == "$":
+        return dollar(text, i)
+    if text.startswith("<<", i):
+        end = i + 2
+        while end < len(text) and text[end] in " \t":
+            end += 1
+        return text[i:end], end
+    if ch == "\\":
+        return (text[i : i + 2] if raw else text[i + 1 : i + 2]), i + 2
+    return ch, i + 1
+
+
+def double_quoted(text: str, i: int, *, raw: bool) -> tuple[str | None, int]:
+    """The "..." at `i`: a backslash escapes only `"`, `$` and itself, kept when `raw`."""
+    out = ['"' if raw else ""]
+    i += 1
+    while i < len(text) and text[i] != '"':
+        if text[i] == "$":
+            piece, i = dollar(text, i)
+            if piece is None:
+                return None, i
+            out.append(piece)
+            continue
+        if text[i] == "\\":
+            if i + 1 == len(text):
+                return None, i
+            if raw:
+                out.append("\\")
+            if text[i + 1] in '"$\\':
+                i += 1
+        out.append(text[i])
+        i += 1
+    if i == len(text):
+        return None, i
+    out.append('"' if raw else "")
+    return "".join(out), i + 1
+
+
+def dollar(text: str, i: int) -> tuple[str | None, int]:
+    """The `$...` at `i` as the lexer leaves it with nothing set, and where it ends.
+
+    `$name` and `${name}` stay as written; None where the lexer errs.
+    """
+    if text[i + 1 : i + 2] != "{":
+        return "$", i + 1
+    start = i + 2
+    if start == len(text) or text[start] in "{}:":
+        return None, start
+    found = DOLLAR_NAME.match(text, start)
+    end = found.end() if found else start
+    if text[end : end + 1] == "}":
+        return text[i : end + 1], end + 1
+    if text[end : end + 1] and text[end] in ":+-?#%/":
+        cannot(f"{text[i : end + 1]}...}} sits in a line buildah reads for heredocs: not modelled")
+    return None, end
 
 
 def final_stage(

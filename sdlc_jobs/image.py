@@ -79,6 +79,7 @@ from sdlc_jobs._core import (
     host_of,
     image_owner,
     images,
+    instructions,
     logical_lines,
     must,
     no_new_privileges,
@@ -699,7 +700,8 @@ def unread_sources(text: str) -> str:
 
     A quoted --mount, and a source named through a variable its own stage declares:
     buildah expands a --from= with the stage's ARGs and ENVs, copy_sources with the
-    globals. FROM refs, heredocs and blank continued lines are #279's, not this.
+    globals. FROM refs are `unmodelled`'s; heredocs and blank continued lines are
+    `logical_lines`', which reads them as buildah does.
     """
     global_args: set[str] = set()
     staged: set[str] = set()
@@ -912,22 +914,27 @@ def pin_args(job: Job, text: str, stages: list[Parent], argv: list[str]) -> list
     if len(stages) == 1 and stages[0].index == 0:
         return ["--from", stages[0].pinned, *argv]
     pinned = {stage.index: stage.pinned for stage in stages}
-    kept: list[str] = []
-    seen = -1
-    continued = False
-    for line in text.splitlines(keepends=True):
-        # A line that continues the one before (a RUN's python -c "...from x import y")
-        # is never an instruction, as the parser that counted the stages joins it.
-        m = None if continued else FROM_LINE.match(line)
-        continued = line.rstrip("\r\n").endswith("\\")
-        if m:
-            seen += 1
-        if m and seen in pinned:
-            kept.append(f"{m[1]}{pinned[seen]}{line[m.end() :]}")
-        else:
-            kept.append(line)
+    lines = text.split("\n")
+    froms: list[tuple[int, list[str]]] = []
+    for start, joined in instructions(text):
+        words = joined.split()
+        if words and words[0].upper() == "FROM":
+            froms.append((start, words))
+    for index, (start, words) in enumerate(froms):
+        if index not in pinned:
+            continue
+        # The FROM as buildah reads it, rewritten on the line it starts on: the
+        # image must sit there too, or the digest would land somewhere else.
+        image = next((w for w in words[1:] if not w.startswith("--")), "")
+        m = FROM_LINE.match(lines[start])
+        if not m or m[2] != image:
+            cannot(f"FROM {image} is not on one line with its FROM: it cannot be pinned")
+        lines[start] = f"{m[1]}{pinned[index]}{lines[start][m.end() :]}"
+    if any(i >= len(froms) for i in pinned):
+        cannot("a verified stage has no FROM to pin it in: the stages were miscounted")
+    kept = "\n".join(lines)
     copy = pinned_file(job)
-    copy.write_text("".join(kept))
+    copy.write_text(kept)
     if "-f" not in argv:
         cannot("the build plan names no Containerfile with -f")
     out = list(argv)
