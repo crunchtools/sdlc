@@ -1,0 +1,370 @@
+{
+ "podman": "6.2.1",
+ "buildah": "1.46.0",
+ "cases": [
+  {
+   "containerfile": "FROM a:1 AS one\nRUN <<EOF\nFROM scratch AS p\necho hi\nEOF\nFROM p\n",
+   "pulled": [
+    "a:1",
+    "p"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nCOPY <<EOF /x\nCOPY --from=q:1 /a /b\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1 \\\n\n  AS b\nFROM b\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo \\\n\t \nFROM p:1\nRUN true\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "# syntax=x/y\n# escape=`\nFROM a:1\nRUN true # `\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "  # Escape = `\nFROM a:1 `\n AS b\nFROM b\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nFROM q:1\\\n  AS d\nFROM d\n",
+   "pulled": [
+    "a:1",
+    "q:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<-EOF\nFROM p:1\n\t\tEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<EOF\nFROM p:1\n\tEOF\nEOF \nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<A 3<<B\nFROM p:1\nA\nFROM q:1\nB\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<EOF \\\n  && true\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "# escape=` junk\nFROM a:1\nRUN echo `\nFROM p:1\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "# escape=`junk\nFROM a:1\nRUN echo `\nFROM p:1\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "# escape=``\nFROM a:1\nRUN echo `\nFROM p:1\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "# escape= `  \nFROM a:1\nRUN echo `\nFROM p:1\n",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat << EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<\"EOF\"\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<\\EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<E\"O\"F\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<'E F'\nFROM p:1\nE F\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<EOF;\nFROM p:1\nEOF;\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nrun cat <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nONBUILD RUN cat <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nADD <<EOF /y\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN --mount=type=tmpfs,target=/t cat <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo \"a\\\" <<EOF\" <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<$X\nFROM p:1\n$X\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<'$X'\nFROM p:1\n$X\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<\"${X}\"\nFROM p:1\n${X}\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<E$\nFROM p:1\nE$\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat<<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo \"<<EOF\"\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo a\\ <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN [\"true\", \"<<EOF\"]\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nENV X=<<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # 'it <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # <<'EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1 AS one\nFROM q:1\nRUN cat <<EOT\nFROM p:1\nEOT\nFROM c:2\nCOPY --from=one /etc/os-release /a\n",
+   "pulled": [
+    "a:1",
+    "c:2",
+    "q:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1 AS one\nRUN echo \\\n \t\nFROM p:1\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "# escape=`\nFROM a:1 AS one\nRUN echo `\nFROM p:1\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1",
+   "pulled": [
+    "a:1"
+   ]
+  },
+  {
+   "containerfile": "\n\nFROM a:1\n\n  \nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<''\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN cat <<\"\"\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo \"a\\qb\" <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo \"\\$b\" <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # \"${}\" <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # \"${x\" <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # ${ <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # ${x <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN echo ${x} <<EOF\nFROM p:1\nEOF\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
+   "containerfile": "FROM a:1\nRUN true # \"unclosed <<EOF\nFROM p:1\n",
+   "pulled": [
+    "a:1",
+    "p:1"
+   ]
+  }
+ ]
+}

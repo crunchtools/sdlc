@@ -79,6 +79,7 @@ from sdlc_jobs._core import (
     host_of,
     image_owner,
     images,
+    instructions,
     logical_lines,
     must,
     no_new_privileges,
@@ -913,22 +914,24 @@ def pin_args(job: Job, text: str, stages: list[Parent], argv: list[str]) -> list
     if len(stages) == 1 and stages[0].index == 0:
         return ["--from", stages[0].pinned, *argv]
     pinned = {stage.index: stage.pinned for stage in stages}
-    kept: list[str] = []
-    seen = -1
-    continued = False
-    for line in text.splitlines(keepends=True):
-        # A line that continues the one before (a RUN's python -c "...from x import y")
-        # is never an instruction, as the parser that counted the stages joins it.
-        m = None if continued else FROM_LINE.match(line)
-        continued = line.rstrip("\r\n").endswith("\\")
-        if m:
-            seen += 1
-        if m and seen in pinned:
-            kept.append(f"{m[1]}{pinned[seen]}{line[m.end() :]}")
-        else:
-            kept.append(line)
+    lines = text.split("\n")
+    froms = [(start, w) for start, joined in instructions(text) if (w := joined.split())[:1]]
+    froms = [(start, w) for start, w in froms if w[0].upper() == "FROM"]
+    for index, (start, words) in enumerate(froms):
+        if index not in pinned:
+            continue
+        # The FROM as buildah reads it, rewritten on the line it starts on: the
+        # image must sit there too, or the digest would land somewhere else.
+        image = next((w for w in words[1:] if not w.startswith("--")), "")
+        m = FROM_LINE.match(lines[start])
+        if not m or m[2] != image:
+            cannot(f"FROM {image} is not on one line with its FROM: it cannot be pinned")
+        lines[start] = f"{m[1]}{pinned[index]}{lines[start][m.end() :]}"
+    if any(i >= len(froms) for i in pinned):
+        cannot("a verified stage has no FROM to pin it in: the stages were miscounted")
+    kept = "\n".join(lines)
     copy = pinned_file(job)
-    copy.write_text("".join(kept))
+    copy.write_text(kept)
     if "-f" not in argv:
         cannot("the build plan names no Containerfile with -f")
     out = list(argv)

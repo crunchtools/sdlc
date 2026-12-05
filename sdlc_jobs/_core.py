@@ -853,7 +853,12 @@ def escape_of(lines: list[str]) -> str:
 
 
 def logical_lines(text: str) -> list[str]:
-    """A Containerfile's instructions, one string each, as buildah reads them.
+    """A Containerfile's instructions, one string each, as buildah reads them."""
+    return [joined for _start, joined in instructions(text)]
+
+
+def instructions(text: str) -> list[tuple[int, str]]:
+    """Each instruction as buildah reads it, with the index of the line it starts on.
 
     imagebuilder's Parse: lines break on \\n only (`plain_text` refuses anything else
     that could). A line that is a comment once left-trimmed is dropped, and never
@@ -868,16 +873,17 @@ def logical_lines(text: str) -> list[str]:
     if lines and not lines[-1]:
         lines.pop()
     continued = re.compile(re.escape(escape_of(lines)) + r"[ \t]*$")
-    out: list[str] = []
+    out: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
         line = lines[i].lstrip(" \t")
         if line.startswith("#"):
             i += 1
             continue
+        start = i
         joined, i = instruction(lines, i, continued)
         if joined is not None:
-            out.append(joined)
+            out.append((start, joined))
             i = past_heredocs(lines, i, heredocs(joined))
     return out
 

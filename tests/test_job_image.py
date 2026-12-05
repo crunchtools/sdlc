@@ -746,6 +746,51 @@ def test_a_heredoc_not_modelled_or_not_built_is_refused() -> None:
         assert why in refusal_of(_core.logical_lines, f"FROM a:1\n{line}"), line
 
 
+def test_the_parents_are_those_podman_pulled() -> None:
+    """tests/fixtures/buildah_parents.json: each Containerfile as podman 6.2.1 (buildah
+    1.46.0) built it with --skip-unused-stages=false, and the FROM images it stepped
+    through (an earlier stage's alias is no pull). The check must name exactly those."""
+    fixture = Path(__file__).parent / "fixtures" / "buildah_parents.json"
+    for case in json.loads(fixture.read_text())["cases"]:
+        cf = case["containerfile"]
+        parent = image.parent_stage(cf)
+        ours = {parent.image} if parent else set()
+        ours |= {p.image for p in image.builder_stages(cf, parent.index if parent else -1)}
+        assert sorted(ours) == case["pulled"], cf
+
+
+def test_the_edges_of_the_line_reader() -> None:
+    assert _core.logical_lines("# escape=`\n") == []
+    assert _core.logical_lines("FROM a:1") == ["FROM a:1"]
+    assert _core.instructions("\n\nFROM a:1\n\n  \nRUN x \\\n  y\n") == [
+        (2, "FROM a:1"),
+        (5, "RUN x   y"),
+    ]
+    assert _core.heredocs("RUN cat <<''") == []
+    assert _core.heredocs('RUN cat <<-"E\\$"') == [("E$", True)]
+
+
+def test_the_shell_lexer_where_buildkit_errs() -> None:
+    """None where buildkit's ProcessWords errs, so heredocsFromLine finds no heredoc."""
+    for text in ('a "b', '"a\\', '"x${}"', '"${x"', "${", "${x", "${}", "${:x}", "'a"):
+        assert _core.shell_words(text, raw=True) is None, text
+    assert _core.shell_words('a "\\$b" c', raw=False) == ["a", "$b", "c"]
+    assert _core.shell_words('a "\\$b" c', raw=True) == ["a", '"\\$b"', "c"]
+    assert _core.shell_words('"a\\qb"', raw=False) == ["a\\qb"]
+    assert _core.shell_words('"a\\qb"', raw=True) == ['"a\\\\qb"']
+    assert _core.shell_words("'' x\\ y $ ${A} ${0}", raw=False) == ["x y", "$", "${A}", "${0}"]
+    assert "not modelled" in refusal_of(lambda t: _core.shell_words(t, raw=True), "${x/a/b}")
+
+
+def test_pin_args_refuses_a_stage_it_cannot_find() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        job = type("J", (), {"root": Path(tmp), "sha": "0" * 40})()
+        stages = [image.Parent(0, "a:1", "a@x"), image.Parent(3, "c:2", "c@y")]
+        cf = "FROM a:1 AS b\nRUN <<EOF\nFROM x:1\nEOF\nFROM c:2\n"
+        why = refusal_of(lambda t: image.pin_args(job, t, stages, ["-f", "C", "."]), cf)
+        assert "miscounted" in why
+
+
 def refusal_of(parse: Callable[[str], object], text: str) -> str:
     """The message of the refusal `parse(text)` raises, or a failed assertion."""
     try:
@@ -803,6 +848,34 @@ def test_a_continued_line_that_starts_with_from_is_not_rewritten() -> None:
     lines = t.built_file.splitlines()
     assert lines[2] == "from tools.deps import missing; \\"
     assert lines[4] == f"FROM quay.io/crunchtools/ubi10-core@{PARENT}"
+
+
+def test_each_from_is_pinned_where_buildah_reads_it() -> None:
+    """pin_args counts FROMs with the parser the check uses: a FROM in a heredoc body,
+    or swallowed by a continuation, is no stage and keeps its text, and the FROM after
+    it gets the digest. podman 6.2.1 pulled the bare one otherwise (sdlc#354)."""
+    a, sh, evil, c = (f"quay.io/crunchtools/{n}" for n in ("a", "sh", "evil", "c"))
+    for cf, kept, final, stages in (
+        (f"FROM {a}:1 AS one\nFROM {sh}:1\nRUN <<EOT\nFROM {evil}:1\nEOT\nFROM {c}:2\n", 3, 5, 3),
+        (f"FROM {a}:1 AS one\nRUN echo \\\n \t\nFROM {evil}:1\nFROM {c}:2\n", 3, 4, 2),
+        (f"# escape=`\nFROM {a}:1 AS one\nRUN echo `\nFROM {evil}:1\nFROM {c}:2\n", 3, 4, 2),
+    ):
+        t = FakeTools()
+        go(t, cf + "COPY --from=one /a /a\n")
+        lines = t.built_file.splitlines()
+        assert lines[kept] == f"FROM {evil}:1", cf
+        assert lines[final] == f"FROM {c}@{PARENT}", cf
+        assert sum(PARENT in line for line in lines) == stages, cf
+        assert f"{evil}" not in " ".join(" ".join(a) for a in t.argvs), cf
+
+
+def test_a_from_whose_image_is_on_another_line_is_refused() -> None:
+    t = FakeTools()
+    cf = (
+        "FROM quay.io/crunchtools/builder:1 AS b\nRUN true\n"
+        "FROM \\\n  quay.io/crunchtools/ubi10-core:latest\nCOPY --from=b /a /a\n"
+    )
+    assert "cannot be pinned" in refused(t, cf)
 
 
 def test_builder_stage_is_verified_and_pinned() -> None:
