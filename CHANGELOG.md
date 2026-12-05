@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-05
+
 ### Added
 
 - `sdlc hotfix` takes a small fix from the working tree to a verified deploy
