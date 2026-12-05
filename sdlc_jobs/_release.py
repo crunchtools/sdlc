@@ -161,12 +161,10 @@ def release_commit(
         except _UNREADABLE as err:
             raise _bump.ReleaseError(f"{path} is not UTF-8 text: {err}") from err
 
-    listed = _file_at(api, repo, _bump.FRAGMENTS, head)
-    paths = [
-        str(e.get("path"))
-        for e in (listed if isinstance(listed, list) else [])
-        if isinstance(e, dict) and e.get("type") == "file"
-    ]
+    # A directory's answer is a list of its entries, not the dict `_file_at` names.
+    listed: object = _file_at(api, repo, _bump.FRAGMENTS, head)
+    entries: list[object] = listed if isinstance(listed, list) else []
+    paths = [str(e.get("path")) for e in entries if isinstance(e, dict) and e.get("type") == "file"]
     day = today or datetime.now(UTC).date().isoformat()
     edits = _bump.release_edits(read, version, day, paths)
     if not edits:
