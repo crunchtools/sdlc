@@ -6,6 +6,17 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- The image job stamps `org.opencontainers.image.version` with the release the
+  build is of, on every image it builds, so none inherits its base image's:
+  Trentina and Ashigaru carried python:3.14's 3.14.10, which the weekend
+  report's deploy check reads first and so showed live services as behind. The
+  version is the `promote_tag` dispatch's, the release merge's plan's, or, on
+  the weekly or parent rebuild, the release tag naming the commit; with none,
+  the label is written empty rather than left off. `scripts/local-release.sh`
+  hands its image job the plan for the same stamp (a2401).
+
 ## [0.29.2] - 2026-12-05
 
 ### Fixed

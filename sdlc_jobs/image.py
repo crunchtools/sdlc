@@ -64,6 +64,7 @@ from sdlc_jobs._core import (
     FROM_AS_WORDS,
     NNP,
     PODMAN_CANNOT_CREATE,
+    SEMVER,
     Image,
     RunOptions,
     Tools,
@@ -83,7 +84,9 @@ from sdlc_jobs._core import (
     must,
     no_new_privileges,
     plain_text,
+    plan,
     podman,
+    release_tags_here,
     set_output,
     show,
     step,
@@ -176,6 +179,7 @@ class Job:
     tree: str = ""  # the git tree of `sha`, stamped as a label
     event: str = ""
     promote_tag: str = ""  # the X.Y.Z a `promote_tag` dispatch publishes, "" for none
+    version: str = ""  # the X.Y.Z this build is a release of, stamped as a label; "" for none
     nnp: list[str] = field(default_factory=lambda: [NNP])  # [] on an AppArmor engine
     disks: dict[str, Disk] = field(default_factory=dict)  # image name -> the disk it declares
 
@@ -257,6 +261,7 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     job.promote_tag = _tagged.version_of(tag) if tag else ""
     try:
         job.tree = job.must(["git", "rev-parse", "HEAD^{tree}"]).strip()
+        job.version = release_version(job)
         return build_and_push(job)
     finally:
         job.run([*job.podman, "volume", "rm", "-f", job.volume])
@@ -816,6 +821,24 @@ def red_hat_verify(job: Job, parent: Parent, signed: str) -> None:
     )
 
 
+def release_version(job: Job) -> str:
+    """The X.Y.Z this build is a release of; "" when it is none.
+
+    Every image the fleet file builds is one: a `promote_tag` dispatch names it, a
+    release merge's plan does, and the weekly or parent rebuild runs only on a commit
+    a release tag names (check's `released_here`). promote still refuses an image
+    labelled another release, so the plan is trusted here for nothing more.
+    """
+    if job.promote_tag:
+        return job.promote_tag
+    planned = plan(job.env).get("release")
+    version = planned.get("version") if isinstance(planned, dict) else None
+    if isinstance(version, str) and SEMVER.fullmatch(version):
+        return version
+    tags = release_tags_here(job.tools, job.child_env, job.root)  # no registry secret
+    return tags[0] if tags else ""
+
+
 def labels(job: Job, parent: Parent | None) -> dict[str, str]:
     env = job.env
     repo = env["GITHUB_REPOSITORY"]
@@ -825,6 +848,8 @@ def labels(job: Job, parent: Parent | None) -> dict[str, str]:
     workflow = env.get("GITHUB_WORKFLOW_REF", "")
     return {
         "org.opencontainers.image.revision": job.sha,
+        # Always written: left off, the parent's (python:3.14's 3.14.10) reads as ours.
+        "org.opencontainers.image.version": job.version,
         "org.opencontainers.image.source": f"{server}/{repo}",
         "org.opencontainers.image.base.name": parent.image if parent else "",
         "org.opencontainers.image.base.digest": parent.digest if parent else "",
