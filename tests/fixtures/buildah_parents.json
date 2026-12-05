@@ -206,6 +206,13 @@
    ]
   },
   {
+   "containerfile": "FROM a:1\nRUN cat <<${X}\nFROM p:1\n${X}\nFROM c:2\n",
+   "pulled": [
+    "a:1",
+    "c:2"
+   ]
+  },
+  {
    "containerfile": "FROM a:1\nRUN cat <<E$\nFROM p:1\nE$\nFROM c:2\n",
    "pulled": [
     "a:1",

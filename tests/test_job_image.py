@@ -710,6 +710,7 @@ def test_heredocs_are_found_as_buildkit_lexes_them() -> None:
         "RUN cat <<$X": "$X",
         "RUN cat <<'$X'": "$X",
         'RUN cat <<"${X}"': "${X}",
+        "RUN cat <<${X}": "${X}",
         "RUN cat <<E$": "E$",
     }
     for line, name in owned.items():

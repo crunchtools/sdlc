@@ -915,8 +915,11 @@ def pin_args(job: Job, text: str, stages: list[Parent], argv: list[str]) -> list
         return ["--from", stages[0].pinned, *argv]
     pinned = {stage.index: stage.pinned for stage in stages}
     lines = text.split("\n")
-    froms = [(start, w) for start, joined in instructions(text) if (w := joined.split())[:1]]
-    froms = [(start, w) for start, w in froms if w[0].upper() == "FROM"]
+    froms: list[tuple[int, list[str]]] = []
+    for start, joined in instructions(text):
+        words = joined.split()
+        if words and words[0].upper() == "FROM":
+            froms.append((start, words))
     for index, (start, words) in enumerate(froms):
         if index not in pinned:
             continue

@@ -21,7 +21,7 @@ All notable changes to this project are documented here, following
   is pinned in are found by the same reader, on the line each one starts, so a
   digest never lands in a heredoc body or a swallowed line while the real FROM
   is pulled by tag; a verified stage it cannot find, or an image not on its
-  FROM's line, is a 2. tests/fixtures/buildah_parents.json holds 53
+  FROM's line, is a 2. tests/fixtures/buildah_parents.json holds 54
   Containerfiles with the parents podman 6.2.1 pulled for each. Across 82 fleet
   Containerfiles no parent set or pinned file changes and none is newly refused.
 
