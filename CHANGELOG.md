@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-05
+
 ### Fixed
 
 - Stack detection in the `sdlc` script, and `scripts/convert_repo.py`, read a
