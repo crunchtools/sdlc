@@ -8,6 +8,18 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- The image job's parent check reads a Containerfile the way buildah does, so a
+  registry image buildah pulls can no longer go unverified (sdlc#279, a2386).
+  `logical_lines`, under `final_stage`, `builder_stages` and `copy_sources`,
+  follows imagebuilder's parser and buildkit's heredoc lexer: a heredoc's body
+  is no instruction (a `FROM scratch AS x` in one made `FROM x` read as a stage),
+  a blank line inside a continued instruction is skipped rather than ending it,
+  a continued line keeps its leading blanks, and `# escape=` takes the first
+  character after the `=` and stops at any other leading line, `# syntax=` too.
+  An unterminated heredoc, a bad or second escape directive, and a heredoc named
+  through `$` are a 2. Across 82 fleet Containerfiles no parent set changes and
+  none is newly refused.
+
 - The gate's reply run (`pull_request_review_comment`) no longer fails after
   300 seconds when the PR's `pull_request_target` run is still queued for a
   runner (a2381). No job of a queued run has started, so its gate reads the

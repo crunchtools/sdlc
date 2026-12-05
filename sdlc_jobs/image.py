@@ -699,7 +699,8 @@ def unread_sources(text: str) -> str:
 
     A quoted --mount, and a source named through a variable its own stage declares:
     buildah expands a --from= with the stage's ARGs and ENVs, copy_sources with the
-    globals. FROM refs, heredocs and blank continued lines are #279's, not this.
+    globals. FROM refs are `unmodelled`'s; heredocs and blank continued lines are
+    `logical_lines`', which reads them as buildah does.
     """
     global_args: set[str] = set()
     staged: set[str] = set()
