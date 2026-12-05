@@ -630,9 +630,9 @@ for label, cf, want in (
     ("a final stage chaining to a bootc stage", "FROM x/rhel-bootc AS base\nFROM base\n", "bootc"),
     ("a --platform flag", "FROM --platform=linux/amd64 x/rhel-bootc:10\n", "bootc"),
     (
-        "a continuation line",
+        "a continuation line, joined with no space as buildah does",
         "ARG B=\\\nx/fedora-bootc\nFROM \\\n  --platform=linux/amd64 \\\n  $B AS x\n",
-        "container",
+        "bootc",
     ),
     (
         "a FROM split by a continuation",

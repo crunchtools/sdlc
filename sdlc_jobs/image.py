@@ -71,7 +71,6 @@ from sdlc_jobs._core import (
     build_args,
     cannot,
     containerfile_text,
-    escape_of,
     expand_build_vars,
     fetch_tree,
     final_stage,
@@ -647,10 +646,11 @@ PLAIN_VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))", re.ASCII)
 def unmodelled(text: str) -> str:
     """Why the pin check cannot read `text` as buildah does; "" when it can.
 
-    The check fails closed rather than model these: a heredoc, a blank or comment
-    line inside a continued instruction, an escape directive that is not exactly
-    `\\` or a backtick, a quoted --mount, and an image named through anything but a
-    plain $NAME/${NAME} of a global ARG that no stage ARG default or ENV redefines.
+    The check fails closed rather than model these: an escape directive that is not
+    exactly `\\` or a backtick, a quoted --mount, and an image named through anything
+    but a plain $NAME/${NAME} of a global ARG that no stage ARG default or ENV
+    redefines. A heredoc and a blank or comment line inside a continued instruction
+    are `logical_lines`', which reads them as buildah does.
     """
     plain_text(text)
     lines = text.split("\n")
@@ -660,18 +660,11 @@ def unmodelled(text: str) -> str:
             break
         if found[1].lower() == "escape" and found[2].strip() not in ("\\", "`"):
             return f"its escape directive {found[2].strip()!r} is not exactly \\ or a backtick"
-    escape, pending = escape_of(lines), False
-    for line in lines:
-        bare = line.strip(" \t")
-        if pending and (not bare or bare.startswith("#")):
-            return "a blank or comment line sits inside a continued instruction"
-        if not bare.startswith("#"):
-            pending = line.rstrip(" \t").endswith(escape)
     return unmodelled_refs(logical_lines(text))
 
 
 def unmodelled_refs(instructions: list[str]) -> str:
-    """`unmodelled` for the joined instructions: heredocs, quoted mounts, variables."""
+    """`unmodelled` for the joined instructions: quoted mounts and variables."""
     global_args: set[str] = set()
     redefined: set[str] = set()
     refs: list[str] = []
@@ -679,8 +672,6 @@ def unmodelled_refs(instructions: list[str]) -> str:
     for raw in instructions:
         words = raw.split()
         op = words[0].upper() if words else ""
-        if "<<" in raw:
-            return f"its {op} has a heredoc"
         if any(w.startswith("--mount=") and ("'" in w or '"' in w) for w in words):
             return f"its {op} has a quoted --mount"
         if op == "FROM":

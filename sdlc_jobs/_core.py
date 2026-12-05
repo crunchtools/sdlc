@@ -1042,8 +1042,7 @@ def final_stage(
     """(index of the FROM the last stage is built on, its image), None without a FROM.
 
     Global ARG defaults are filled in, and a `FROM <earlier stage>` is followed back to
-    the FROM that names a real image. Small on purpose: the root `sdlc` script's
-    `final_base` is the thorough one. See `expand_build_vars` for `strict`.
+    the FROM that names a real image. See `expand_build_vars` for `strict`.
     `overrides` are the build's `--build-arg`s, which beat an ARG's default.
     """
     args: dict[str, str] = {}
@@ -1070,3 +1069,15 @@ def final_stage(
             return index, image
         index = earlier[-1]
     return None
+
+
+def final_base(text: str, overrides: Mapping[str, str] | None = None) -> str | None:
+    """The image the last stage of a Containerfile is built on; None for scratch or unknown.
+
+    The one reading: the check job's poll, the root `sdlc` script's stack detection and
+    scripts/convert_repo.py all call this, so none can name a different parent.
+    """
+    found = final_stage(text, strict=False, overrides=overrides)
+    if found is None or not found[1] or found[1].lower() == "scratch":
+        return None
+    return found[1]

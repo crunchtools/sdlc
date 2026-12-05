@@ -464,19 +464,6 @@ def test_what_the_pin_check_cannot_model_is_refused() -> None:
     """Each of these made buildah pull PROBE while the checker saw no image (sdlc#268)."""
     in_build = CONTAINERFILE.replace("RUN mkdir /out", "RUN mkdir /out\n{}")
     cases = [
-        (
-            in_build.format(f"RUN <<EOF\nFROM scratch AS {PROBE}\nEOF\nCOPY --from={PROBE} /a /b"),
-            "heredoc",
-        ),
-        (
-            f"FROM {ROOT_FROM} AS pre\nRUN <<EOF\nFROM scratch AS {PROBE}\nEOF\n"
-            f"FROM {PROBE} AS build\nRUN mkdir /out\n",
-            "heredoc",
-        ),
-        (in_build.format(f"COPY \\\n\n--from={PROBE} /a /b"), "blank or comment line"),
-        (in_build.format(f"COPY \\\n   \n--from={PROBE} /a /b"), "blank or comment line"),
-        (in_build.format(f"COPY \\\n# note\n--from={PROBE} /a /b"), "blank or comment line"),
-        (f"FROM \\\n\n{PROBE} AS build\nRUN mkdir /out\n", "blank or comment line"),
         ("# escape=`x\n" + in_build.format(f"COPY `\n--from={PROBE} /a /b"), "escape directive"),
         ("# escape=` x\n" + in_build.format(f"COPY `\n--from={PROBE} /a /b"), "escape directive"),
         (in_build.format(f'RUN --mount=type=bind,"from={PROBE}",target=/x true'), "quoted --mount"),
@@ -510,6 +497,39 @@ def test_what_the_pin_check_cannot_model_is_refused() -> None:
         assert fragment in msg, (cf, msg)
 
 
+def test_a_heredoc_or_a_blank_continued_line_hides_no_image() -> None:
+    """These were refused as unmodelled (sdlc#268); `logical_lines` reads them as buildah
+    does now, so the image buildah would pull is the one named unpinned."""
+    in_build = CONTAINERFILE.replace("RUN mkdir /out", "RUN mkdir /out\n{}")
+    named = f"{PROBE}, named by"
+    cases = [
+        (
+            in_build.format(f"RUN <<EOF\nFROM scratch AS {PROBE}\nEOF\nCOPY --from={PROBE} /a /b"),
+            named,
+        ),
+        (
+            f"FROM {ROOT_FROM} AS pre\nRUN <<EOF\nFROM scratch AS {PROBE}\nEOF\n"
+            f"FROM {PROBE} AS build\nRUN mkdir /out\n",
+            "is not pinned",
+        ),
+        (in_build.format(f"COPY \\\n\n--from={PROBE} /a /b"), named),
+        (in_build.format(f"COPY \\\n   \n--from={PROBE} /a /b"), named),
+        (in_build.format(f"COPY \\\n# note\n--from={PROBE} /a /b"), named),
+        (f"FROM \\\n\n{PROBE} AS build\nRUN mkdir /out\n", "is not pinned"),
+    ]
+    for cf, fragment in cases:
+        msg = refused(containerfile=cf)
+        assert fragment in msg, (cf, msg)
+    for cf in (
+        in_build.format(f"RUN <<EOF\nFROM {PROBE} AS x\nCOPY --from={PROBE} /a /b\nEOF"),
+        in_build.format("RUN cat <<-EOF > /f && \\\n\n  true\n\tFROM x:1\n\tEOF"),
+        CONTAINERFILE.replace("RUN mkdir /out", "RUN mkdir \\\n# a note\n\n /out"),
+    ):
+        tools, env, tmp = make(containerfile=cf)
+        with tmp:
+            assert assets.run("push", {}, env, tools) == 0, cf
+
+
 def test_split_and_odd_bytes_cannot_hide_an_image() -> None:
     """The third round of sdlc#268: buildah concatenates continuations, breaks on \\n only."""
     in_build = CONTAINERFILE.replace("RUN mkdir /out", "RUN mkdir /out\n{}")
@@ -524,7 +544,7 @@ def test_split_and_odd_bytes_cannot_hide_an_image() -> None:
             in_build.format(
                 f"RUN <\\\n<EOF\nFROM scratch AS {PROBE}\nEOF\nCOPY --from={PROBE} /a /b"
             ),
-            "heredoc",
+            f"{PROBE}, named by",
         ),
         (CONTAINERFILE.replace("RUN mkdir /out", f"RUN mkdir /out\rFROM {PROBE}"), "'\\r'"),
         (CONTAINERFILE.replace("RUN mkdir /out", f"RUN mkdir /out\x1cFROM {PROBE}"), "'\\x1c'"),
