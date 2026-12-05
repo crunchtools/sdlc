@@ -205,6 +205,10 @@ ENV SDLC_GOURMAND_VERSION=${GOURMAND_VERSION} \
 # and there is no ARG for them. There is no engine in this image: the socket
 # is the engine. A shell test does not get to reach for them.
 #
+# openssh-clients is not a toolbox member either: it is `sdlc deploy`'s way to a
+# host for a via = "ssh" service (docs/lifecycle.md), named here rather than
+# left to arrive as git's dependency.
+#
 # Node is here for the node stack (and the docs stack's markdownlint), not for
 # the toolbox: a shell test that reaches for it is still the case below.
 #
@@ -214,7 +218,7 @@ ENV SDLC_GOURMAND_VERSION=${GOURMAND_VERSION} \
 # here. Without that line this list becomes a host-tools grab bag, one repo at
 # a time. tests/contract.sh asserts the toolbox, so it is a tested property
 # rather than an accident of the base image.
-RUN dnf install -y git-core tar zstd libzstd which jq gawk podman-remote skopeo \
+RUN dnf install -y git-core tar zstd libzstd which jq gawk podman-remote skopeo openssh-clients \
  && dnf clean all \
  && rm -rf /var/cache/dnf
 

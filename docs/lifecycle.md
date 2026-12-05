@@ -96,7 +96,7 @@ step succeeded. It is how a seat, which may not merge, hands a change to Prime.
 | `vibe` | a seat, Scott's laptop | nothing beyond podman; it never pushes |
 | `hotfix --until pr` | a seat, Scott's laptop, Prime | git push and PR create, as today |
 | `release`, the rest of `hotfix` | Prime, Scott's laptop | GitHub: Actions write (dispatch) and merge on the release PR; the Desk's admin token for the lease |
-| `deploy` | Prime, Scott's laptop | the Desk's RT token for the `Deploy` queue; for a `ssh` service, the host's ssh key |
+| `deploy` | Prime, Scott's laptop | the Desk's RT token for the `Deploy` queue; for a `ssh` service, the host's ssh key and a Nagios login |
 
 Seats never merge, release or deploy, so a seat never holds those credentials
 and never needs to: it runs `--until pr` and reports. Prime and Scott hold the
@@ -109,7 +109,7 @@ or anything written to the tree (constitution P1). The hosts file names, for
 each credential, the path the machine's own secret store decrypts it to
 (tmpfs, under `$XDG_RUNTIME_DIR`), never the credential itself. The launcher
 mounts each one the next step needs read-only at `/run/secrets/<name>`
-(`github`, `desk`, `rt`), and nothing else. When a credential a step needs is
+(`github`, `desk`, `rt`, `nagios`, `ssh`), and nothing else. When a credential a step needs is
 missing, the command exits with status 2 and names the missing credential.
 Each step runs in a container of its own and declares the credentials it
 reads: the image plans the steps and their credentials (`sdlc life-plan`),
@@ -136,14 +136,23 @@ url = "https://rt.example.org"
 queue = "Deploy"
 robot = "deployer"              # the RT user the deploy robot comments as
 
+[nagios]                        # a via = "ssh" deploy's downtime
+url = "https://nagios.example.org/nagios/cgi-bin"
+tz = "America/New_York"         # the Nagios server's own zone: cmd.cgi reads wall-clock
+
 [host.web]                      # the name [tool.sdlc.deploy] uses
-ssh = "deploy@web.example.org"  # an ssh_config alias works too
+ssh = "deploy@web.example.org"  # resolved in the step's container: no ssh_config
 srv = "/srv"                    # where the host's config record lives
+port = 2222                     # optional
+hostkey = "ssh-ed25519 AAAA..." # the host key; no known_hosts is read
+carries = ["gateway.example.org"]   # services this machine's connection runs through
 
 [secrets]                       # where this machine's secret store decrypts each
 github = "/run/user/1000/sdlc/github"
 desk = "/run/user/1000/sdlc/desk"
 rt = "/run/user/1000/sdlc/rt"
+nagios = "/run/user/1000/sdlc/nagios"   # user:password for the Nagios CGIs
+ssh = "/run/user/1000/sdlc/ssh"         # the deploy key, for via = "ssh"
 ```
 
 A repo names a host by its role (`host = "web"`), the file maps the role to a
@@ -336,6 +345,7 @@ host = "web"                  # a role the machine's hosts.toml maps
 unit = "acquacotta.service"
 health = { port = 8080, path = "/health" }   # parameters, never a command
 settle = 60                   # seconds the service must stay healthy
+nagios = ["ctr-acquacotta.crunchtools.com"]  # optional: default ctr-<service> and <service>
 ```
 
 Steps common to both:
@@ -383,11 +393,18 @@ the probe held) is the evidence.
 yet:
 
 2. **Announce it** (constitution O7): a 60-minute Nagios downtime on the
-   service's checks, cleared at the end only if they are green.
+   service's checks, cleared at the end only if they are green. The checks are
+   every service of the Nagios hosts `nagios` names, or else of whichever of
+   `ctr-<service>` and `<service>` Nagios knows; neither is a 2. The downtime
+   is read back from `statusjson.cgi`, so a wrong `[nagios] tz` is a 2, not a
+   window that missed. First, a robot ticket in flight for the service is a
+   refusal.
 3. **Keep the way back** (R5): tag the outgoing image
    `localhost/<repo>:rollback-<revision>`, keeping the newest two, and save the
-   unit file as it is.
-4. **Pin and install:** rewrite the unit's `Image=` to the digest in
+   unit file as it is. The `/srv` copy must be clean in git, because its
+   committed copy is the way back for the record.
+4. **Pin and install:** rewrite the unit's one image reference (`Image=`, or the
+   image `podman run` names) to the digest in
    `<srv>/<service>/config/<unit>`, install it into `/etc/systemd/system`,
    `restorecon`, `podman pull` the digest, `daemon-reload`, restart.
 5. **Verify** for `settle` seconds: the unit active, the running container's
@@ -401,7 +418,11 @@ yet:
    X.Y.Z (aN)`) and push it, so the host's record is the deploy and nothing
    drifts, then clear the downtime.
 7. **On failure**, put the saved unit and the rollback image back, restart,
-   and verify the old revision is healthy. That is a 1. A rollback that does
+   and verify the old revision is healthy. The saved unit is pointed at the
+   rollback tag, never its own reference, which a pull could move to the
+   release just rolled back; `/srv` goes back to its pre-deploy commit, with a
+   commit of its own if the record was already pushed; and the downtime ends.
+   Once the record is pushed, `verify` is done, so a rerun never rolls back. That is a 1. A rollback that does
    not come back healthy is a 2, with `HOST LEFT BROKEN: <service>` first and
    the downtime left in place.
 
@@ -411,6 +432,11 @@ in flight; a `via = "ssh"` deploy of the gateway that carries the command (it
 would cut its own connection), and of any service named in the robot's
 registry, so one service never has two deployers. Could not run (2): the hosts
 file lacks the role, RT or the host refused, a wait ran out.
+
+`tests/test_life_deploy_ssh.py` drives every step against a stand-in for the
+host, a temporary directory with fake `systemctl`, `podman` and `curl`; with
+`SDLC_HOST_IMAGE=<image>` it also runs them in a container of that image,
+which is how `scripts/self.sh` runs it against the image it just built.
 
 The direction is one deployer. `ssh` exists for the services the robot cannot
 take today (pinned units, the gateway, the proxy). Each one moved into the

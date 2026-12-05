@@ -61,6 +61,30 @@ All notable changes to this project are documented here, following
   as unproven; a ticket closed by a person is a 1. `via = "ssh"` keys are
   shape-checked, then exit 2 until phase 6.
 
+- `sdlc deploy` via ssh (docs/lifecycle.md, phase 6; a2375), for the services
+  the deploy robot does not take yet. Over ssh with the new `ssh` credential
+  and the host key `hosts.toml` pins (`[host.<role>] hostkey`, optional
+  `port`), and nothing from the machine's ~/.ssh, it announces a 60-minute
+  Nagios downtime through the new `nagios` credential and `[nagios] url`/`tz`,
+  read back from Nagios, once every refusal has been checked; keeps the way
+  back (the running image tagged `localhost/<name>:rollback-<rev:12>`, the
+  newest two kept, the installed unit saved); pins the `/srv` copy to the
+  verified digest, installs it, `restorecon`, pulls, `daemon-reload` and
+  restarts; verifies the unit active, the container running the digest's
+  image id and labelled with the release's commit, and sdlc's own loopback
+  health GET for `settle` seconds; commits and pushes the `/srv` change
+  (`deploy <service> X.Y.Z (aN)`, `--item`); and ends the downtime once a
+  Nagios check made after the deploy shows the services OK. A failed deploy
+  rolls back onto the kept image, reverts a `/srv` record already pushed,
+  ends the downtime and is a 1; a rollback that stops anywhere is a 2 that
+  says `HOST LEFT BROKEN` first and leaves the downtime. Once the record is
+  pushed, a rerun never rolls back. It refuses a service in the robot's registry (one
+  deployer; an unreadable registry is a 2), one the machine's connection
+  runs through (`[host.<role>] carries`), a robot ticket in flight, and an
+  uncommitted `/srv` copy. Every host command is sdlc's own argv with checked
+  values, so nothing a repo's pyproject supplies runs on the host. The step
+  runner now prints an undo's failure ahead of the step's own.
+
 - `sdlc vibe`, phase 3 of docs/lifecycle.md: try an idea in a running local
   build with no pull request, then keep it or throw it away. `start <name>`
   branches `vibe/<name>` from origin's default branch, builds

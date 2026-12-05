@@ -122,6 +122,9 @@ test_all() {
            tests/test_hotfix.sh tests/test_mirror_parent.sh tests/test_vibe.sh tests/test_life_hotfix.sh; do
     "$t"
   done
+  # `sdlc deploy` via ssh against a container of the image just built standing
+  # in for the host; `sdlc ci` below runs the same suite with a local stand-in.
+  SDLC_HOST_IMAGE=$1 tests/test_life_deploy_ssh.py
   tests/contract.sh "$1"
   # The four stacks are independent, so they run side by side; each one's output
   # is printed whole when all have finished. The image's own suites are not run
