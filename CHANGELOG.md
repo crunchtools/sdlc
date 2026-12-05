@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-05
+
 ### Fixed
 
 - The image job's parent check reads a Containerfile the way buildah does, so a
