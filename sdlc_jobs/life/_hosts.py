@@ -13,9 +13,16 @@ bin/sdlc mounts it read-only at _mounts.HOSTS, and this reads it:
     queue = "Deploy"
     robot = "deployer"              # the RT user the deploy robot comments as
 
+    [nagios]                        # for a via = "ssh" deploy's downtime
+    url = "https://nagios.example.org/nagios/cgi-bin"
+    tz = "America/New_York"         # the Nagios server's own zone
+
     [host.web]                      # the role [tool.sdlc.deploy] names
-    ssh = "deploy@web.example.org"  # an ssh_config alias works too
+    ssh = "deploy@web.example.org"  # resolved from the step's container: no ssh_config
     srv = "/srv"
+    port = 2222                     # optional
+    hostkey = "ssh-ed25519 AAAA..." # the host's key: no known_hosts is read
+    carries = ["gateway.example.org"]   # services this machine's connection runs through
 
     [secrets]                       # where the machine's secret store decrypts each
     github = "<the file the secret store decrypts it to>"
@@ -39,7 +46,7 @@ from pathlib import Path
 from sdlc_jobs._core import CannotRunError
 from sdlc_jobs.life import _mounts
 
-SECRET_NAMES = ("github", "desk", "rt")
+SECRET_NAMES = ("github", "desk", "rt", "nagios", "ssh")
 
 _URL = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 _QUEUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]*")
@@ -51,6 +58,15 @@ _ROLE = re.compile(r"[a-z][a-z0-9-]*")
 _SSH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(@[A-Za-z0-9_][A-Za-z0-9_.-]*)?")
 # An absolute path with nothing a podman -v would split on (':' ','), no space
 # and no '..'.
+# A public host key as known_hosts holds it, without the host name.
+_HOSTKEY = re.compile(
+    r"(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|rsa-sha2-(256|512)|ssh-rsa) [A-Za-z0-9+/]+={0,2}"
+)
+# An IANA zone name, as zoneinfo reads it.
+_TZ = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*")
+# A container name, as [tool.sdlc.deploy] service is one.
+_SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+PORT_MAX = 65535
 _PATH = re.compile(r"/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*|/")
 
 
@@ -59,6 +75,12 @@ class Host:
     role: str
     ssh: str
     srv: str
+    port: int | None = None
+    # Needed by a via = "ssh" deploy alone, which says so when it is missing.
+    hostkey: str | None = None
+    # The services this machine's own connection to the host runs through:
+    # restarting one would cut the deploy off mid-way, so none is deployed by ssh.
+    carries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,6 +92,8 @@ class Hosts:
     # The RT user the deploy robot writes as: only that user's comment proves
     # a deploy, so `sdlc deploy` needs it before it files anything.
     rt_robot: str | None = None
+    nagios_url: str | None = None
+    nagios_tz: str | None = None
     hosts: Mapping[str, Host] = field(default_factory=dict)
     # Where each credential's file is, by name: paths, never a credential.
     files: Mapping[str, str] = field(default_factory=dict)
@@ -81,12 +105,14 @@ class Hosts:
         return self.hosts[role]
 
     def need(self, key: str) -> str:
-        """desk.url, rt.url, rt.queue or rt.robot, or a 2 naming the missing key."""
+        """desk.url, rt.*, or nagios.*, or a 2 naming the missing key."""
         value = {
             "desk.url": self.desk_url,
             "rt.url": self.rt_url,
             "rt.queue": self.rt_queue,
             "rt.robot": self.rt_robot,
+            "nagios.url": self.nagios_url,
+            "nagios.tz": self.nagios_tz,
         }.get(key)
         if value is None:
             raise CannotRunError(f"{self.where} names no {key}")
@@ -151,12 +177,21 @@ def _roles(doc: Mapping[str, object], where: str) -> dict[str, Host]:
     for role in roles:
         if not _ROLE.fullmatch(role):
             raise CannotRunError(f"{where}: [host.{role}] is not a role name")
-        table = _table(roles, role, ("ssh", "srv"), where)
+        table = _table(roles, role, ("ssh", "srv", "port", "hostkey", "carries"), where)
         ssh = _value(table, "ssh", _SSH, f"host.{role}.ssh", where)
         srv = _value(table, "srv", _PATH, f"host.{role}.srv", where)
         if ssh is None or srv is None:
             raise CannotRunError(f"{where}: [host.{role}] needs both ssh and srv")
-        hosts[role] = Host(role, ssh, srv)
+        port = table.get("port")
+        if port is not None and not (type(port) is int and 0 < port <= PORT_MAX):
+            raise CannotRunError(f"{where}: host.{role}.port is not a port: {port!r}")
+        hostkey = _value(table, "hostkey", _HOSTKEY, f"host.{role}.hostkey", where)
+        carries = table.get("carries", [])
+        if not isinstance(carries, list) or not all(
+            isinstance(c, str) and _SERVICE.fullmatch(c) for c in carries
+        ):
+            raise CannotRunError(f"{where}: host.{role}.carries must be a list of service names")
+        hosts[role] = Host(role, ssh, srv, port, hostkey, tuple(carries))
     return hosts
 
 
@@ -171,11 +206,12 @@ def load(path: Path | None = None) -> Hosts:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise CannotRunError(f"{where} does not parse: {exc}") from exc
-    extra = sorted(set(doc) - {"desk", "rt", "host", "secrets"})
+    extra = sorted(set(doc) - {"desk", "rt", "nagios", "host", "secrets"})
     if extra:
         raise CannotRunError(f"{where} has tables this sdlc does not know: {', '.join(extra)}")
     desk = _table(doc, "desk", ("url",), where)
     rt = _table(doc, "rt", ("url", "queue", "robot"), where)
+    nagios = _table(doc, "nagios", ("url", "tz"), where)
     files = _table(doc, "secrets", SECRET_NAMES, where)
     return Hosts(
         where=where,
@@ -183,6 +219,8 @@ def load(path: Path | None = None) -> Hosts:
         rt_url=_value(rt, "url", _URL, "rt.url", where),
         rt_queue=_value(rt, "queue", _QUEUE, "rt.queue", where),
         rt_robot=_value(rt, "robot", _RT_USER, "rt.robot", where),
+        nagios_url=_value(nagios, "url", _URL, "nagios.url", where),
+        nagios_tz=_value(nagios, "tz", _TZ, "nagios.tz", where),
         hosts=_roles(doc, where),
         files={n: _value(files, n, _PATH, f"secrets.{n}", where) or "" for n in files},
     )

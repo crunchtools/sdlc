@@ -249,7 +249,8 @@ def _attempt(run: Run, step: Step) -> tuple[str, list[tuple[int, str]]]:
             try:
                 step.undo(run)
             except BaseException as undo_exc:
-                failures.append(_verdict(undo_exc))
+                # Ahead of the step's own: of two 2s, the host the undo left is the news.
+                failures.insert(0, _verdict(undo_exc))
         return "failed", failures
     return "done", []
 

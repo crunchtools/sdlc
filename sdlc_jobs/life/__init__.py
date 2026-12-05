@@ -37,7 +37,7 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "test": (),
     "vibe": (),
     "release": ("github", "desk"),
-    "deploy": ("desk", "rt"),
+    "deploy": ("desk", "rt", "nagios", "ssh"),
 }
 
 _USAGE = (

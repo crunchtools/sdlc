@@ -1,7 +1,7 @@
-"""`sdlc deploy`: hand a signed release to the deploy robot and wait for its verdict.
+"""`sdlc deploy`: deploy a signed release, by the deploy robot or over ssh, and verify it.
 
-docs/lifecycle.md is the design; this is its `via = "robot"` path (build plan
-phase 5). `via = "ssh"` is parsed and refused as not built yet until phase 6.
+docs/lifecycle.md is the design: its `via = "robot"` path (build plan phase 5)
+and its `via = "ssh"` path (phase 6), for what the robot does not take yet.
 
     [tool.sdlc.deploy]
     via = "robot"                 # "robot" | "ssh"
@@ -11,8 +11,9 @@ phase 5). `via = "ssh"` is parsed and refused as not built yet until phase 6.
     unit = "acquacotta.service"
     health = { port = 8080, path = "/health" }
     settle = 60
+    nagios = ["ctr-acquacotta.crunchtools.com"]   # optional: the Nagios hosts to quiet
 
-Three steps, each in a container of its own (_runner), each reading back what
+`via = "robot"` is three steps, each in a container of its own (_runner), each reading back what
 it needs rather than trusting an earlier one:
 
     resolve   the digest quay.io/crunchtools/<repo>:X.Y.Z names, signed by the
@@ -37,6 +38,33 @@ The ticket's body is the robot's contract (crunchtools/deployer, "Ticket
 format"): `service:`, `repo:` and `commit:` (all forty characters), nothing
 else. Its subject is the Desk's (`Deploy <service> <version>`), so the Desk's
 own filing and this one find each other.
+
+`via = "ssh"` is the hand path made a command, run on the host over ssh with
+the `ssh` credential, and only commands sdlc wrote (_remote):
+
+    resolve   as above, and refused for a service the robot's registry names
+              (one deployer per service; a registry that cannot be read is a
+              2) or one the machine's connection to the host runs through
+    guard     no robot ticket in flight for the service (rt)
+    announce  a 60-minute Nagios downtime on the service's hosts' services,
+              read back (nagios). The hosts are `nagios`, or else whichever of
+              ctr-<service> and <service> Nagios knows; neither is a 2
+    keep      the way back (R5): the /srv copy clean in git, the running
+              container's image tagged localhost/<name>:rollback-<rev:12>,
+              the newest two kept, the installed unit and its revision saved
+    install   the /srv copy pinned to the digest, installed, restorecon,
+              pulled, daemon-reload, restarted
+    verify    the unit active, the container labelled with the release's
+              commit and the health probe 2xx, once within READY seconds and
+              then every time for `settle`
+    record    the /srv change committed (`deploy <service> X.Y.Z (aN)`), pushed
+    clear     the downtime ended once Nagios says the services are OK; left
+              in place, a 1, when they are not
+
+install and verify undo by rollback: the saved unit and /srv's committed copy
+put back, restarted, and the old revision verified healthy, so a failed deploy
+is a 1. A rollback that does not come back healthy is a 2 whose first line is
+`HOST LEFT BROKEN: <service>`, the downtime left in place.
 """
 
 from __future__ import annotations
@@ -62,7 +90,7 @@ from sdlc_jobs._core import (
     Tools,
     tool_sdlc,
 )
-from sdlc_jobs.life import _hosts
+from sdlc_jobs.life import _hosts, _nagios, _remote
 from sdlc_jobs.life import _runner as runner
 from sdlc_jobs.life._runner import RefusedError, Run, Step, Wait
 from sdlc_jobs.life.release import origin_repo
@@ -101,6 +129,12 @@ POLL = 15.0
 # Statuses: the robot's working ones, its verdicts, and what RT has besides.
 WORKING = ("new", "open")
 LIVE = ("new", "open")
+# via = "ssh": the downtime announced, how long a restarted service has to
+# answer its probe, how often it is asked, and how long Nagios has to see it OK.
+DOWNTIME_MINUTES = 60
+READY = 120.0
+PROBE_EVERY = 5.0
+GREEN_IN = 600.0
 
 
 class ConfigError(CannotRunError):
@@ -115,6 +149,13 @@ class Config:
 
     via: str
     service: str
+    # via = "ssh" alone, each checked against its shape by config().
+    host: str = ""
+    unit: str = ""
+    port: int = 0
+    path: str = ""
+    settle: int = DEFAULT_SETTLE
+    nagios: tuple[str, ...] = ()
 
 
 def _require(ok: bool, why: str) -> None:
@@ -128,19 +169,15 @@ def config(root: Path) -> Config:
     if table is None:
         raise RefusedError("this repo declares no [tool.sdlc.deploy], so it has nothing to deploy")
     _require(isinstance(table, dict), "is not a table")
-    stray = sorted(set(table) - {"via", "service", *SSH_KEYS})
+    stray = sorted(set(table) - {"via", "service", *SSH_KEYS, "nagios"})
     _require(not stray, f"has keys sdlc does not know: {', '.join(stray)}")
     via, service = table.get("via"), table.get("service")
     _require(via in VIAS, f"via must be one of {', '.join(VIAS)}: {via!r}")
     named = isinstance(service, str) and SERVICE.fullmatch(service) is not None
     _require(named, f"service must be the service's container name: {service!r}")
     if via == "ssh":
-        _ssh_shape(table)
-        raise CannotRunError(
-            'via = "ssh" is not built yet (docs/lifecycle.md, build plan phase 6); '
-            "move the service into the robot's registry, or deploy it by hand"
-        )
-    extra = ", ".join(sorted(set(table) & set(SSH_KEYS)))
+        return _ssh_config(table, str(service))
+    extra = ", ".join(sorted(set(table) & {*SSH_KEYS, "nagios"}))
     _require(
         not extra,
         f'{extra} mean something only to via = "ssh"; the robot\'s registry '
@@ -149,8 +186,8 @@ def config(root: Path) -> Config:
     return Config(str(via), str(service))
 
 
-def _ssh_shape(table: Mapping[str, object]) -> None:
-    """The ssh keys' shape, so a malformed one is said now rather than in phase 6."""
+def _ssh_config(table: Mapping[str, object], service: str) -> Config:
+    """`via = "ssh"`'s keys, each its shape: parameters, never a command."""
     health = table.get("health")
     if not isinstance(health, dict) or set(health) != {"port", "path"}:
         raise ConfigError('[tool.sdlc.deploy] health must be { port = N, path = "/..." }')
@@ -164,8 +201,23 @@ def _ssh_shape(table: Mapping[str, object]) -> None:
         and bool(HEALTH_PATH.fullmatch(path)),
         f"settle must be whole seconds: {settle!r}": type(settle) is int and settle > 0,
     }
+    listed = table.get("nagios", [])
+    nagios = tuple(listed) if isinstance(listed, list) else ()
+    shapes[f"nagios must be a list of Nagios host names: {listed!r}"] = isinstance(
+        listed, list
+    ) and all(isinstance(n, str) and SERVICE.fullmatch(n) for n in nagios)
     for why, ok in shapes.items():
         _require(ok, why)
+    return Config(
+        "ssh",
+        service,
+        str(host),
+        str(unit),
+        int(str(port)),
+        str(path),
+        int(str(settle)),
+        tuple(str(n) for n in nagios),
+    )
 
 
 # ------------------------------------------------------------------ the artifact
@@ -335,18 +387,24 @@ def _fetch(http: Http, url: str) -> bytes:
     return answer.body
 
 
+def registry(http: Http) -> dict[str, object] | str:
+    """The robot's registry's [service] table, or why it could not be read."""
+    try:
+        rows = tomllib.loads(_fetch(http, REGISTRY_URL).decode()).get("service")
+    except (OSError, ValueError, CannotRunError) as exc:
+        return str(exc)
+    return rows if isinstance(rows, dict) else "it has no [service] table"
+
+
 def check_registry(run: Run, cfg: Config, repo: str, http: Http) -> None:
     """The service is a row of the robot's registry, and the row is this repo's; a 1 otherwise.
 
     A registry that cannot be read is said and passed: the robot judges the
     name itself, and its refusal comes back from `wait` as a 1.
     """
-    try:
-        rows = tomllib.loads(_fetch(http, REGISTRY_URL).decode()).get("service")
-        unread = "" if isinstance(rows, dict) else "it has no [service] table"
-    except (OSError, ValueError, CannotRunError) as exc:
-        rows, unread = None, str(exc)
-    if unread or not isinstance(rows, dict):
+    rows = registry(http)
+    if not isinstance(rows, dict):
+        unread = rows
         run.say(
             f"   the robot's registry could not be read ({unread}); it will judge {cfg.service}"
         )
@@ -561,6 +619,14 @@ class Deploy:
     http: Http = field(default_factory=_http)
     hosts: Callable[[], _hosts.Hosts] = _hosts.load
     timer: tuple[Callable[[], float], Callable[[float], None]] = (time.monotonic, time.sleep)
+    item: str | None = None
+    # via = "ssh": how a command reaches the host (an Ssh with the run's key,
+    # unless a suite stands a container in for the host), and where on it
+    # systemd's units and the saved way back are.
+    shell: Callable[[Run, _hosts.Host], _remote.Shell] | None = None
+    systemd: str = _remote.SYSTEMD
+    keep: str = _remote.KEEP
+    wall: Callable[[], float] = time.time
 
     def target(self) -> tuple[Config, Artifact]:
         """The config and the release, verified again: each step runs in its own container,
@@ -706,6 +772,323 @@ class Deploy:
         }
 
 
+# ------------------------------------------------------------------ via = "ssh"
+
+
+@dataclass
+class OverSsh:
+    """The ssh path's steps, reading what they share from `d`."""
+
+    d: Deploy
+
+    # what every step reads back ----------------------------------------
+
+    def target(self) -> tuple[Config, Artifact, _hosts.Host]:
+        cfg, art = self.d.target()
+        machine = self.d.hosts().host(cfg.host)
+        return cfg, art, machine
+
+    def host(self, run: Run, machine: _hosts.Host) -> _remote.Host:
+        if self.d.shell is not None:
+            shell = self.d.shell(run, machine)
+        else:
+            if machine.hostkey is None:
+                raise CannotRunError(
+                    f"{self.d.hosts().where} names no host.{machine.role}.hostkey: an ssh deploy "
+                    f"trusts only the host key the hosts file pins"
+                )
+            shell = _remote.Ssh(
+                machine.ssh, machine.port, run.credential("ssh"), machine.hostkey, machine.role
+            )
+        return _remote.Host(shell, self.d.systemd, self.d.keep)
+
+    def nagios(self, run: Run) -> _nagios.Nagios:
+        hosts = self.d.hosts()
+        return _nagios.Nagios(
+            hosts.need("nagios.url"),
+            hosts.need("nagios.tz"),
+            run.credential("nagios"),
+            self.d.http,
+            self.d.wall,
+        )
+
+    def quiet(self, nag: _nagios.Nagios, cfg: Config) -> list[str]:
+        """The Nagios hosts whose services this deploy quiets: named, or found by the service."""
+        known = nag.hosts()
+        if cfg.nagios:
+            missing = [n for n in cfg.nagios if n not in known]
+            if missing:
+                raise CannotRunError(f"Nagios knows no host {', '.join(missing)}")
+            return list(cfg.nagios)
+        found = [n for n in (f"ctr-{cfg.service}", cfg.service) if n in known]
+        if not found:
+            raise CannotRunError(
+                f"Nagios knows neither ctr-{cfg.service} nor {cfg.service}: name the hosts whose "
+                f"checks watch it with [tool.sdlc.deploy] nagios"
+            )
+        return found
+
+    @staticmethod
+    def comment(cfg: Config, art: Artifact) -> str:
+        return f"sdlc deploy {cfg.service} {art.version}"
+
+    @staticmethod
+    def paths(cfg: Config, machine: _hosts.Host) -> tuple[str, str]:
+        """The /srv copy, relative to srv, and its absolute path."""
+        rel = f"{cfg.service}/config/{cfg.unit}"
+        return rel, f"{machine.srv.rstrip('/')}/{rel}"
+
+    # resolve, guard --------------------------------------------------------
+
+    def resolve(self, run: Run) -> None:
+        cfg, art, machine = self.target()
+        run.say(f"   {art.image}:{art.version} is {art.digest}, signed, built from {art.commit}")
+        if cfg.service in machine.carries:
+            raise RefusedError(
+                f"{cfg.service} carries this machine's connection to {machine.role}: restarting it "
+                f"would cut the deploy off mid-way. Deploy it from the host itself"
+            )
+        rows = registry(self.d.http)
+        if not isinstance(rows, dict):
+            raise CannotRunError(
+                f"the robot's registry could not be read ({rows}), so nothing shows {cfg.service} "
+                f"has no other deployer"
+            )
+        if cfg.service in rows:
+            raise RefusedError(
+                f"{cfg.service} is in the deploy robot's registry: one deployer per service. Set "
+                f'[tool.sdlc.deploy] via = "robot"'
+            )
+        run.say(f"   {cfg.service} is not the robot's; it goes to {machine.role} over ssh")
+
+    def guard(self, run: Run) -> None:
+        cfg, _art, _machine = self.target()
+        rt, _robot = self.d.rt(run)
+        for number in rt.live():
+            if rt.fields(number).get("service") == cfg.service:
+                raise RefusedError(
+                    f"RT#{number} is a deploy robot ticket in flight for {cfg.service}: one "
+                    f"deployer at a time"
+                )
+
+    # announce ----------------------------------------------------------------
+
+    def announced(self, run: Run) -> bool:
+        cfg, art, _machine = self.target()
+        nag = self.nagios(run)
+        return all(nag.ours(h, self.comment(cfg, art)) for h in self.quiet(nag, cfg))
+
+    def announce(self, run: Run) -> None:
+        cfg, art, _machine = self.target()
+        nag = self.nagios(run)
+        for name in self.quiet(nag, cfg):
+            if not nag.ours(name, self.comment(cfg, art)):
+                nag.schedule(name, DOWNTIME_MINUTES, self.comment(cfg, art))
+            run.say(f"   {name}: {DOWNTIME_MINUTES} minutes of downtime on its services")
+
+    # keep --------------------------------------------------------------------
+
+    def installed(self, run: Run) -> bool:
+        """The installed unit already pins this release: the way back was kept before it."""
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        return _remote.pins(host.read(host.installed(cfg.unit)), art.image, art.digest)
+
+    def keep(self, run: Run) -> None:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        rel, copy = self.paths(cfg, machine)
+        dirty = host.git(machine.srv, "status", "--porcelain", "--", rel)
+        if dirty.returncode != 0:
+            raise CannotRunError(f"{machine.srv} is not a git repository on the host")
+        if (dirty.stdout or "").strip():
+            raise RefusedError(
+                f"{copy} has a change git does not hold: commit or discard it, so the way back "
+                f"is the committed copy"
+            )
+        text = host.read(copy)
+        if text is None:
+            raise RefusedError(f"{copy} does not exist: the unit's record is not in {machine.srv}")
+        _remote.pin(text, art.image, art.digest)  # refuses a unit it cannot pin, before anything
+        live = host.running(cfg.service)
+        if live is None:
+            raise RefusedError(
+                f"no container {cfg.service} is running, so there is no way back to keep: start "
+                f"it, or deploy it by hand"
+            )
+        image_id, revision = live
+        if not COMMIT.fullmatch(revision):
+            raise RefusedError(
+                f"the running {cfg.service} carries no revision label, so nothing would show the "
+                f"way back came back"
+            )
+        unit = host.read(host.installed(cfg.unit))
+        if unit is None:
+            raise RefusedError(f"{host.installed(cfg.unit)} is not installed")
+        name = art.repo.rpartition("/")[2]
+        tag = host.keep_image(image_id, name, revision)
+        host.must(["mkdir", "-p", "--", host.keep])
+        host.write(f"{host.keep}/{cfg.unit}", unit)
+        host.write(f"{host.keep}/{cfg.unit}.revision", revision)
+        run.say(f"   the way back: {tag}, and the unit as installed, in {host.keep}")
+
+    # install -----------------------------------------------------------------
+
+    def installed_and_running(self, run: Run) -> bool:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        live = host.running(cfg.service)
+        return (
+            _remote.pins(host.read(host.installed(cfg.unit)), art.image, art.digest)
+            and _remote.pins(host.read(self.paths(cfg, machine)[1]), art.image, art.digest)
+            and live is not None
+            and live[1] == art.commit
+        )
+
+    def install(self, run: Run) -> None:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        _rel, copy = self.paths(cfg, machine)
+        text = host.read(copy)
+        if text is None:
+            raise RefusedError(f"{copy} does not exist")
+        host.write(copy, _remote.pin(text, art.image, art.digest))
+        host.pull(f"{art.image}@{art.digest}")
+        host.install(copy, cfg.unit)
+        host.restart(cfg.unit)
+        run.say(f"   {cfg.unit} pinned to {art.digest} and restarted")
+
+    # verify ------------------------------------------------------------------
+
+    def settled(self, host: _remote.Host, cfg: Config, commit: str) -> None:
+        """Healthy once within READY, then every time it is asked for `settle`; a 1 otherwise."""
+        clock, sleep = self.d.timer
+
+        def check() -> str | None:
+            """Why it is not healthy, or None."""
+            if not host.active(cfg.unit):
+                return f"{cfg.unit} is not active"
+            live = host.running(cfg.service)
+            if live is None or live[1] != commit:
+                running = live[1][:12] if live else "nothing"
+                return f"{cfg.service} runs revision {running or 'unlabelled'}, not {commit[:12]}"
+            ok, said = host.healthy(cfg.port, cfg.path)
+            return None if ok else said
+
+        deadline = clock() + READY
+        why = check()
+        while why is not None:
+            if clock() >= deadline:
+                raise RefusedError(f"{cfg.service} did not come up within {READY:.0f}s: {why}")
+            sleep(PROBE_EVERY)
+            why = check()
+        until = clock() + cfg.settle
+        while clock() < until:
+            sleep(min(PROBE_EVERY, max(until - clock(), 0)))
+            why = check()
+            if why is not None:
+                raise RefusedError(f"{cfg.service} did not stay healthy for {cfg.settle}s: {why}")
+
+    def verify(self, run: Run) -> None:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        self.settled(host, cfg, art.commit)
+        run.say(f"   {cfg.service} runs {art.commit[:12]} and stayed healthy for {cfg.settle}s")
+
+    def rollback(self, run: Run) -> None:
+        """Put the saved unit and /srv's committed copy back, and see the old revision healthy."""
+        cfg, _art, machine = self.target()
+        broken = f"HOST LEFT BROKEN: {cfg.service}"
+        try:
+            host = self.host(run, machine)
+            rel, _copy = self.paths(cfg, machine)
+            saved = f"{host.keep}/{cfg.unit}"
+            old = (host.read(f"{saved}.revision") or "").strip()
+            _saved(host.read(saved) is not None and bool(COMMIT.fullmatch(old)), host.keep)
+            host.must(["git", "-C", machine.srv, "checkout", "HEAD", "--", rel])
+            host.install(saved, cfg.unit)
+            host.restart(cfg.unit)
+            self.settled(host, cfg, old)
+        except (RefusedError, CannotRunError) as exc:
+            raise CannotRunError(
+                f"{broken}: the rollback did not come back healthy: {exc}; the downtime is left "
+                f"in place"
+            ) from exc
+        run.say(f"   rolled back: {cfg.service} runs {old[:12]} again, healthy")
+
+    # record ------------------------------------------------------------------
+
+    def recorded(self, run: Run) -> bool:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        rel, _copy = self.paths(cfg, machine)
+        head = host.git(machine.srv, "show", f"HEAD:{rel}")
+        dirty = host.git(machine.srv, "status", "--porcelain", "--", rel)
+        ahead = host.git(machine.srv, "rev-list", "--count", "@{upstream}..HEAD")
+        return (
+            head.returncode == 0
+            and _remote.pins(head.stdout, art.image, art.digest)
+            and not (dirty.stdout or "").strip()
+            and ahead.returncode == 0
+            and (ahead.stdout or "").strip() == "0"
+        )
+
+    def record(self, run: Run) -> None:
+        cfg, art, machine = self.target()
+        host = self.host(run, machine)
+        rel, _copy = self.paths(cfg, machine)
+        item = f" ({self.d.item})" if self.d.item else ""
+        message = f"deploy {cfg.service} {art.version}{item}"
+        if (host.git(machine.srv, "status", "--porcelain", "--", rel).stdout or "").strip():
+            host.must(["git", "-C", machine.srv, "commit", "--quiet", "-m", message, "--", rel])
+        host.must(["git", "-C", machine.srv, "push", "--quiet"])
+        run.say(f"   {machine.srv}: {message}, pushed")
+
+    # clear -------------------------------------------------------------------
+
+    def cleared(self, run: Run) -> bool:
+        cfg, art, _machine = self.target()
+        nag = self.nagios(run)
+        return not any(nag.ours(h, self.comment(cfg, art)) for h in self.quiet(nag, cfg))
+
+    def clear(self, run: Run) -> None:
+        cfg, art, _machine = self.target()
+        nag = self.nagios(run)
+        names = self.quiet(nag, cfg)
+
+        def green() -> bool:
+            return not any(nag.red(h) for h in names)
+
+        try:
+            runner.wait_for(
+                green,
+                Wait(f"Nagios to see {cfg.service} OK", nag.url, GREEN_IN, POLL),
+                self.d.timer,
+            )
+        except runner.WaitExpiredError:
+            red = [line for h in names for line in nag.red(h)]
+            raise RefusedError(
+                f"{cfg.service} is deployed and verified, and Nagios still says:\n"
+                + "\n".join(red)
+                + f"\nthe downtime is left in place for its {DOWNTIME_MINUTES} minutes"
+            ) from None
+        ended = sum(nag.end(h, self.comment(cfg, art)) for h in names)
+        run.say(f"   Nagios sees {cfg.service} OK; {ended} downtime window(s) ended")
+        run.result = {
+            "repo": art.repo,
+            "version": art.version,
+            "commit": art.commit,
+            "digest": art.digest,
+            "service": cfg.service,
+            "host": cfg.host,
+        }
+
+
+def _saved(ok: bool, keep: str) -> None:
+    if not ok:
+        raise CannotRunError(f"no saved unit and revision in {keep} to put back")
+
+
 def _stalled(number: int, cfg: Config, last: str | None) -> str:
     """The robot's last comment, the service's own output on it, and what it means."""
     said = last.strip() if last else "the ticket carries no comment from the robot"
@@ -718,8 +1101,34 @@ def _stalled(number: int, cfg: Config, last: str | None) -> str:
     return f"RT#{number} was handed back by the robot, and nothing it deployed stayed:\n{said}"
 
 
+def ssh_steps(d: Deploy) -> list[Step]:
+    """The ssh path's steps, each declaring the one credential it reads."""
+    o = OverSsh(d)
+    return [
+        Step("resolve", o.resolve),
+        Step("guard", o.guard, needs=("rt",)),
+        Step("announce", o.announce, done=o.announced, needs=("nagios",)),
+        Step("keep", o.keep, done=o.installed, needs=("ssh",)),
+        Step("install", o.install, done=o.installed_and_running, undo=o.rollback, needs=("ssh",)),
+        Step("verify", o.verify, undo=o.rollback, needs=("ssh",)),
+        Step("record", o.record, done=o.recorded, needs=("ssh",)),
+        Step("clear", o.clear, done=o.cleared, needs=("nagios",)),
+    ]
+
+
+def via(root: Path) -> str:
+    """The path the repo declares, read loosely: config() is what refuses a bad one."""
+    try:
+        table = tool_sdlc(root).get("deploy")
+    except CannotRunError:
+        return "robot"
+    return "ssh" if isinstance(table, dict) and table.get("via") == "ssh" else "robot"
+
+
 def steps(d: Deploy) -> list[Step]:
-    """resolve, ticket, wait, in that order; only ticket and wait read the rt credential."""
+    """resolve, ticket, wait for the robot; ssh_steps for via = "ssh"."""
+    if via(d.root) == "ssh":
+        return ssh_steps(d)
     return [
         Step("resolve", d.resolve),
         Step("ticket", d.file, done=d.filed, needs=("rt",)),
@@ -736,8 +1145,11 @@ def main(argv: list[str], d: Deploy | None = None) -> int:
         d = Deploy(Path.cwd(), repo, None, Registry())
     p = runner.parser("deploy", steps(d))
     p.add_argument("--version", help="X.Y.Z to deploy (default: the newest vX.Y.Z, if :latest)")
+    p.add_argument("--item", help="the Ashigaru item, aN, for the /srv commit of an ssh deploy")
     args = p.parse_args(argv)
     if args.version is not None and not SEMVER.fullmatch(args.version):
         raise CannotRunError(f"--version wants X.Y.Z, not {args.version!r}")
-    d.version = args.version
+    if args.item is not None and not re.fullmatch(r"a[1-9][0-9]*", args.item):
+        raise CannotRunError(f"--item wants aN, not {args.item!r}")
+    d.version, d.item = args.version, args.item
     return runner.main("deploy", argv, steps(d), args)

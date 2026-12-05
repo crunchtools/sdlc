@@ -11,7 +11,8 @@ flight is refused whatever its subject. The verdict: the robot's newest comment
 "Deployed." of this commit with the release's digest is a 0; a ticket resolved
 by hand, a stale "Deployed." under a newer refusal, or another digest is a 1;
 stalled is a 1 with its last word; still `new` after five minutes is a 2.
-Nothing reaches the network or a real RT.
+The ssh path has its own suite, tests/test_life_deploy_ssh.py. Nothing reaches the
+network or a real RT.
 
 Run: tests/test_life_deploy.py   (needs python3 only)
 """
@@ -649,7 +650,15 @@ def test_config_is_checked() -> None:
             '[tool.sdlc.deploy]\nvia = "ssh"\nservice = "s"\nhost = "web"\n'
             'unit = "s.service"\nhealth = { port = 8080, path = "/health" }\n'
         )
-        assert "not built yet" in raises(CannotRunError, lambda: deploy.config(root))
+        cfg = deploy.config(root)
+        assert (cfg.via, cfg.host, cfg.unit, cfg.port, cfg.path, cfg.settle) == (
+            "ssh",
+            "web",
+            "s.service",
+            8080,
+            "/health",
+            deploy.DEFAULT_SETTLE,
+        )
 
 
 def test_the_hosts_file_names_the_robot() -> None:

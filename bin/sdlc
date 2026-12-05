@@ -2200,7 +2200,7 @@ life_names_ok() {      # name,name -> 0 when each is a credential sdlc knows
   set -- $1
   IFS=$_lifs
   for _lnk in "$@"; do
-    case $_lnk in github|desk|rt) ;; *) return 1 ;; esac
+    case $_lnk in github|desk|rt|nagios|ssh) ;; *) return 1 ;; esac
   done
 }
 

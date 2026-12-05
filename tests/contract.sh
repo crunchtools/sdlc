@@ -73,6 +73,7 @@ for probe in \
   "lychee:lychee --version" \
   "podman-remote:podman-remote --version" \
   "skopeo:skopeo --version" \
+  "ssh:ssh -V" \
   "gpg:gpg --version" \
   "rpmsign:rpmsign --version" \
   "rpmkeys:rpmkeys --version" \
