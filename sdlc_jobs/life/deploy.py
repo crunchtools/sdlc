@@ -209,14 +209,14 @@ def _ssh_config(table: Mapping[str, object], service: str) -> Config:
     for why, ok in shapes.items():
         _require(ok, why)
     return Config(
-        "ssh",
-        service,
-        str(host),
-        str(unit),
-        int(str(port)),
-        str(path),
-        int(str(settle)),
-        tuple(str(n) for n in nagios),
+        via="ssh",
+        service=service,
+        host=str(host),
+        unit=str(unit),
+        port=int(str(port)),
+        path=str(path),
+        settle=int(str(settle)),
+        nagios=tuple(str(n) for n in nagios),
     )
 
 

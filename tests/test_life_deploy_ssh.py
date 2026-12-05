@@ -90,10 +90,13 @@ PORT = 2222
 TAG = f"localhost/demo:rollback-{OTHER[:12]}"
 
 
-def ssh_pyproject(service: str = SERVICE, unit: str = UNIT, path: str = "/health") -> str:
+def ssh_pyproject(
+    service: str = SERVICE, unit: str = UNIT, path: str = "/health", nagios: tuple[str, ...] = ()
+) -> str:
+    named = f"nagios = {json.dumps(list(nagios))}\n" if nagios else ""
     return (
         f'[tool.sdlc.deploy]\nvia = "ssh"\nservice = "{service}"\nhost = "web"\nunit = "{unit}"\n'
-        f'health = {{ port = 8080, path = "{path}" }}\nsettle = 10\n'
+        f'health = {{ port = 8080, path = "{path}" }}\nsettle = 10\n{named}'
     )
 
 
@@ -334,7 +337,7 @@ class FakeNagios:
 class Net:
     """deploy's one Http: Nagios, else RT and the robot's registry."""
 
-    def __init__(self, rt: FakeRt, nag: FakeNagios) -> None:
+    def __init__(self, rt: FakeRt, nag: deploy.Http) -> None:
         self.rt, self.nag = rt, nag
 
     def __call__(
@@ -353,6 +356,7 @@ class World:
     reg: FakeRegistry
     rt: FakeRt
     nag: FakeNagios
+    net: Net
     host: StandIn
     hosts: _hosts.Hosts
     secrets: Path
@@ -390,6 +394,7 @@ def world(mode: str, opts: Opts = PLAIN) -> Iterator[World]:
     w.nag = FakeNagios(
         {f"ctr-{service}": {"http": 2, "container": 2}, "other.example.org": {"ping": 2}}
     )
+    w.net = Net(w.rt, w.nag)
     with tempfile.TemporaryDirectory() as tmp:
         root, w.secrets, clock = Path(tmp), Path(tmp) / "secrets", Clock()
         text = ssh_pyproject(service, unit) if opts.pyproject is None else opts.pyproject
@@ -398,7 +403,7 @@ def world(mode: str, opts: Opts = PLAIN) -> Iterator[World]:
         for name, secret in {"rt": "rt-token", "nagios": "sdlc:pw", "ssh": "key"}.items():
             (w.secrets / name).write_text(secret + "\n")
         w.d = deploy.Deploy(
-            root, REPO, None, w.reg, http=Net(w.rt, w.nag), hosts=lambda: w.hosts,
+            root, REPO, None, w.reg, http=w.net, hosts=lambda: w.hosts,
             timer=(clock.time, clock.sleep), item=opts.item,
             systemd=w.host.systemd, keep=w.host.keep, wall=lambda: T0 + clock.now,
         )  # fmt: skip
@@ -793,36 +798,63 @@ def test_the_hosts_file_refuses_a_bad_key_port_carries_and_unknown_nagios_key() 
         assert case
 
 
-def test_ssh_trusts_only_the_pinned_host_key_and_its_own_key() -> None:
-    """The real transport: no ~/.ssh, the pinned key under an alias, one quoted command."""
+def test_ssh_trusts_only_the_pinned_host_key_and_holds_its_key_only_in_an_agent() -> None:
+    """The real transport: no ~/.ssh, the pinned key under an alias, the key only in an agent."""
     with tempfile.TemporaryDirectory() as tmp:
-        fake = Path(tmp) / "ssh"
-        seen = Path(tmp) / "seen"
+        key_file = Path(tmp) / "id"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f", str(key_file)],
+            check=True,
+        )  # a missing ssh-keygen fails the test: it is in the image
+        key = key_file.read_text()
+        fingerprint = subprocess.run(
+            ["ssh-keygen", "-l", "-f", f"{key_file}.pub"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()[1]
+        bin_dir, seen = Path(tmp) / "bin", Path(tmp) / "seen"
+        bin_dir.mkdir()
+        fake = bin_dir / "ssh"
+        out = shlex.quote(str(seen))
         fake.write_text(
             "#!/bin/sh\n"
-            f'for a; do printf "%s\\n" "$a"; done > {shlex.quote(str(seen))}\n'
+            f'for a; do printf "%s\\n" "$a"; done > {out}\n'
             'for a; do case $a in UserKnownHostsFile=*) cat "${a#*=}" >> '
-            f'{shlex.quote(str(seen))}.known ;; -i) k=1 ;; *) [ -n "${{k:-}}" ] && '
-            f'stat -c %a "$a" > {shlex.quote(str(seen))}.mode; k= ;; esac; done\n'
+            f"{out}.known ;; IdentityAgent=*) s=${{a#*=}} ;; esac; done\n"
+            f"SSH_AUTH_SOCK=$s ssh-add -l > {out}.held 2>&1\n"
             'exit "${SSH_EXIT:-0}"\n'
         )
         fake.chmod(0o755)
-        ssh = _remote.Ssh("deploy@web.example.org", 2222, "KEY", "ssh-ed25519 AAAA", "web")
-        env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
-        with mock_env(env):
+        host_key = "ssh-ed25519 AAAA"
+        ssh = _remote.Ssh("deploy@web.example.org", 2222, key, host_key, "web")
+        with mock_env({**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}):
             assert ssh(["cat", "--", "/srv/a b"], 10).returncode == 0
             words = seen.read_text().splitlines()
             assert words[-3:] == ["--", "deploy@web.example.org", "cat -- '/srv/a b'"], words
-            for opt in ("BatchMode=yes", "IdentitiesOnly=yes", "IdentityAgent=none",
-                        "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null",
-                        "HostKeyAlias=sdlc-web"):  # fmt: skip
+            for opt in ("BatchMode=yes", "StrictHostKeyChecking=yes", "IdentityFile=none",
+                        "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=sdlc-web"):  # fmt: skip
                 assert opt in words, opt
+            assert "-i" not in words and "IdentitiesOnly=yes" not in words, words
             assert words[words.index("-F") + 1] == "/dev/null"
             assert words[words.index("-p") + 1] == "2222"
-            assert (Path(f"{seen}.known")).read_text() == "sdlc-web ssh-ed25519 AAAA\n"
-            assert (Path(f"{seen}.mode")).read_text().strip() == "600"
+            assert Path(f"{seen}.known").read_text() == f"sdlc-web {host_key}\n"
+            assert fingerprint in Path(f"{seen}.held").read_text(), "the agent holds the key"
+            sock = next(w.split("=", 1)[1] for w in words if w.startswith("IdentityAgent="))
+            for word in words:
+                assert key.strip() not in word and str(key_file) not in word, word
+                assert not Path(word).is_file() or word == "/dev/null", word
+            assert not Path(sock).exists(), "the agent's socket is gone"
+            gone = subprocess.run(
+                ["ssh-add", "-l"], env={**os.environ, "SSH_AUTH_SOCK": sock},
+                capture_output=True, check=False,
+            )  # fmt: skip
+            assert gone.returncode != 0, "the agent is stopped"
             os.environ["SSH_EXIT"] = "255"
             raises(CannotRunError, lambda: ssh(["true"], 10))
+            del os.environ["SSH_EXIT"]
+            bad = _remote.Ssh("deploy@web.example.org", None, "not a key", host_key, "web")
+            assert "not a private key" in raises(CannotRunError, lambda: bad(["true"], 10))
 
 
 @contextlib.contextmanager
@@ -835,6 +867,67 @@ def mock_env(env: Mapping[str, str]) -> Iterator[None]:
     finally:
         os.environ.clear()
         os.environ.update(saved)
+
+
+def test_the_explicit_nagios_hosts_get_the_downtime_and_it_ends_there() -> None:
+    named = ("a.example.org", "b.example.org")
+    for mode in modes():
+        with world(mode, Opts(pyproject=ssh_pyproject(nagios=named))) as w:
+            for name in named:
+                w.nag.hosts[name] = {"http": 2}
+            ends(w, launch(w), CLEAN)
+            hosts = [f["host"] for c, f in w.nag.cmds if c == SCHEDULE]
+            assert hosts == list(named), f"[{mode}] {hosts}"
+            assert [c for c, _ in w.nag.cmds].count(DELETE) == len(named), f"[{mode}] {w.nag.cmds}"
+            assert w.nag.downtimes == {}, mode
+        with world(mode, Opts(pyproject=ssh_pyproject(nagios=(named[0], "gone.example.org")))) as w:
+            w.nag.hosts[named[0]] = {"http": 2}
+            ends(w, launch(w), CANNOT_RUN, "Nagios knows no host gone.example.org")
+            assert w.nag.cmds == [] and w.host.sent == [] and not w.host.log(), mode
+
+
+def _nagios_says(answer: Response) -> Callable[[str], _nagios.Nagios]:
+    def make(credential: str) -> _nagios.Nagios:
+        return _nagios.Nagios(NAGIOS_URL, TZ, credential, lambda *_a: answer)
+
+    return make
+
+
+def _status(doc: object) -> Response:
+    return Response(200, json.dumps(doc).encode())
+
+
+def test_nagios_that_answers_wrongly_is_a_2_naming_what_it_said() -> None:
+    ok = {"type_code": 0}
+    reads = {
+        "a 500": (Response(500, b""), "answered 500"),
+        "not JSON": (Response(200, b"<html>login</html>"), "no JSON"),
+        "refused": (_status({"result": {"type_code": 1, "message": "bad query"}}), "bad query"),
+        "no result": (_status({"data": {}}), "no result"),
+        "no data": (_status({"result": ok}), "has no data"),
+        "data a list": (_status({"result": ok, "data": []}), "has no data"),
+        "hostlist a list": (_status({"result": ok, "data": {"hostlist": []}}), "not a table"),
+    }
+    for case, (answer, said) in reads.items():
+        msg = raises(CannotRunError, lambda a=answer: _nagios_says(a)("sdlc:pw").hosts())
+        assert said in msg, f"{case}: {msg}"
+    msg = raises(
+        CannotRunError,
+        lambda: _nagios_says(Response(200, b"Error: not authorized"))("sdlc:pw").schedule(
+            f"ctr-{SERVICE}", 60, COMMENT
+        ),
+    )
+    assert "did not take command" in msg, msg
+    for credential in ("nocolon", ":pw", "sdlc:"):
+        msg = raises(CannotRunError, lambda c=credential: _nagios_says(_status({}))(c).hosts())
+        assert "user:password" in msg, credential
+
+
+def test_nagios_that_answers_500_during_announce_is_a_2_with_no_host_command() -> None:
+    for w in worlds():
+        w.net.nag = lambda *_a: Response(500, b"")
+        ends(w, launch(w), CANNOT_RUN, "Nagios answered 500")
+        assert w.host.sent == [] and w.nag.cmds == [], w.mode
 
 
 def main() -> int:

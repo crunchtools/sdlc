@@ -16,12 +16,15 @@ host, or in a temporary directory.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shlex
 import subprocess
 import tempfile
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -38,6 +41,8 @@ ROLLBACKS_KEPT = 2
 TAG_SUFFIX = 12
 # ssh's own exit status when it failed, never the remote command's.
 SSH_FAILED = 255
+# How long the call's own ssh-agent has to start, load the key and stop.
+AGENT_READY = 10
 # Where the outgoing unit and its revision are saved: the host's, not /srv's,
 # because /srv's copy is the record and is restored from its own git.
 KEEP = "/var/lib/sdlc/deploy"
@@ -53,7 +58,12 @@ class Shell(Protocol):
 
 @dataclass(frozen=True)
 class Ssh:
-    """`ssh` to `target` with only the key and host key given: BatchMode, no ~/.ssh."""
+    """`ssh` to `target` with only the key and host key given: BatchMode, no ~/.ssh.
+
+    The key reaches ssh through an agent of this call's own, loaded from
+    stdin, so it is only ever in memory (constitution P1): never a file, an
+    argv or the environment. The agent ends with the call.
+    """
 
     target: str
     port: int | None
@@ -64,14 +74,11 @@ class Ssh:
     def __call__(self, argv: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
         alias = f"sdlc-{self.role}"
         with tempfile.TemporaryDirectory() as scratch:
-            key, known = Path(scratch) / "key", Path(scratch) / "known_hosts"
-            fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(self.key.strip() + "\n")
+            sock, known = Path(scratch) / "agent", Path(scratch) / "known_hosts"
             known.write_text(f"{alias} {self.hostkey}\n")
             cmd = [
-                "ssh", "-F", "/dev/null", "-i", str(key),
-                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                "ssh", "-F", "/dev/null", "-o", "IdentityFile=none",
+                "-o", f"IdentityAgent={sock}", "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"HostKeyAlias={alias}",
                 "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
@@ -79,19 +86,54 @@ class Ssh:
             if self.port is not None:
                 cmd += ["-p", str(self.port)]
             cmd += ["--", self.target, shlex.join(argv)]
-            try:
-                done = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=timeout, check=False
-                )
-            except subprocess.TimeoutExpired:
-                raise CannotRunError(f"{argv[0]} on the host ran past {timeout}s") from None
-            except OSError as exc:
-                raise CannotRunError(f"ssh could not run: {exc}") from exc
+            with _agent(sock, self.key):
+                try:
+                    done = subprocess.run(
+                        cmd, capture_output=True, text=True, timeout=timeout, check=False
+                    )
+                except subprocess.TimeoutExpired:
+                    raise CannotRunError(f"{argv[0]} on the host ran past {timeout}s") from None
+                except OSError as exc:
+                    raise CannotRunError(f"ssh could not run: {exc}") from exc
         # The host was not reached: no command ran.
         if done.returncode == SSH_FAILED:
             err = (done.stderr or "").strip().splitlines()
             raise CannotRunError(f"ssh to {self.target} failed: {err[-1] if err else 'exit 255'}")
         return done
+
+
+@contextlib.contextmanager
+def _agent(sock: Path, key: str) -> Iterator[None]:
+    """An ssh-agent on `sock` holding `key`, read from stdin; stopped on the way out."""
+    try:
+        agent = subprocess.Popen(  # the agent's own argv: sdlc's words and a scratch path
+            ["ssh-agent", "-D", "-a", str(sock)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        raise CannotRunError(f"ssh-agent could not run: {exc}") from exc
+    try:
+        deadline = time.monotonic() + AGENT_READY
+        while not sock.exists():
+            if agent.poll() is not None or time.monotonic() > deadline:
+                raise CannotRunError("ssh-agent did not start")
+            time.sleep(0.05)
+        added = subprocess.run(
+            ["ssh-add", "-q", "-"],
+            input=key.strip() + "\n",
+            env={**os.environ, "SSH_AUTH_SOCK": str(sock)},
+            capture_output=True,
+            text=True,
+            timeout=AGENT_READY,
+            check=False,
+        )
+        if added.returncode != 0:
+            raise CannotRunError("the ssh credential is not a private key ssh-add can load")
+        yield
+    finally:
+        agent.terminate()
+        agent.wait(timeout=AGENT_READY)
 
 
 @dataclass
