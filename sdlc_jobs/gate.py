@@ -77,6 +77,7 @@ REVIEWER = APP_LOGIN
 REVIEW_FAILED = "<!-- gatehouse review failed -->"
 MIN_REASON = 20  # characters a `not a bug:` reason needs, after whitespace collapse
 POLLS, POLL_SECONDS = 60, 5
+NOT_STARTED = ("queued", "pending", "requested")  # run statuses no job has started under
 FORBIDDEN = 403
 
 _CARRIED = re.compile(r"<!-- gatehouse carried ([0-9a-f ]*) -->")
@@ -318,6 +319,43 @@ def _is_ours(run: Mapping[str, Any], head_repo: str) -> bool:
     )
 
 
+def _settle(api: Api, run_url: str, sleep: Callable[[float], None]) -> str:
+    """The run's status once it completes or is found not started, else at the last poll.
+
+    A run still in progress will gate on its own when it gets there, and GitHub
+    refuses to re-run a job until its run has completed.
+    """
+    status = ""
+    for _ in range(POLLS):
+        status = api.request("GET", run_url).get("status")
+        if status == "completed" or status in NOT_STARTED:
+            break
+        sleep(POLL_SECONDS)
+    return status
+
+
+def _rerun(api: Api, repo: str, run_id: int) -> int:
+    """Re-run the gate job of a completed pull_request_target run."""
+    jobs = api.pages(f"/repos/{repo}/actions/runs/{run_id}/jobs", key="jobs")
+    job = next((j for j in jobs if j.get("name") == GATE_JOB), None)
+    if job is None:
+        print(f"::error::no job named '{GATE_JOB}' in run {run_id}.")
+        return FOUND
+    try:
+        api.request("POST", f"/repos/{repo}/actions/jobs/{job['id']}/rerun")
+    except ApiError as err:
+        if err.status != FORBIDDEN:
+            raise
+        # A fork's pull request token is read-only, so this is expected there.
+        print(
+            f"::error::this token cannot re-run '{GATE_JOB}' (HTTP 403, a fork's token is "
+            f"read-only): a maintainer must re-run gate in run {run_id}."
+        )
+        return FOUND
+    print(f"re-ran '{GATE_JOB}' (job {job['id']}) in run {run_id}.")
+    return OK
+
+
 def _retriage(
     api: Api, event: Mapping[str, Any], env: Mapping[str, str], sleep: Callable[[float], None]
 ) -> int:
@@ -342,35 +380,16 @@ def _retriage(
         )
         return OK
     run_id = max(ours, key=lambda r: r.get("run_number") or 0)["id"]
-    # A run still in progress will gate on its own when it gets there, and GitHub
-    # refuses to re-run a job until its run has completed.
-    status = ""
-    for _ in range(POLLS):
-        status = api.request("GET", f"/repos/{repo}/actions/runs/{run_id}").get("status")
-        if status == "completed":
-            break
-        sleep(POLL_SECONDS)
+    status = _settle(api, f"/repos/{repo}/actions/runs/{run_id}", sleep)
+    if status in NOT_STARTED:
+        # No job has started, so its gate reads this reply when a runner frees
+        # up; that result, not this one, is what the merge box counts.
+        print(f"run {run_id} is {status}; its gate will read this reply when it runs.")
+        return OK
     if status != "completed":
         print(f"::error::run {run_id} is still {status} after {POLLS * POLL_SECONDS} seconds.")
         return FOUND
-    jobs = api.pages(f"/repos/{repo}/actions/runs/{run_id}/jobs", key="jobs")
-    job = next((j for j in jobs if j.get("name") == GATE_JOB), None)
-    if job is None:
-        print(f"::error::no job named '{GATE_JOB}' in run {run_id}.")
-        return FOUND
-    try:
-        api.request("POST", f"/repos/{repo}/actions/jobs/{job['id']}/rerun")
-    except ApiError as err:
-        if err.status != FORBIDDEN:
-            raise
-        # A fork's pull request token is read-only, so this is expected there.
-        print(
-            f"::error::this token cannot re-run '{GATE_JOB}' (HTTP 403, a fork's token is "
-            f"read-only): a maintainer must re-run gate in run {run_id}."
-        )
-        return FOUND
-    print(f"re-ran '{GATE_JOB}' (job {job['id']}) in run {run_id}.")
-    return OK
+    return _rerun(api, repo, run_id)
 
 
 @dataclass

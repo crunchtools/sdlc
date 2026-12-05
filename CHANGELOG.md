@@ -6,6 +6,15 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- The gate's reply run (`pull_request_review_comment`) no longer fails after
+  300 seconds when the PR's `pull_request_target` run is still queued for a
+  runner (a2381). No job of a queued run has started, so its gate reads the
+  reply itself and that is the result the merge box counts; the reply run now
+  exits 0 at once. A run already in progress is still polled and its gate job
+  re-run, since that gate may have read the comments before the reply.
+
 ## [0.29.0] - 2026-12-05
 
 ### Added

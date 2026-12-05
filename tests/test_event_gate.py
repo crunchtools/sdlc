@@ -510,13 +510,30 @@ check(
     reply_run(api, fork_ev) == 0 and api.made("GET", "/repos/o/r/actions/runs/13"),
 )
 
-states = iter(["queued", "in_progress", "completed"])
+states = iter(["in_progress", "in_progress", "completed"])
 sleeps: list[float] = []
 api = retriage_api([run_row(1, 1)], status=lambda _b: {"status": next(states)})
 check(
     "polls until completed",
     reply_run(api, sleeps=sleeps) == 0 and sleeps == [5, 5] and api.made("POST"),
 )
+# a2381: a sibling run waiting for a runner has not gated yet, so it reads the
+# reply itself; queue depth must not turn the reply's run red. The finding
+# still fails the gate that run will do.
+for queued in ("queued", "pending", "requested"):
+    sleeps = []
+    api = retriage_api([run_row(1, 1)], status=queued)
+    check(
+        f"{queued} sibling run: exit 0 at once, nothing re-run",
+        reply_run(api, sleeps=sleeps) == 0 and sleeps == [] and not api.made("POST"),
+    )
+check(
+    "while that queued run's gate still fails an unanswered finding",
+    gate_pr(pull_api(comments=[finding(1)])) == 1,
+)
+states = iter(["in_progress", "queued"])
+api = retriage_api([run_row(1, 1)], status=lambda _b: {"status": next(states)})
+check("re-queued mid-poll: exit 0, nothing re-run", reply_run(api) == 0 and not api.made("POST"))
 sleeps = []
 api = retriage_api([run_row(1, 1)], status="in_progress")
 check(
