@@ -418,7 +418,11 @@ yet:
    X.Y.Z (aN)`) and push it, so the host's record is the deploy and nothing
    drifts, then clear the downtime.
 7. **On failure**, put the saved unit and the rollback image back, restart,
-   and verify the old revision is healthy. That is a 1. A rollback that does
+   and verify the old revision is healthy. The saved unit is pointed at the
+   rollback tag, never its own reference, which a pull could move to the
+   release just rolled back; `/srv` goes back to its pre-deploy commit, with a
+   commit of its own if the record was already pushed; and the downtime ends.
+   Once the record is pushed, `verify` is done, so a rerun never rolls back. That is a 1. A rollback that does
    not come back healthy is a 2, with `HOST LEFT BROKEN: <service>` first and
    the downtime left in place.
 

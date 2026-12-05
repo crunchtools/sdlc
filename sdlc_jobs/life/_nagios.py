@@ -111,13 +111,21 @@ class Nagios:
             raise CannotRunError("Nagios's hostlist is not a table of hosts")
         return set(found)
 
-    def states(self, host: str) -> dict[str, int]:
-        """Each of `host`'s services and its state (OK, CRITICAL...), by description."""
-        found = self._status({"query": "servicelist", "hostname": host}).get("servicelist")
+    def states(self, host: str) -> dict[str, tuple[int, int]]:
+        """Each of `host`'s services: its state (OK, CRITICAL...) and last check, epoch ms."""
+        query = {"query": "servicelist", "hostname": host, "details": "true"}
+        found = self._status(query).get("servicelist")
         listed = found.get(host) if isinstance(found, dict) else None
         if not isinstance(listed, dict):
             raise CannotRunError(f"Nagios lists no services for {host}")
-        return {str(k): v for k, v in listed.items() if type(v) is int}
+        out = {}
+        for name, row in listed.items():
+            state = row.get("status") if isinstance(row, dict) else None
+            checked = row.get("last_check") if isinstance(row, dict) else None
+            if type(state) is not int or type(checked) is not int:
+                raise CannotRunError(f"Nagios gives {host} / {name} no status and last check")
+            out[str(name)] = (state, checked)
+        return out
 
     def downtimes(self, host: str) -> list[Downtime]:
         """The downtime Nagios holds on `host`'s services."""
@@ -197,10 +205,16 @@ class Nagios:
             self._command(CMD_DEL_SVC_DOWNTIME, {"down_id": str(d.id)})
         return len(mine)
 
-    def red(self, host: str) -> list[str]:
-        """`host`'s services that are not OK, each with its state."""
-        return [
-            f"{host} / {name}: {STATES.get(state, state)}"
-            for name, state in sorted(self.states(host).items())
-            if state != OK
-        ]
+    def red(self, host: str, since_ms: int) -> list[str]:
+        """`host`'s services not seen OK by a check after `since_ms`, each with why.
+
+        A state from before then is the old container's, or the restart's, and
+        says nothing of what runs now.
+        """
+        out = []
+        for name, (state, checked) in sorted(self.states(host).items()):
+            if checked <= since_ms:
+                out.append(f"{host} / {name}: not checked since the deploy")
+            elif state != OK:
+                out.append(f"{host} / {name}: {STATES.get(state, state)}")
+        return out

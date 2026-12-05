@@ -119,21 +119,34 @@ def _agent(sock: Path, key: str) -> Iterator[None]:
             if agent.poll() is not None or time.monotonic() > deadline:
                 raise CannotRunError("ssh-agent did not start")
             time.sleep(0.05)
-        added = subprocess.run(
-            ["ssh-add", "-q", "-"],
-            input=key.strip() + "\n",
-            env={**os.environ, "SSH_AUTH_SOCK": str(sock)},
-            capture_output=True,
-            text=True,
-            timeout=AGENT_READY,
-            check=False,
-        )
+        try:
+            added = subprocess.run(
+                ["ssh-add", "-q", "-"],
+                input=key.strip() + "\n",
+                env={**os.environ, "SSH_AUTH_SOCK": str(sock)},
+                capture_output=True,
+                text=True,
+                timeout=AGENT_READY,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise CannotRunError(f"ssh-add could not load the ssh credential: {exc}") from None
         if added.returncode != 0:
             raise CannotRunError("the ssh credential is not a private key ssh-add can load")
         yield
     finally:
-        agent.terminate()
+        _stop(agent)
+
+
+def _stop(agent: subprocess.Popen[bytes]) -> None:
+    """End the agent, killing it if it will not stop; never raises, so no error is masked."""
+    agent.terminate()
+    try:
         agent.wait(timeout=AGENT_READY)
+    except subprocess.TimeoutExpired:
+        agent.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            agent.wait(timeout=AGENT_READY)
 
 
 @dataclass
@@ -201,6 +214,14 @@ class Host:
         image, _, revision = (done.stdout or "").strip().partition("\t")
         return image, revision.strip()
 
+    def image_id(self, ref: str) -> str | None:
+        """The local image id `ref` names, or None when the host has no such image."""
+        done = self.shell(
+            ["podman", "image", "inspect", "--format", "{{.Id}}", "--", ref], COMMAND_TIMEOUT
+        )
+        found = (done.stdout or "").strip()
+        return found if done.returncode == 0 and found else None
+
     def pull(self, ref: str) -> None:
         self.must(["podman", "pull", "--quiet", "--", ref], timeout=PULL_TIMEOUT)
 
@@ -248,8 +269,8 @@ class Host:
         return self.shell(["git", "-C", srv, *args], COMMAND_TIMEOUT)
 
 
-def pin(text: str, image: str, digest: str) -> str:
-    """The unit with its one reference to `image` pinned to `digest`; a 1 when it has not one.
+def point(text: str, image: str, to: str) -> str:
+    """The unit with its one reference to `image` made `to`; a 1 when it has not exactly one.
 
     A unit names its image in `podman run ... <image>[:tag][@digest]`, or as a
     Quadlet's `Image=`: either way the reference, and nothing else, is rewritten.
@@ -263,7 +284,7 @@ def pin(text: str, image: str, digest: str) -> str:
         raise RefusedError(
             f"the unit names {image} {len(found)} times, and sdlc pins exactly one reference"
         )
-    return ref.sub(f"{image}@{digest}", text)
+    return ref.sub(to, text)
 
 
 def pins(text: str | None, image: str, digest: str) -> bool:

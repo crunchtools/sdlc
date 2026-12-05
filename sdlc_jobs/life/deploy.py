@@ -46,25 +46,31 @@ the `ssh` credential, and only commands sdlc wrote (_remote):
               (one deployer per service; a registry that cannot be read is a
               2) or one the machine's connection to the host runs through
     guard     no robot ticket in flight for the service (rt)
+    keep      the way back (R5), and every refusal before anything changes:
+              the /srv copy clean in git and pinnable, the service running and
+              labelled; then its image tagged localhost/<name>:rollback-<rev:12>
+              (the newest two kept), the installed unit, its revision, its
+              image id and /srv's HEAD saved
     announce  a 60-minute Nagios downtime on the service's hosts' services,
               read back (nagios). The hosts are `nagios`, or else whichever of
               ctr-<service> and <service> Nagios knows; neither is a 2
-    keep      the way back (R5): the /srv copy clean in git, the running
-              container's image tagged localhost/<name>:rollback-<rev:12>,
-              the newest two kept, the installed unit and its revision saved
     install   the /srv copy pinned to the digest, installed, restorecon,
               pulled, daemon-reload, restarted
-    verify    the unit active, the container labelled with the release's
-              commit and the health probe 2xx, once within READY seconds and
-              then every time for `settle`
+    verify    the unit active, the container running the digest's image id
+              and labelled with the release's commit, the health probe 2xx:
+              once within READY seconds, then every time for `settle`. Done
+              once the record is pushed, so a rerun never rolls back under it
     record    the /srv change committed (`deploy <service> X.Y.Z (aN)`), pushed
-    clear     the downtime ended once Nagios says the services are OK; left
-              in place, a 1, when they are not
+    clear     the downtime ended once a Nagios check made after the step began
+              says each service is OK; left in place, a 1, when not
 
-install and verify undo by rollback: the saved unit and /srv's committed copy
-put back, restarted, and the old revision verified healthy, so a failed deploy
-is a 1. A rollback that does not come back healthy is a 2 whose first line is
-`HOST LEFT BROKEN: <service>`, the downtime left in place.
+install and verify undo by rollback: the saved unit, pointed at the kept
+rollback image (never a tag a pull could move), installed and restarted; /srv's
+copy put back to its pre-deploy commit, with a commit and push of its own if
+this deploy's record was already pushed; the old image and revision verified
+healthy; and the downtime ended. So a failed deploy is a 1. A rollback that
+stops anywhere is a 2 whose first line is `HOST LEFT BROKEN: <service>`, the
+downtime left in place.
 """
 
 from __future__ import annotations
@@ -829,6 +835,18 @@ class OverSsh:
         return found
 
     @staticmethod
+    def name(art: Artifact) -> str:
+        """The image's name, as its rollback tags carry it: localhost/<name>:rollback-<rev>."""
+        return art.repo.rpartition("/")[2]
+
+    def release_id(self, host: _remote.Host, art: Artifact) -> str:
+        """The host's image id for the release's digest, which is what must run."""
+        found = host.image_id(f"{art.image}@{art.digest}")
+        if found is None:
+            raise RefusedError(f"the host has no image {art.image}@{art.digest}")
+        return found
+
+    @staticmethod
     def comment(cfg: Config, art: Artifact) -> str:
         return f"sdlc deploy {cfg.service} {art.version}"
 
@@ -909,7 +927,9 @@ class OverSsh:
         text = host.read(copy)
         if text is None:
             raise RefusedError(f"{copy} does not exist: the unit's record is not in {machine.srv}")
-        _remote.pin(text, art.image, art.digest)  # refuses a unit it cannot pin, before anything
+        _remote.point(
+            text, art.image, f"{art.image}@{art.digest}"
+        )  # refuses a unit it cannot pin, before anything
         live = host.running(cfg.service)
         if live is None:
             raise RefusedError(
@@ -925,11 +945,15 @@ class OverSsh:
         unit = host.read(host.installed(cfg.unit))
         if unit is None:
             raise RefusedError(f"{host.installed(cfg.unit)} is not installed")
-        name = art.repo.rpartition("/")[2]
-        tag = host.keep_image(image_id, name, revision)
+        base = host.git(machine.srv, "rev-parse", "HEAD")
+        if base.returncode != 0 or not COMMIT.fullmatch((base.stdout or "").strip()):
+            raise CannotRunError(f"{machine.srv} has no HEAD commit on the host")
+        tag = host.keep_image(image_id, self.name(art), revision)
         host.must(["mkdir", "-p", "--", host.keep])
         host.write(f"{host.keep}/{cfg.unit}", unit)
         host.write(f"{host.keep}/{cfg.unit}.revision", revision)
+        host.write(f"{host.keep}/{cfg.unit}.image", image_id)
+        host.write(f"{host.keep}/{cfg.unit}.base", (base.stdout or "").strip())
         run.say(f"   the way back: {tag}, and the unit as installed, in {host.keep}")
 
     # install -----------------------------------------------------------------
@@ -942,7 +966,7 @@ class OverSsh:
             _remote.pins(host.read(host.installed(cfg.unit)), art.image, art.digest)
             and _remote.pins(host.read(self.paths(cfg, machine)[1]), art.image, art.digest)
             and live is not None
-            and live[1] == art.commit
+            and live == (host.image_id(f"{art.image}@{art.digest}"), art.commit)
         )
 
     def install(self, run: Run) -> None:
@@ -952,7 +976,7 @@ class OverSsh:
         text = host.read(copy)
         if text is None:
             raise RefusedError(f"{copy} does not exist")
-        host.write(copy, _remote.pin(text, art.image, art.digest))
+        host.write(copy, _remote.point(text, art.image, f"{art.image}@{art.digest}"))
         host.pull(f"{art.image}@{art.digest}")
         host.install(copy, cfg.unit)
         host.restart(cfg.unit)
@@ -960,8 +984,10 @@ class OverSsh:
 
     # verify ------------------------------------------------------------------
 
-    def settled(self, host: _remote.Host, cfg: Config, commit: str) -> None:
-        """Healthy once within READY, then every time it is asked for `settle`; a 1 otherwise."""
+    def settled(self, host: _remote.Host, cfg: Config, commit: str, image: str) -> None:
+        """Running `image`, labelled `commit`, and healthy: once within READY, then every
+        time it is asked for `settle`; a 1 otherwise. The label alone would pass a
+        rebuild of the same commit, or :main."""
         clock, sleep = self.d.timer
 
         def check() -> str | None:
@@ -972,6 +998,8 @@ class OverSsh:
             if live is None or live[1] != commit:
                 running = live[1][:12] if live else "nothing"
                 return f"{cfg.service} runs revision {running or 'unlabelled'}, not {commit[:12]}"
+            if live[0] != image:
+                return f"{cfg.service} runs image {live[0][:12]}, not {image[:12]}"
             ok, said = host.healthy(cfg.port, cfg.path)
             return None if ok else said
 
@@ -992,29 +1020,61 @@ class OverSsh:
     def verify(self, run: Run) -> None:
         cfg, art, machine = self.target()
         host = self.host(run, machine)
-        self.settled(host, cfg, art.commit)
+        self.settled(host, cfg, art.commit, self.release_id(host, art))
         run.say(f"   {cfg.service} runs {art.commit[:12]} and stayed healthy for {cfg.settle}s")
 
     def rollback(self, run: Run) -> None:
-        """Put the saved unit and /srv's committed copy back, and see the old revision healthy."""
-        cfg, _art, machine = self.target()
-        broken = f"HOST LEFT BROKEN: {cfg.service}"
+        """Run the kept image again under the saved unit, put /srv's record back to match,
+        see the old revision healthy, and end the downtime. Anything that stops that is
+        a 2 whose first words are HOST LEFT BROKEN, and the downtime stays."""
+        cfg, art, machine = self.target()
         try:
             host = self.host(run, machine)
-            rel, _copy = self.paths(cfg, machine)
-            saved = f"{host.keep}/{cfg.unit}"
-            old = (host.read(f"{saved}.revision") or "").strip()
-            _saved(host.read(saved) is not None and bool(COMMIT.fullmatch(old)), host.keep)
-            host.must(["git", "-C", machine.srv, "checkout", "HEAD", "--", rel])
-            host.install(saved, cfg.unit)
-            host.restart(cfg.unit)
-            self.settled(host, cfg, old)
-        except (RefusedError, CannotRunError) as exc:
+            old = self.restore(run, host, cfg, art, machine)
+        except Exception as exc:  # whatever stopped it, the host is in no known state
             raise CannotRunError(
-                f"{broken}: the rollback did not come back healthy: {exc}; the downtime is left "
-                f"in place"
+                f"HOST LEFT BROKEN: {cfg.service}: the rollback did not come back healthy: "
+                f"{type(exc).__name__}: {exc}; the downtime is left in place"
             ) from exc
         run.say(f"   rolled back: {cfg.service} runs {old[:12]} again, healthy")
+        try:
+            nag = self.nagios(run)
+            ended = sum(nag.end(h, self.comment(cfg, art)) for h in self.quiet(nag, cfg))
+        except CannotRunError as exc:
+            run.say(f"   the downtime could not be ended, and runs out by itself: {exc}")
+        else:
+            run.say(f"   {ended} downtime window(s) ended")
+
+    def restore(
+        self, run: Run, host: _remote.Host, cfg: Config, art: Artifact, machine: _hosts.Host
+    ) -> str:
+        """The rollback itself; the revision it put back."""
+        rel, _copy = self.paths(cfg, machine)
+        saved = f"{host.keep}/{cfg.unit}"
+        text = host.read(saved)
+        old = (host.read(f"{saved}.revision") or "").strip()
+        image = (host.read(f"{saved}.image") or "").strip()
+        base = (host.read(f"{saved}.base") or "").strip()
+        _saved(text is not None and all(COMMIT.fullmatch(v) for v in (old, base)), host.keep)
+        tag = f"localhost/{self.name(art)}:rollback-{old[: _remote.TAG_SUFFIX]}"
+        if not image or host.image_id(tag) != image:
+            raise CannotRunError(f"{tag} is not the image that ran before")
+        # The saved unit, run on the kept image: its own reference may be a tag a
+        # pull would move to the release just rolled back.
+        host.write(f"{saved}.rollback", _remote.point(text or "", art.image, tag))
+        host.install(f"{saved}.rollback", cfg.unit)
+        # The record says what runs: back to before this deploy, and a record this
+        # deploy already pushed is reverted by a commit of its own.
+        host.must(["git", "-C", machine.srv, "checkout", base, "--", rel])
+        if (host.git(machine.srv, "status", "--porcelain", "--", rel).stdout or "").strip():
+            item = f" ({self.d.item})" if self.d.item else ""
+            message = f"rollback {cfg.service} to {old[:12]}{item}"
+            host.must(["git", "-C", machine.srv, "commit", "--quiet", "-m", message, "--", rel])
+            host.must(["git", "-C", machine.srv, "push", "--quiet"])
+            run.say(f"   {machine.srv}: {message}, pushed")
+        host.restart(cfg.unit)
+        self.settled(host, cfg, old, image)
+        return old
 
     # record ------------------------------------------------------------------
 
@@ -1055,9 +1115,11 @@ class OverSsh:
         cfg, art, _machine = self.target()
         nag = self.nagios(run)
         names = self.quiet(nag, cfg)
+        # Only a check made after now speaks for what runs: this is after the restart.
+        since = int(self.d.wall() * 1000)
 
         def green() -> bool:
-            return not any(nag.red(h) for h in names)
+            return not any(nag.red(h, since) for h in names)
 
         try:
             runner.wait_for(
@@ -1066,7 +1128,7 @@ class OverSsh:
                 self.d.timer,
             )
         except runner.WaitExpiredError:
-            red = [line for h in names for line in nag.red(h)]
+            red = [line for h in names for line in nag.red(h, since)]
             raise RefusedError(
                 f"{cfg.service} is deployed and verified, and Nagios still says:\n"
                 + "\n".join(red)
@@ -1107,10 +1169,20 @@ def ssh_steps(d: Deploy) -> list[Step]:
     return [
         Step("resolve", o.resolve),
         Step("guard", o.guard, needs=("rt",)),
-        Step("announce", o.announce, done=o.announced, needs=("nagios",)),
+        # keep refuses what it cannot keep before anything is announced or changed.
         Step("keep", o.keep, done=o.installed, needs=("ssh",)),
-        Step("install", o.install, done=o.installed_and_running, undo=o.rollback, needs=("ssh",)),
-        Step("verify", o.verify, undo=o.rollback, needs=("ssh",)),
+        Step("announce", o.announce, done=o.announced, needs=("nagios",)),
+        # install and verify roll back, and end the downtime when that comes back.
+        Step(
+            "install",
+            o.install,
+            done=o.installed_and_running,
+            undo=o.rollback,
+            needs=("ssh", "nagios"),
+        ),
+        # Once the record is pushed, verify passed: a rerun must never roll back
+        # under a record that says the release runs.
+        Step("verify", o.verify, done=o.recorded, undo=o.rollback, needs=("ssh", "nagios")),
         Step("record", o.record, done=o.recorded, needs=("ssh",)),
         Step("clear", o.clear, done=o.cleared, needs=("nagios",)),
     ]

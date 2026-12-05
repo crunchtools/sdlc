@@ -39,6 +39,8 @@ import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import cast
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -86,8 +88,11 @@ SCHEDULE = _nagios.CMD_SCHEDULE_HOST_SVC_DOWNTIME
 DELETE = _nagios.CMD_DEL_SVC_DOWNTIME
 WINDOWS = 2  # a downtime per service of the fake host
 MIN_LOGGED = 12
+STALE = 3  # service lists Nagios answers with a check from before the deploy
 PORT = 2222
 TAG = f"localhost/demo:rollback-{OTHER[:12]}"
+# The saved unit as a rollback runs it: its image reference repointed at the kept image.
+KEPT_TEXT = UNIT_TEXT.replace(f"{IMAGE}@{OLD_DIGEST}", TAG)
 
 
 def ssh_pyproject(
@@ -103,11 +108,18 @@ def ssh_pyproject(
 # ------------------------------------------------------------------ the host stand-in
 
 # Each fake logs its argv, one word per \037, then does what a systemd/podman host would, from
-# files under $STATE: images/<digest> ("<image id>\t<revision>"), running, active, tags,
-# health/<revision> (an HTTP code), fail-restart.
+# files under $STATE: images/<digest> ("<image id>\t<revision>"), ids/<image id> (its revision),
+# ref/<ref with / and : as _> (the image id a tag now names), override/<image id> (the id that
+# actually runs in its place: a rebuild of the same commit), tags ("<tag>\t<age>\t<image id>"),
+# running ("<image id>\t<revision>"), active, health/<revision> (an HTTP code), fail-restart.
 LOG = r"""printf '%s' "${0##*/}" >> "$STATE/log"
 for a in "$@"; do printf '\037%s' "$a" >> "$STATE/log"; done; echo >> "$STATE/log"
 T=$(printf '\t')
+idof() { case "$1" in
+  *@sha256:*) cut -f1 "$STATE/images/${1#*@}" 2>/dev/null ;;
+  localhost/*) grep "^$1$T" "$STATE/tags" | cut -f3 ;;
+  *) cat "$STATE/ref/$(printf %s "$1" | tr '/:' '__')" 2>/dev/null ;;
+esac; }
 """
 FAKES = {
     "systemctl": r"""case "$1" in
@@ -115,19 +127,23 @@ daemon-reload) ;;
 is-active) if [ -e "$STATE/active" ]; then echo active; else echo inactive; exit 3; fi ;;
 restart)
   [ ! -e "$STATE/fail-restart" ] || { echo "Job for $3 failed" >&2; exit 1; }
-  ref=$(grep -o 'quay.io/crunchtools/demo@sha256:[0-9a-f]*' "$SYSTEMD/$3" | head -n 1)
-  [ -f "$STATE/images/${ref#*@}" ] || { echo "no image ${ref#*@}" >&2; exit 1; }
-  cp "$STATE/images/${ref#*@}" "$STATE/running"; touch "$STATE/active" ;;
+  pat='quay.io/crunchtools/demo(@sha256:[0-9a-f]+|:[0-9A-Za-z._-]+)|localhost/demo:[0-9A-Za-z._-]+'
+  ref=$(grep -oE "$pat" "$SYSTEMD/$3" | head -n 1)
+  id=$(idof "$ref"); [ -n "$id" ] || { echo "no image $ref" >&2; exit 1; }
+  [ ! -f "$STATE/override/$id" ] || id=$(cat "$STATE/override/$id")
+  printf '%s\t%s' "$id" "$(cat "$STATE/ids/$id")" > "$STATE/running"; touch "$STATE/active" ;;
 *) exit 64 ;;
 esac
 """,
     "podman": r"""case "$1" in
 container) [ -f "$STATE/running" ] && cat "$STATE/running" || exit 1 ;;
+image) id=$(idof "$6"); [ -n "$id" ] && echo "$id" || exit 1 ;;
 pull) [ -f "$STATE/images/${4#*@}" ] || { echo "manifest unknown" >&2; exit 125; } ;;
 tag) grep -v "^$3$T" "$STATE/tags" > "$STATE/tags.n"; n=$(wc -l < "$STATE/tags.n")
-  printf '%s\t%s\n' "$3" "$((n + 1))" >> "$STATE/tags.n"; mv "$STATE/tags.n" "$STATE/tags" ;;
+  printf '%s\t%s\t%s\n' "$3" "$((n + 1))" "$2" >> "$STATE/tags.n"
+  mv "$STATE/tags.n" "$STATE/tags" ;;
 images) printf '['; s=
-  while IFS="$T" read -r name created; do
+  while IFS="$T" read -r name created _; do
     printf '%s{"Names":["%s"],"Created":%s}' "$s" "$name" "$created"; s=,
   done < "$STATE/tags"; echo ']' ;;
 rmi) grep -v "^$3$T" "$STATE/tags" > "$STATE/tags.n"; mv "$STATE/tags.n" "$STATE/tags" ;;
@@ -144,10 +160,12 @@ cat "$STATE/health/$rev" 2>/dev/null || printf 200
 RESET = r"""set -e
 : "${SRV:?}" "${STATE:?}" "${REMOTE:?}"
 rm -rf "$SRV" "$REMOTE" "$STATE" "$KEEP"; rm -f "$SYSTEMD"/*.service
-mkdir -p "$STATE/images" "$STATE/health" "$SYSTEMD" "$(dirname "$REMOTE")"
+mkdir -p "$STATE/images" "$STATE/health" "$STATE/ids" "$STATE/ref" "$STATE/override"
+mkdir -p "$SYSTEMD" "$(dirname "$REMOTE")"
 : > "$STATE/log"; : > "$STATE/tags"; T=$(printf '\t')
 printf '%s%s%s' "$NEW_ID" "$T" "$NEW_REV" > "$STATE/images/$NEW_DIGEST"
 printf '%s%s%s' "$OLD_ID" "$T" "$OLD_REV" > "$STATE/images/$OLD_DIGEST"
+printf '%s' "$NEW_REV" > "$STATE/ids/$NEW_ID"; printf '%s' "$OLD_REV" > "$STATE/ids/$OLD_ID"
 git init -q --bare -b main "$REMOTE"; git clone -q "$REMOTE" "$SRV" 2>/dev/null
 mkdir -p "$SRV/$(dirname "$COPY")"; printf '%s' "$UNIT_TEXT" > "$SRV/$COPY"
 git -C "$SRV" add -A; git -C "$SRV" commit -q -m seed; git -C "$SRV" push -q -u origin HEAD
@@ -243,11 +261,11 @@ class StandIn:
         text = self.read(f"{self.state}/log") or ""
         return [tuple(line.split("\037")) for line in text.splitlines() if line]
 
-    def reset(self, service: str, unit: str) -> None:
+    def reset(self, service: str, unit: str, unit_text: str) -> None:
         copy = f"{service}/config/{unit}"
         self.sh(RESET, {
             "SRV": self.srv, "REMOTE": self.remote, "KEEP": self.keep, "COPY": copy,
-            "UNIT": unit, "UNIT_TEXT": UNIT_TEXT, "NEW_ID": NEW_ID, "OLD_ID": OLD_ID,
+            "UNIT": unit, "UNIT_TEXT": unit_text, "NEW_ID": NEW_ID, "OLD_ID": OLD_ID,
             "NEW_DIGEST": DIGEST, "OLD_DIGEST": OLD_DIGEST, "NEW_REV": COMMIT, "OLD_REV": OTHER,
         })  # fmt: skip
         self.sent.clear()
@@ -291,9 +309,13 @@ atexit.register(close_hosts)
 class FakeNagios:
     """statusjson.cgi and cmd.cgi: the hosts and their services' states, the downtime held."""
 
-    def __init__(self, hosts: dict[str, dict[str, int]]) -> None:
-        self.hosts, self.downtimes = hosts, {}
+    def __init__(self, hosts: dict[str, dict[str, int]], now: Callable[[], float]) -> None:
+        self.hosts, self.downtimes, self.now = hosts, {}, now
         self.cmds: list[tuple[int, dict[str, str]]] = []
+        self.stale_polls = 0  # the next N service lists carry a last check from before the deploy
+        self.never = False  # no check ever happens again
+        self.polls = 0
+        self.polls_at_delete: list[int] = []  # how many service lists had been read at each end
 
     def __call__(
         self, _method: str, url: str, headers: Mapping[str, str], payload: bytes | None
@@ -306,15 +328,25 @@ class FakeNagios:
         ask = dict(urllib.parse.parse_qsl(parts.query))
         host = ask.get("hostname", "")
         data = {
-            "hostlist": {"hostlist": dict.fromkeys(self.hosts, 0)},
-            "servicelist": {"servicelist": {host: self.hosts.get(host, {})}},
-            "downtimelist": {
+            "hostlist": lambda: {"hostlist": dict.fromkeys(self.hosts, 0)},
+            "servicelist": lambda: {"servicelist": {host: self.services(host)}},
+            "downtimelist": lambda: {
                 "downtimelist": {
                     str(i): d for i, d in self.downtimes.items() if d["host_name"] == host
                 }
             },
-        }[ask["query"]]
+        }[ask["query"]]()
         return Response(200, json.dumps({"result": {"type_code": 0}, "data": data}).encode())
+
+    def services(self, host: str) -> dict[str, dict[str, int]]:
+        """Each service's state and last check: now, by the test's clock, unless held stale."""
+        self.polls += 1
+        stale = self.never or self.stale_polls > 0
+        self.stale_polls = max(self.stale_polls - 1, 0)
+        checked = 0 if stale else int(self.now() * 1000)
+        return {
+            n: {"status": st, "last_check": checked} for n, st in self.hosts.get(host, {}).items()
+        }
 
     def command(self, form: dict[str, str]) -> Response:
         cmd = int(form["cmd_typ"])
@@ -331,6 +363,7 @@ class FakeNagios:
                 }  # fmt: skip
         elif cmd == _nagios.CMD_DEL_SVC_DOWNTIME:
             self.downtimes.pop(int(form["down_id"]))
+            self.polls_at_delete.append(self.polls)
         return Response(200, b"<p>Your command request was successfully submitted to Nagios</p>")
 
 
@@ -373,6 +406,7 @@ class Opts:
     item: str | None = None
     registry: bytes | None = REGISTRY
     carries: tuple[str, ...] = ()
+    unit_text: str = UNIT_TEXT
 
 
 PLAIN = Opts()
@@ -383,7 +417,7 @@ def world(mode: str, opts: Opts = PLAIN) -> Iterator[World]:
     service, unit = opts.service, opts.unit
     w = World()
     w.mode, w.host = mode, standin(mode)
-    w.host.reset(service, unit)
+    w.host.reset(service, unit, opts.unit_text)
     w.copy = f"{w.host.srv}/{service}/config/{unit}"
     machine = _hosts.Host("web", "deploy@web.example.org", w.host.srv, carries=opts.carries)
     w.hosts = _hosts.Hosts(
@@ -391,12 +425,14 @@ def world(mode: str, opts: Opts = PLAIN) -> Iterator[World]:
         nagios_tz=TZ, hosts={"web": machine},
     )  # fmt: skip
     w.reg, w.rt = FakeRegistry(), FakeRt(opts.registry)
+    clock = Clock()
     w.nag = FakeNagios(
-        {f"ctr-{service}": {"http": 2, "container": 2}, "other.example.org": {"ping": 2}}
+        {f"ctr-{service}": {"http": 2, "container": 2}, "other.example.org": {"ping": 2}},
+        lambda: T0 + clock.now,
     )
     w.net = Net(w.rt, w.nag)
     with tempfile.TemporaryDirectory() as tmp:
-        root, w.secrets, clock = Path(tmp), Path(tmp) / "secrets", Clock()
+        root, w.secrets = Path(tmp), Path(tmp) / "secrets"
         text = ssh_pyproject(service, unit) if opts.pyproject is None else opts.pyproject
         (root / "pyproject.toml").write_text(text)
         w.secrets.mkdir()
@@ -508,6 +544,10 @@ def test_a_release_is_pinned_installed_verified_recorded_and_announced(w: World)
     assert (w.host.read(f"{w.host.state}/tags") or "").split("\t")[0] == TAG
     assert w.host.read(f"{w.host.keep}/{UNIT}") == UNIT_TEXT
     assert w.host.read(f"{w.host.keep}/{UNIT}.revision") == OTHER
+    assert w.host.read(f"{w.host.keep}/{UNIT}.image") == OLD_ID
+    assert w.host.read(f"{w.host.keep}/{UNIT}.base") == w.host.git(
+        w.host.srv, "rev-parse", "HEAD~1"
+    )
     assert ("podman", "pull", "--quiet", "--", f"{IMAGE}@{DIGEST}") in w.host.log()
     kinds = [c for c, _ in w.nag.cmds]
     assert kinds == [SCHEDULE, DELETE, DELETE] and w.nag.downtimes == {}, w.nag.cmds
@@ -526,14 +566,12 @@ def test_a_failed_health_check_puts_the_old_pin_back_and_is_a_1(w: World) -> Non
     w.host.put(f"{w.host.state}/health/{COMMIT}", "500")
     rc, text = launch(w)
     ends(w, (rc, text), FOUND, "did not come up", "rolled back")
-    assert unit_at(w) == UNIT_TEXT and w.host.read(w.copy) == UNIT_TEXT
+    assert unit_at(w) == KEPT_TEXT and w.host.read(w.copy) == UNIT_TEXT
     assert w.host.git(w.host.srv, "status", "--porcelain") == ""
     assert w.host.git(w.host.srv, "log", "--format=%s") == "seed"
     assert w.host.git(w.host.remote, "log", "--format=%s", "main") == "seed"
     assert running(w) == OTHER and "record" not in text.replace("recorded", "")
-    assert w.nag.cmds[-1][0] == SCHEDULE and len(w.nag.downtimes) == WINDOWS, (
-        "downtime stays in place"
-    )
+    assert w.nag.downtimes == {}, "a rollback that came back ends the downtime"
     assert (w.host.read(f"{w.host.state}/tags") or "").startswith(TAG)
 
 
@@ -581,7 +619,8 @@ def test_a_resume_repeats_no_work_and_never_keeps_the_new_revision_as_the_way_ba
         ends(w, full, CLEAN)
         for name in ("keep", "install", "record"):
             assert f"== {name}: already done" in full[1], f"[{w.mode}] {full[1]}"
-        assert "== verify\n" in full[1] and w.nag.downtimes == {}, f"[{w.mode}] {full[1]}"
+        assert "== verify: already done" in full[1], f"[{w.mode}] {full[1]}"
+        assert w.nag.downtimes == {}, f"[{w.mode}] {full[1]}"
         assert (w.host.read(f"{w.host.state}/tags") or "").count("\n") == 1
 
 
@@ -657,13 +696,14 @@ COULD_NOTS: dict[str, tuple[Opts, Callable[[World], None], str]] = {
 }  # fmt: skip
 
 
-def test_each_could_not_run_is_a_2_before_a_single_host_command() -> None:
+def test_each_could_not_run_is_a_2_before_the_host_or_nagios_is_changed() -> None:
+    early = ("registry unreadable", "role missing")  # these stop before any host command
     for case, (opts, tweak, said) in COULD_NOTS.items():
         for w in worlds(opts):
             tweak(w)
             ends(w, launch(w), CANNOT_RUN, said)
-            assert w.host.sent == [] and not w.host.log(), f"[{w.mode}] {case}"
-            assert w.nag.downtimes == {}, case
+            assert not touched(w) and w.nag.cmds == [], f"[{w.mode}] {case}"
+            assert case not in early or w.host.sent == [], f"[{w.mode}] {case}"
 
 
 # ------------------------------------------------------------------ nothing a repo says is shell
@@ -716,12 +756,12 @@ def test_pin_rewrites_the_one_reference_in_any_form_and_refuses_any_other_count(
         f"podman rmi {IMAGE}-other:1\nrun {IMAGE}:1\n": f"podman rmi {IMAGE}-other:1\nrun {new}\n",
     }
     for text, want in forms.items():
-        assert _remote.pin(text, IMAGE, DIGEST) == want, text
+        assert _remote.point(text, IMAGE, f"{IMAGE}@{DIGEST}") == want, text
         assert _remote.pins(want, IMAGE, DIGEST) and not _remote.pins(text, IMAGE, DIGEST)
     assert not _remote.pins(None, IMAGE, DIGEST)
     for text, count in ((f"run {IMAGE}-other:1\n", 0), (f"{IMAGE}:1\n{IMAGE}:2\n", 2)):
         assert f"{count} times" in raises(
-            RefusedError, lambda t=text: _remote.pin(t, IMAGE, DIGEST)
+            RefusedError, lambda t=text: _remote.point(t, IMAGE, f"{IMAGE}@{DIGEST}")
         )
 
 
@@ -733,10 +773,11 @@ def test_via_picks_the_ssh_steps_and_each_declares_only_the_credential_it_reads(
         assert deploy.via(w.d.root) == "ssh"
         names = [s.name for s in deploy.steps(w.d)]
         assert names == [s.name for s in deploy.ssh_steps(w.d)] and "ticket" not in names
-        want = {"resolve": "", "guard": "rt", "announce": "nagios", "keep": "ssh",
-                "install": "ssh", "verify": "ssh", "record": "ssh", "clear": "nagios"}  # fmt: skip
+        want = {"resolve": "", "guard": "rt", "keep": "ssh", "announce": "nagios",
+                "install": "ssh,nagios", "verify": "ssh,nagios", "record": "ssh",
+                "clear": "nagios"}  # fmt: skip
         got = dict(line.split("\t") for line in plan("deploy", deploy.steps(w.d), None))
-        assert got == want, got
+        assert got == want and list(got) == list(want), got
         (w.d.root / "pyproject.toml").write_text(ssh_pyproject().replace('"ssh"', '"robot"'))
         assert deploy.via(w.d.root) == "robot" and deploy.steps(w.d)[1].name == "ticket"
         break
@@ -883,7 +924,7 @@ def test_the_explicit_nagios_hosts_get_the_downtime_and_it_ends_there() -> None:
         with world(mode, Opts(pyproject=ssh_pyproject(nagios=(named[0], "gone.example.org")))) as w:
             w.nag.hosts[named[0]] = {"http": 2}
             ends(w, launch(w), CANNOT_RUN, "Nagios knows no host gone.example.org")
-            assert w.nag.cmds == [] and w.host.sent == [] and not w.host.log(), mode
+            assert w.nag.cmds == [] and not touched(w), mode
 
 
 def _nagios_says(answer: Response) -> Callable[[str], _nagios.Nagios]:
@@ -918,16 +959,162 @@ def test_nagios_that_answers_wrongly_is_a_2_naming_what_it_said() -> None:
         ),
     )
     assert "did not take command" in msg, msg
+    listed = _status({"result": {"type_code": 0}, "data": {"servicelist": {"h": {"x": 2}}}})
+    msg = raises(CannotRunError, lambda: _nagios_says(listed)("sdlc:pw").states("h"))
+    assert "no status and last check" in msg, msg
     for credential in ("nocolon", ":pw", "sdlc:"):
         msg = raises(CannotRunError, lambda c=credential: _nagios_says(_status({}))(c).hosts())
         assert "user:password" in msg, credential
 
 
-def test_nagios_that_answers_500_during_announce_is_a_2_with_no_host_command() -> None:
+def test_nagios_that_answers_500_during_announce_is_a_2_before_the_host_is_changed() -> None:
     for w in worlds():
         w.net.nag = lambda *_a: Response(500, b"")
         ends(w, launch(w), CANNOT_RUN, "Nagios answered 500")
-        assert w.host.sent == [] and w.nag.cmds == [], w.mode
+        assert not touched(w) and w.nag.cmds == [], w.mode
+
+
+# ------------------------------------------------------------------ what review found
+
+
+def test_a_rerun_after_the_record_is_pushed_never_rolls_the_record_back() -> None:
+    rel = f"{SERVICE}/config/{UNIT}"
+    pinned = UNIT_TEXT.replace(OLD_DIGEST, DIGEST)
+    for w in worlds():
+        w.nag.hosts[f"ctr-{SERVICE}"]["http"] = 16  # made and recorded; Nagios will not say OK
+        ends(w, launch(w), FOUND, "CRITICAL")
+        assert w.host.git(w.host.srv, "log", "-1", "--format=%s").startswith("deploy ")
+        w.nag.hosts[f"ctr-{SERVICE}"]["http"] = 2
+        w.host.put(f"{w.host.state}/health/{COMMIT}", "500")  # and now it looks unhealthy
+        rc, text = go(w)
+        ends(w, (rc, text), CLEAN, "== verify: already done")
+        assert "rolled back" not in text and unit_at(w) == pinned, f"[{w.mode}] {text}"
+        assert w.host.git(w.host.srv, "show", f"HEAD:{rel}") == pinned.strip(), w.mode
+
+
+def test_a_rollback_after_the_record_was_pushed_reverts_the_record_with_a_commit() -> None:
+    rel = f"{SERVICE}/config/{UNIT}"
+    for w in worlds():
+        ends(w, launch(w), CLEAN)
+        install = next(s for s in deploy.ssh_steps(w.d) if s.name == "install")
+        assert install.undo is not None
+        run, _out = fresh(w)
+        run.current, run.declared = install.name, install.needs
+        install.undo(run)
+        said = f"rollback {SERVICE} to {OTHER[:12]}"
+        assert w.host.git(w.host.srv, "log", "-1", "--format=%s") == said, w.mode
+        assert w.host.git(w.host.remote, "log", "-1", "--format=%s", "main") == said, w.mode
+        assert w.host.git(w.host.srv, "show", f"HEAD:{rel}") == UNIT_TEXT.strip(), w.mode
+        assert w.host.git(w.host.srv, "status", "--porcelain") == "", w.mode
+        assert unit_at(w) == KEPT_TEXT and running(w) == OTHER, w.mode
+
+
+def test_nothing_is_announced_for_a_refusal_and_a_rollback_ends_the_downtime() -> None:
+    for w in worlds():
+        w.host.put(w.copy, UNIT_TEXT + "# mine\n")
+        ends(w, launch(w), FOUND, "has a change git does not hold")
+        assert w.nag.cmds == [], w.mode
+    for w in worlds():
+        w.host.sh(f"rm -f {shlex.quote(w.host.state)}/running")
+        ends(w, launch(w), FOUND, "no container")
+        assert w.nag.cmds == [], w.mode
+    for w in worlds():
+        w.host.put(f"{w.host.state}/health/{COMMIT}", "500")
+        ends(w, launch(w), FOUND, "rolled back", "downtime window(s) ended")
+        assert [c for c, _ in w.nag.cmds] == [SCHEDULE, DELETE, DELETE], w.mode
+        assert w.nag.downtimes == {}, w.mode
+
+
+def test_a_rebuild_of_the_same_commit_is_not_the_release_and_is_rolled_back() -> None:
+    for w in worlds():
+        w.host.put(f"{w.host.state}/ids/imgrebuilt", COMMIT)  # the same label...
+        w.host.put(f"{w.host.state}/override/{NEW_ID}", "imgrebuilt")  # ...on another image
+        ends(w, launch(w), FOUND, f"runs image imgrebuilt, not {NEW_ID}", "rolled back")
+        assert (w.host.read(f"{w.host.state}/running") or "").startswith(OLD_ID), w.mode
+        assert unit_at(w) == KEPT_TEXT, w.mode
+
+
+def test_a_rollback_runs_the_kept_image_though_the_saved_unit_names_a_moved_tag() -> None:
+    moved = UNIT_TEXT.replace(f"{IMAGE}@{OLD_DIGEST}", f"{IMAGE}:1.2.2")
+    for w in worlds(Opts(unit_text=moved)):
+        w.host.put(f"{w.host.state}/ref/quay.io_crunchtools_demo_1.2.2", NEW_ID)  # --pull=newer
+        w.host.put(f"{w.host.state}/health/{COMMIT}", "500")
+        ends(w, launch(w), FOUND, "rolled back")
+        assert (w.host.read(f"{w.host.state}/running") or "").startswith(OLD_ID), w.mode
+        assert unit_at(w) == moved.replace(f"{IMAGE}:1.2.2", TAG), w.mode
+
+
+def test_nagios_checks_from_before_the_deploy_do_not_end_the_downtime() -> None:
+    for w in worlds():
+        w.nag.stale_polls = STALE  # OK, but last checked before clear began
+        ends(w, launch(w), CLEAN)
+        assert w.nag.polls_at_delete and w.nag.polls_at_delete[0] > STALE, (w.mode, w.nag.polls)
+        assert w.nag.downtimes == {}, w.mode
+    for w in worlds():
+        w.nag.never = True
+        ends(w, launch(w), FOUND, "not checked since the deploy", "left in place")
+        assert len(w.nag.downtimes) == WINDOWS and DELETE not in [c for c, _ in w.nag.cmds]
+
+
+class Boom:
+    """The host's shell, until the rollback's `git checkout`, which raises what it is given."""
+
+    def __init__(self, host: StandIn, exc: BaseException) -> None:
+        self.host, self.exc = host, exc
+
+    def __call__(self, argv: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        if "checkout" in argv:
+            raise self.exc
+        return self.host(argv, timeout)
+
+
+def arm(w: World, exc: BaseException) -> None:
+    boom = Boom(w.host, exc)
+    w.d.shell = lambda _run, _machine: boom
+
+
+class Stubborn:
+    """A Popen that will not stop."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def terminate(self) -> None:
+        self.calls.append("terminate")
+
+    def kill(self) -> None:
+        self.calls.append("kill")
+
+    def wait(self, timeout: float) -> int:
+        self.calls.append("wait")
+        raise subprocess.TimeoutExpired("ssh-agent", timeout)
+
+
+def enter(manager: contextlib.AbstractContextManager[None]) -> None:
+    with manager:
+        pass
+
+
+def test_a_rollback_stopped_by_anything_at_all_is_host_left_broken() -> None:
+    for exc in (subprocess.TimeoutExpired(["git"], 5), RuntimeError("boom")):
+        for w in worlds():
+            w.host.put(f"{w.host.state}/health/{COMMIT}", "500")
+            arm(w, exc)
+            rc, text = launch(w)
+            ends(w, (rc, text), CANNOT_RUN)
+            assert BROKEN in stopped_line(text), f"[{w.mode}] {text}"
+            assert w.nag.downtimes, f"[{w.mode}] the downtime stays"
+
+
+def test_an_agent_that_will_not_stop_is_killed_and_ssh_add_timing_out_is_a_2() -> None:
+    stubborn = Stubborn()
+    _remote._stop(cast("subprocess.Popen[bytes]", stubborn))
+    assert stubborn.calls == ["terminate", "wait", "kill", "wait"], stubborn.calls
+    with tempfile.TemporaryDirectory() as tmp:
+        timeout = subprocess.TimeoutExpired("ssh-add", 10)
+        with mock.patch.object(_remote.subprocess, "run", side_effect=timeout):
+            msg = raises(CannotRunError, lambda: enter(_remote._agent(Path(tmp) / "agent", "k")))
+        assert "ssh-add could not load" in msg, msg
 
 
 def main() -> int:

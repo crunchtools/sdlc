@@ -66,16 +66,19 @@ All notable changes to this project are documented here, following
   and the host key `hosts.toml` pins (`[host.<role>] hostkey`, optional
   `port`), and nothing from the machine's ~/.ssh, it announces a 60-minute
   Nagios downtime through the new `nagios` credential and `[nagios] url`/`tz`,
-  read back from Nagios; keeps the way back (the running image tagged
-  `localhost/<name>:rollback-<rev:12>`, the newest two kept, the installed
-  unit saved); pins the `/srv` copy to the verified digest, installs it,
-  `restorecon`, pulls, `daemon-reload` and restarts; verifies the unit active,
-  the container labelled with the release's commit and sdlc's own loopback
+  read back from Nagios, once every refusal has been checked; keeps the way
+  back (the running image tagged `localhost/<name>:rollback-<rev:12>`, the
+  newest two kept, the installed unit saved); pins the `/srv` copy to the
+  verified digest, installs it, `restorecon`, pulls, `daemon-reload` and
+  restarts; verifies the unit active, the container running the digest's
+  image id and labelled with the release's commit, and sdlc's own loopback
   health GET for `settle` seconds; commits and pushes the `/srv` change
-  (`deploy <service> X.Y.Z (aN)`, `--item`); and ends the downtime once Nagios
-  shows the services OK. A failed deploy rolls back and is a 1; a rollback
-  that does not come back healthy is a 2 that says `HOST LEFT BROKEN` first
-  and leaves the downtime. It refuses a service in the robot's registry (one
+  (`deploy <service> X.Y.Z (aN)`, `--item`); and ends the downtime once a
+  Nagios check made after the deploy shows the services OK. A failed deploy
+  rolls back onto the kept image, reverts a `/srv` record already pushed,
+  ends the downtime and is a 1; a rollback that stops anywhere is a 2 that
+  says `HOST LEFT BROKEN` first and leaves the downtime. Once the record is
+  pushed, a rerun never rolls back. It refuses a service in the robot's registry (one
   deployer; an unreadable registry is a 2), one the machine's connection
   runs through (`[host.<role>] carries`), a robot ticket in flight, and an
   uncommitted `/srv` copy. Every host command is sdlc's own argv with checked
