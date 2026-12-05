@@ -841,7 +841,8 @@ def test_a_symlinked_fragment_is_refused_by_name_and_never_read() -> None:
             with contextlib.redirect_stdout(out):
                 refused = check.fragments_refused(root)
             said = out.getvalue()
-            assert refused and "symlink" in said and "hunter2" not in said, (linked, said)
+            named = "changelog.d/a.md" if linked == "file" else "symlink: changelog.d\n"
+            assert refused and named in said and "hunter2" not in said, (linked, said)
             assert check.tree_fragments(root) == [], linked
 
 
