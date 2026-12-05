@@ -16,8 +16,8 @@ All notable changes to this project are documented here, following
   a blank line inside a continued instruction is skipped rather than ending it,
   a continued line keeps its leading blanks, and `# escape=` takes the first
   character after the `=` and stops at any other leading line, `# syntax=` too.
-  An unterminated heredoc, a bad or second escape directive, and a heredoc named
-  through `$` are a 2. Across 82 fleet Containerfiles no parent set changes and
+  An unterminated heredoc, a bad or second escape directive, and a `${...}` with
+  a modifier on a line buildah scans for heredocs are a 2. Across 82 fleet Containerfiles no parent set changes and
   none is newly refused.
 
 - The gate's reply run (`pull_request_review_comment`) no longer fails after

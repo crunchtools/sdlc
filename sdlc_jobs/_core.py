@@ -921,8 +921,8 @@ def heredocs(instruction: str) -> list[tuple[str, bool]]:
 
     buildkit's heredocsFromLine over imagebuilder's node: only a RUN, COPY or ADD, or
     an ONBUILD of one; a word of the line, lexed as its shell lexer does with quotes
-    and escapes kept, that is `[n]<<[-]word`. A word with a $ in it is a 2: the lexer's
-    expansion there is not modelled.
+    and escapes kept, that is `[n]<<[-]word`. With nothing set,
+    `$X` and `${X}` stay as written; `shell_words` refuses a `${...}` it would mangle.
     """
     words = [w.upper() for w in instruction.split()[:2]]
     if words[:1] == ["ONBUILD"]:
@@ -934,8 +934,6 @@ def heredocs(instruction: str) -> list[tuple[str, bool]]:
         found = HEREDOC_WORD.fullmatch(word)
         if not found or not found[3]:
             continue
-        if "$" in found[3]:
-            cannot(f"heredoc {word!r} names its terminator through a $, which is not modelled")
         names = shell_words(found[3], raw=False) or []  # the line lexed, so this does
         if len(names) == 1:
             out.append((names[0], found[2] == "-"))

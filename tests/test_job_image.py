@@ -707,6 +707,10 @@ def test_heredocs_are_found_as_buildkit_lexes_them() -> None:
         "ADD <<EOF /y": "EOF",
         "RUN --mount=type=tmpfs,target=/t cat <<EOF": "EOF",
         'RUN echo "a\\" <<EOF" <<EOF': "EOF",
+        "RUN cat <<$X": "$X",
+        "RUN cat <<'$X'": "$X",
+        'RUN cat <<"${X}"': "${X}",
+        "RUN cat <<E$": "E$",
     }
     for line, name in owned.items():
         cf = f"FROM a:1\n{line}\nFROM p:1\n{name}\nFROM c:2\n"
@@ -736,8 +740,7 @@ def test_heredocs_are_found_as_buildkit_lexes_them() -> None:
 def test_a_heredoc_not_modelled_or_not_built_is_refused() -> None:
     for line, why in (
         ("RUN cat <<EOF\nFROM p:1\n", "never terminated"),
-        ("RUN cat <<$X\nFROM p:1\n$X\n", "not modelled"),
-        ("RUN cat <<${X}\nEOF\n", "not modelled"),
+        ("RUN cat <<${X:-E}\nE\n", "not modelled"),
         ("RUN cat ${X:-y} <<EOF\nEOF\n", "not modelled"),
     ):
         assert why in refusal_of(_core.logical_lines, f"FROM a:1\n{line}"), line
