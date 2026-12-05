@@ -159,6 +159,14 @@ def test_write_is_handed_image_and_boot() -> None:
     assert values["SDLC_IMAGE"] == "success" and values["SDLC_BOOT"] == "success"
 
 
+def test_image_is_handed_the_plan_it_labels_the_release_from() -> None:
+    """The image job stamps the plan's release as its OCI version, so it sees the plan (a2401)."""
+    plan = {"release": {"version": "1.2.3", "publish": ""}, "boot": True}
+    image = release(plan=plan).job("image")
+    assert "SDLC_CHECK" in image["names"]
+    assert json.loads(image["values"]["SDLC_CHECK"])["release"]["version"] == "1.2.3"
+
+
 def test_the_app_key_reaches_write_alone() -> None:
     assert release().holders(SECRETS["ASHIGARU_APP_KEY"]) == ["write"]
 

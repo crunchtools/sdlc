@@ -546,6 +546,17 @@ def test_a_rebuild_is_labelled_the_release_its_commit_carries() -> None:
     assert stamped(t)["org.opencontainers.image.version"] == "6.40.0"
 
 
+def test_a_malformed_planned_version_falls_back_to_the_commits_tag() -> None:
+    """A plan whose version is not strict SemVer names nothing; the release tag still does."""
+    for said in ("v6.40.0", 6, None):
+        t = FakeTools()
+        t.tags = f"{SHA}\trefs/tags/v6.39.0\n"
+        plan = {"image": True, "release": {"version": said}}
+        rc, _ = go(t, QUAY_PARENT, extra={"SDLC_CHECK": json.dumps(plan)})
+        assert rc == 0, t.log
+        assert stamped(t)["org.opencontainers.image.version"] == "6.39.0", said
+
+
 def test_a_build_of_no_release_blanks_the_parents_version() -> None:
     """No release to name: the label is still written, empty, so none is inherited."""
     t = FakeTools()
