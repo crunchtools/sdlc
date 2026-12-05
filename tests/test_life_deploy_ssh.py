@@ -316,6 +316,7 @@ class FakeNagios:
         self.never = False  # no check ever happens again
         self.polls = 0
         self.polls_at_delete: list[int] = []  # how many service lists had been read at each end
+        self.refuse_delete = False  # cmd.cgi turns down every DEL_SVC_DOWNTIME
 
     def __call__(
         self, _method: str, url: str, headers: Mapping[str, str], payload: bytes | None
@@ -361,6 +362,10 @@ class FakeNagios:
                     "host_name": form["host"], "service_description": service,
                     "author": form["com_author"], "comment": form["com_data"], "end_time": end_ms,
                 }  # fmt: skip
+        elif cmd == _nagios.CMD_DEL_SVC_DOWNTIME and self.refuse_delete:
+            return Response(
+                200, b"<div class='errorMessage'>Sorry, but you are not authorized</div>"
+            )
         elif cmd == _nagios.CMD_DEL_SVC_DOWNTIME:
             self.downtimes.pop(int(form["down_id"]))
             self.polls_at_delete.append(self.polls)
@@ -573,6 +578,17 @@ def test_a_failed_health_check_puts_the_old_pin_back_and_is_a_1(w: World) -> Non
     assert running(w) == OTHER and "record" not in text.replace("recorded", "")
     assert w.nag.downtimes == {}, "a rollback that came back ends the downtime"
     assert (w.host.read(f"{w.host.state}/tags") or "").startswith(TAG)
+
+
+@per_host()
+def test_a_healthy_rollback_whose_downtime_will_not_end_is_still_a_1(w: World) -> None:
+    w.host.put(f"{w.host.state}/health/{COMMIT}", "500")
+    w.nag.refuse_delete = True
+    rc, text = launch(w)
+    ends(w, (rc, text), FOUND, "did not come up", "rolled back", "runs out by itself")
+    assert BROKEN not in text, text
+    assert unit_at(w) == KEPT_TEXT and running(w) == OTHER
+    assert len(w.nag.downtimes) == WINDOWS, "the downtime it could not end is left to run out"
 
 
 @per_host()
