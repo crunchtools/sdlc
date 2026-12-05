@@ -106,6 +106,7 @@ class FakeTools(Tools):
         self.before: str | None = None  # a push's `before`, in the event
         self.inputs: dict[str, Any] | None = None  # a dispatch's inputs, in the event
         self.branches = {"chore/release-1.2.3": 200}  # a ref lookup's status; others are 404
+        self.branch_fragments: list[str] | None = None  # changelog.d on it; None: there is none
         self.head_repo = ""  # a pull request's head repo, in the event
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
@@ -240,6 +241,15 @@ class FakeTools(Tools):
             return Response(200, json.dumps({"jobs": jobs}).encode())
         return self.rest(method, path)
 
+    def fragments_on_branch(self, method: str, path: str) -> Response | None:
+        """changelog.d on the release branch, from `branch_fragments`; None for another call."""
+        if method != "GET" or "/contents/changelog.d?ref=" not in path:
+            return None
+        if self.branch_fragments is None:
+            return Response(404, b"")
+        listed = [{"path": f, "type": "file"} for f in self.branch_fragments]
+        return Response(200, json.dumps(listed).encode())
+
     def rest(self, method: str, path: str) -> Response:
         """A ref lookup answers `branches`; the SARIF upload `upload_status`; the rest succeed.
 
@@ -262,7 +272,9 @@ class FakeTools(Tools):
             return Response(status, b'{"object": {"sha": "c"}}' if status == 200 else b"")
         if method == "POST" and path.endswith("/code-scanning/sarifs"):
             return Response(self.upload_status, self.upload_body)
-        return Response(204 if method == "PUT" else 201, b"")
+        return self.fragments_on_branch(method, path) or Response(
+            204 if method == "PUT" else 201, b""
+        )
 
 
 def pr(ref: str = "ashigaru/release-1.2.3", user: str = "ashigaru[bot]", repo: str = REPO) -> dict:
@@ -780,6 +792,111 @@ def test_a_version_dispatch_write_could_not_release_is_refused_before_any_gate()
         assert rc == 1 and not t.launched and plan["release"] is None, why
         assert "has no branch chore/release-6.3" in out.getvalue(), out.getvalue()
         assert f"and no release commit: {why}" in out.getvalue(), out.getvalue()
+
+
+def fragment_tree(files: dict[str, str]) -> tuple[bool, str]:
+    """`check.fragments_refused` over a checkout holding `files`; its verdict and stdout."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return check.fragments_refused(root), out.getvalue()
+
+
+def test_fragments_refused_is_false_without_changelog_d_or_with_a_valid_fragment() -> None:
+    assert fragment_tree({"CHANGELOG.md": "x"}) == (False, "")
+    assert fragment_tree({"changelog.d/a.md": "Fixed\n- a thing\n"}) == (False, "")
+    assert fragment_tree({"changelog.d/a.md": "### Security\nplain prose\n"}) == (False, "")
+
+
+def test_a_fragment_naming_no_section_is_refused_by_name() -> None:
+    refused_, out = fragment_tree({"changelog.d/oops.md": "Fixes\n- a thing\n"})
+    assert refused_ and "::error::" in out and "changelog.d/oops.md" in out, out
+
+
+def test_a_readme_in_changelog_d_is_ignored() -> None:
+    assert fragment_tree({"changelog.d/README.md": "How to write one.\n"}) == (False, "")
+    both = {"changelog.d/README.md": "x", "changelog.d/a.md": "Added\n- y\n"}
+    assert fragment_tree(both) == (False, "")
+
+
+def test_a_symlinked_fragment_is_refused_by_name_and_never_read() -> None:
+    """A link to a secret is not followed, so no line of it reaches the log."""
+    for linked in ("file", "directory"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "secret.txt"
+            secret.write_text("TOKEN=hunter2\n")
+            if linked == "file":
+                (root / "changelog.d").mkdir()
+                (root / "changelog.d/a.md").symlink_to(secret)
+            else:
+                (root / "elsewhere").mkdir()
+                (root / "elsewhere/b.md").write_text("TOKEN=hunter2\n")
+                (root / "changelog.d").symlink_to(root / "elsewhere")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                refused = check.fragments_refused(root)
+            said = out.getvalue()
+            named = "changelog.d/a.md" if linked == "file" else "symlink: changelog.d\n"
+            assert refused and named in said and "hunter2" not in said, (linked, said)
+            assert check.tree_fragments(root) == [], linked
+
+
+def test_a_version_dispatch_with_an_empty_unreleased_needs_a_fragment() -> None:
+    empty = {**RELEASABLE, "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [6.32.0]\n"}
+    for extra, rc in (({}, 1), ({"changelog.d/a.md": "Fixed\n- a thing\n"}, 0)):
+        t = FakeTools()
+        t.inputs = {"version": "6.33.0"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got, _ = go("workflow_dispatch", t, files={**empty, **extra})
+        assert got == rc, out.getvalue()
+        if rc:
+            assert "nothing under ## [Unreleased] to release" in out.getvalue(), out.getvalue()
+
+
+def test_a_hand_made_release_branch_holding_fragments_is_refused() -> None:
+    """Its release never compiles them, so they would ship again in the next one."""
+    for listed, rc in (
+        (["changelog.d/README.md"], 0),
+        (["changelog.d/README.md", "changelog.d/a.md"], 1),
+    ):
+        t = FakeTools()
+        t.inputs = {"version": "1.2.3"}
+        t.branch_fragments = listed
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got, _ = go("workflow_dispatch", t, files=RELEASABLE)
+        said = out.getvalue()
+        assert (got == 1) == bool(rc), said
+        assert ("changelog.d/a.md, which would ship again" in said) == bool(rc), said
+
+
+def test_strays_in_changelog_d_are_refused() -> None:
+    for name in ("changelog.d/foo.MD", "changelog.d/foo.markdown", "changelog.d/x/foo.md"):
+        refused, said = fragment_tree({name: "Fixed\n- a\n"})
+        assert refused and "is not a changelog fragment" in said, (name, said)
+
+
+def test_a_heading_in_a_fragment_is_refused() -> None:
+    refused, said = fragment_tree({"changelog.d/a.md": "Fixed\n- f\n## [Unreleased]\n- x\n"})
+    assert refused and "holds a heading" in said, said
+
+
+def test_a_release_branch_holding_a_fragment_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "changelog.d").mkdir()
+        (root / "changelog.d/a.md").write_text("Fixed\n- a\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert not check.fragments_refused(root)
+            assert check.fragments_refused(root, release=True)
+        assert "would ship again" in out.getvalue(), out.getvalue()
 
 
 def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> None:

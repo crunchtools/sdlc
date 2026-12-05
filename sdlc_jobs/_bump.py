@@ -3,10 +3,19 @@
 `release_edits` works out the new text of every file a release moves: the
 version in pyproject.toml, package.json or a hatch version file, the files a
 repo lists under `[tool.sdlc] version-files`, uv.lock's root package, and the
-CHANGELOG's Unreleased section rolled into the new version. `check` runs the
+CHANGELOG's Unreleased section rolled into the new version, with every
+changelog.d fragment compiled into it and deleted (a2408). `check` runs the
 same function on its checkout to refuse a dispatch in seconds. It only
-computes text: the caller reads the files, through `read`, and commits what it
-returns.
+computes text: the caller reads the files, through `read`, lists the tree's
+paths for the fragments, and commits what it returns, a None being a deletion.
+
+A fragment is changelog.d/<item-or-slug>.md: its first line names a Keep a
+Changelog section (Added, Changed, Deprecated, Removed, Fixed, Security), and
+the rest is the entry, bullets or plain prose. A pull request adds its own file
+and never touches CHANGELOG.md, so two of them never edit the same lines, and a
+squash merge of one cut before a release cannot drop its entry under the
+released heading (acquacotta#309, ashigaru#394). A repo with no fragments
+releases exactly as it did.
 
 `frozen_additions` is the other rule a CHANGELOG keeps: a released section is
 frozen, so an entry a change adds under one belongs in Unreleased. A rebase or
@@ -61,6 +70,14 @@ _LABEL = re.compile(CONTAINERFILE_VERSION, re.MULTILINE)
 # The Containerfile a release commit, which reads files only by name, can see.
 _CONTAINERFILE = "Containerfile"
 _LEADING_BLANKS = re.compile(r"\A\n(?:[ \t]*\n)*")
+# Where a pull request's changelog entry lives, one file per change, and the
+# sections a fragment may name, in the order a release lists them.
+FRAGMENTS = "changelog.d"
+KINDS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
+# A `### Section` heading of a CHANGELOG section's body.
+_KIND = re.compile(r"^### (?P<kind>[^\n]*?)[ \t]*$", re.MULTILINE)
+_BULLET = re.compile(r"^[-*+][ \t]")
+_HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
 # package.json that is not JSON, or not an object. A named tuple, not PEP 758's
 # bare list, which ruff's formatter writes and Gourmand's parser cannot read.
 _NOT_JSON_OBJECT = (ValueError, AttributeError)
@@ -239,18 +256,117 @@ def _token(old: str) -> re.Pattern[str]:
     )
 
 
-def _changelog(text: str, version: str, today: str) -> str:
-    """CHANGELOG text with Unreleased rolled into `version`; unchanged when it has that heading."""
+def fragment_paths(paths: Iterable[str]) -> list[str]:
+    """The changelog fragments among a tree's `paths`, sorted: changelog.d/*.md but its README."""
+    return sorted(
+        path
+        for path in set(paths)
+        if (where := PurePosixPath(path)).parent == PurePosixPath(FRAGMENTS)
+        and where.suffix == ".md"
+        and where.name.lower() != "readme.md"
+    )
+
+
+def strays(paths: Iterable[str]) -> list[str]:
+    """What under changelog.d is neither a fragment nor its README: never compiled, never shipped.
+
+    `foo.MD`, `foo.markdown` or `x/foo.md` would sit there for ever, its entry
+    in no release, so `check` refuses it.
+    """
+    taken = set(fragment_paths(paths))
+    return sorted(
+        p
+        for p in set(paths)
+        if p.startswith(f"{FRAGMENTS}/")
+        and p not in taken
+        and p.lower() != f"{FRAGMENTS}/readme.md"
+    )
+
+
+def fragment(path: str, text: str) -> tuple[str, str]:
+    """A fragment's section and its entry, as bullet lines; ReleaseError when it is not one.
+
+    The first non-blank line is the section, `### Fixed` or `Fixed`. Prose that is
+    not a bullet becomes one, its later lines indented under it.
+    """
+    lines = text.strip().splitlines()
+    named = lines[0].strip().lstrip("#").strip() if lines else ""
+    kind = next((k for k in KINDS if k.lower() == named.lower()), None)
+    if kind is None:
+        raise ReleaseError(
+            f"{path}'s first line is {named!r}; it names the section, one of {', '.join(KINDS)}"
+        )
+    body = "\n".join(line.rstrip() for line in lines[1:]).strip("\n")
+    if not body.strip():
+        raise ReleaseError(f"{path} names {kind} and holds no entry under it")
+    # A heading would end the release's section early: `## [Unreleased]` inside
+    # 1.0.1 cuts its body short and reads as a second Unreleased.
+    heading = _HEADING_LINE.search(body)
+    if heading:
+        raise ReleaseError(f"{path} holds a heading, {heading[0].strip()!r}; an entry holds none")
+    body = body.strip()
+    if not _BULLET.match(body):
+        first, *rest = body.splitlines()
+        body = "\n".join([f"- {first}", *(f"  {r}" if r.strip() else "" for r in rest)])
+    return kind, body
+
+
+def fragments(
+    read: Callable[[str], str | None], paths: Iterable[str]
+) -> list[tuple[str, str, str]]:
+    """Each fragment among `paths` as (path, section, entry), sorted by path."""
+    found = []
+    for path in fragment_paths(paths):
+        text = read(path)
+        if text is None:
+            raise ReleaseError(f"{path} is not a file whose text can be read")
+        found.append((path, *fragment(path, text)))
+    return found
+
+
+def _compiled(body: str, found: list[tuple[str, str, str]]) -> str:
+    """Unreleased's `body` with each fragment's entry under its `### Section`, stripped.
+
+    Sections come in Keep a Changelog's order, then any other a hand wrote, in
+    its own; text above the first `###` stays first. The entries already there
+    come before the fragments', which come in their files' order.
+    """
+    heads = list(_KIND.finditer(body))
+    top = body[: heads[0].start() if heads else len(body)].strip()
+    held: dict[str, list[str]] = {}
+    for i, head in enumerate(heads):
+        text = body[head.end() : heads[i + 1].start() if i + 1 < len(heads) else len(body)]
+        held.setdefault(head["kind"], []).append(text.strip())
+    for _path, kind, entry in found:
+        held.setdefault(kind, []).append(entry)
+    order = [k for k in KINDS if k in held] + [k for k in held if k not in KINDS]
+    parts = [top] if top else []
+    parts += [f"### {k}\n\n" + "\n".join(e for e in held[k] if e) for k in order]
+    return "\n\n".join(p.rstrip() for p in parts)
+
+
+def _changelog(
+    text: str, version: str, today: str, found: list[tuple[str, str, str]], migrated: bool
+) -> str:
+    """CHANGELOG text with Unreleased and the fragments rolled into `version`.
+
+    Unchanged when it already has that heading. `migrated`, a repo with a
+    changelog.d, is told of fragments when there is nothing to release.
+    """
     heading = f"## [{version}]"
     if re.search(rf"^{re.escape(heading)}( |$)", text, re.MULTILINE):
         return text
-    found = _SECTION.search(text)
-    if found is None:
+    m = _SECTION.search(text)
+    if m is None:
         raise ReleaseError(f"{_CHANGELOG} has no {_UNRELEASED} heading")
-    if not found["body"].strip():
-        raise ReleaseError(f"nothing under {_UNRELEASED} to release")
-    body = _LEADING_BLANKS.sub("", found["body"])
-    return f"{text[: found.end('head')]}\n\n{heading} - {today}\n\n{body}{text[found.end() :]}"
+    if not m["body"].strip() and not found:
+        nor = f", nor a {FRAGMENTS}/*.md fragment" if migrated else ""
+        raise ReleaseError(f"nothing under {_UNRELEASED} to release{nor}")
+    body = _LEADING_BLANKS.sub("", m["body"])
+    if found:
+        rest = text[m.end() :]
+        body = _compiled(body, found) + ("\n\n" if rest else "\n")
+    return f"{text[: m.end('head')]}\n\n{heading} - {today}\n\n{body}{text[m.end() :]}"
 
 
 def _moved(
@@ -286,17 +402,21 @@ def _moved(
     return edits
 
 
-def release_edits(read: Callable[[str], str | None], version: str, today: str) -> dict[str, str]:
+def release_edits(
+    read: Callable[[str], str | None], version: str, today: str, paths: Iterable[str] = ()
+) -> dict[str, str | None]:
     """The new text of every file the release of `version` changes, by repo-relative path.
 
-    `read(path)` is a file's text at the commit, or None when there is none. A
-    file that would not change is left out. Raises ReleaseError for each reason
-    the commit cannot be made.
+    `read(path)` is a file's text at the commit, or None when there is none, and
+    `paths` are the commit's files, of which only the fragments are read: each
+    is compiled into the CHANGELOG and is None here, deleted by the release
+    commit. A file that would not change is left out. Raises ReleaseError for
+    each reason the commit cannot be made.
     """
     if not SEMVER.fullmatch(version):
         raise ReleaseError(f"not X.Y.Z: {version}")
     old, moves = _current(read, version)
-    edits = moves if old != version else {}
+    edits: dict[str, str | None] = {**moves} if old != version else {}
     if _triple(version) < _triple(old):
         raise ReleaseError(f"{version} is older than {old}")
     listed = _version_files(read)
@@ -305,10 +425,19 @@ def release_edits(read: Callable[[str], str | None], version: str, today: str) -
     log = read(_CHANGELOG)
     if log is None:
         raise ReleaseError(f"no {_CHANGELOG}")
-    rolled = _changelog(log, version, today)
-    if rolled != log:
-        edits[_CHANGELOG] = rolled
-    return edits
+    paths = list(paths)
+    found = fragments(read, paths)
+    migrated = any(p.startswith(f"{FRAGMENTS}/") for p in paths)
+    rolled = _changelog(log, version, today, found, migrated)
+    if rolled == log and found:
+        # Released already, by a hand: a fragment left now ships again in the next.
+        raise ReleaseError(
+            f"{_CHANGELOG} already has {version}, and {', '.join(p for p, _, _ in found)} "
+            f"would ship again in the next release: compile and delete them in this one"
+        )
+    if rolled == log:
+        return edits
+    return {**edits, _CHANGELOG: rolled, **dict.fromkeys(path for path, _, _ in found)}
 
 
 def _labels(text: str | None) -> set[str]:
@@ -386,13 +515,16 @@ def disagreements(
 
 def message(version: str, paths: Iterable[str]) -> str:
     """The release commit's message: its subject, then one sentence on what moved."""
-    moved = sorted(p for p in paths if p != _CHANGELOG)
+    paths = list(paths)
+    compiled = fragment_paths(paths)
+    moved = sorted(p for p in paths if p != _CHANGELOG and p not in compiled)
+    rolled = f"Unreleased and {len(compiled)} {FRAGMENTS} fragments" if compiled else "Unreleased"
     if not moved:
-        return f"chore(release): {version}\n\nRoll Unreleased into {version}.\n"
+        return f"chore(release): {version}\n\nRoll {rolled} into {version}.\n"
     names = moved[0] if len(moved) == 1 else f"{', '.join(moved[:-1])} and {moved[-1]}"
     return (
         f"chore(release): {version}\n\n"
-        f"Roll Unreleased into {version} and move the version strings in {names}.\n"
+        f"Roll {rolled} into {version} and move the version strings in {names}.\n"
     )
 
 

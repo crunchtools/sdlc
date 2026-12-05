@@ -351,17 +351,24 @@ def carried_on(asked: Asked) -> list[Change] | None:
     return [c for c in changes(base) if c.path != CHANGELOG]
 
 
-def only_ours(entries: list[str] | None, asked: Asked, where: str) -> None:
+def only_ours(
+    entries: list[str] | None, asked: Asked, where: str, pending: Sequence[str] = ()
+) -> None:
     """A 1 unless Unreleased holds nothing but this hotfix's entry, or --with-unreleased.
 
-    Anything else there is another change its release would ship unreviewed.
+    Anything else there, or a changelog.d fragment in `pending`, is another
+    change its release would ship unreviewed.
     """
     if entries is None:
         raise RefusedError(f"{CHANGELOG} at {where} has no `## [Unreleased]`")
     others = [e for e in entries if e != entry(asked)]
-    if others and not asked.with_unreleased:
+    if (others or pending) and not asked.with_unreleased:
+        held = " and ".join(
+            [f"{len(others)} entries"] * bool(others)
+            + [f"{len(pending)} {_bump.FRAGMENTS} fragments"] * bool(pending)
+        )
         raise RefusedError(
-            f"{CHANGELOG}'s Unreleased at {where} holds {len(others)} entries besides this "
+            f"{CHANGELOG}'s Unreleased at {where} holds {held} besides this "
             f"hotfix's, which its release would ship unreviewed: release them first, "
             f"or say --with-unreleased"
         )
@@ -395,7 +402,13 @@ def guard(asked: Asked, root: Path) -> tuple[list[Change], bool]:
         raise RefusedError(
             f"a hotfix changes at most {most} lines, and this changes {total}; {NORMAL_PATH}"
         )
-    only_ours(_bump.unreleased_entries(git("show", f"HEAD:{CHANGELOG}") or ""), asked, "HEAD")
+    pending = (git("ls-tree", "--name-only", "HEAD", f"{_bump.FRAGMENTS}/") or "").splitlines()
+    only_ours(
+        _bump.unreleased_entries(git("show", f"HEAD:{CHANGELOG}") or ""),
+        asked,
+        "HEAD",
+        _bump.fragment_paths(pending),
+    )
     return found, resumed
 
 
@@ -525,6 +538,24 @@ def changelog_at(hx: Hotfix, ref: str) -> list[str] | None:
     return _bump.unreleased_entries(base64.b64decode(found["content"]).decode())
 
 
+def fragments_at(hx: Hotfix, ref: str) -> list[str]:
+    """The changelog.d fragments at `ref` on the forge; [] when there is no changelog.d."""
+    path = f"/repos/{hx.repo}/contents/{_bump.FRAGMENTS}?ref={urllib.parse.quote(ref, safe='')}"
+    try:
+        found = hx.api.request("GET", path) or []
+    except ApiError as err:
+        if err.status != _NOT_FOUND:
+            raise
+        return []
+    if not isinstance(found, list):
+        raise CannotRunError(
+            f"GitHub answered {_bump.FRAGMENTS} at {ref[:12]} in a shape sdlc cannot read"
+        )
+    return _bump.fragment_paths(
+        str(e.get("path")) for e in found if isinstance(e, dict) and e.get("type") == "file"
+    )
+
+
 def unshipped(hx: Hotfix, pull: Mapping[str, Any]) -> None:
     """A 1 when the newest vX.Y.Z tag already holds the PR's merge: that release shipped it.
 
@@ -590,7 +621,12 @@ def landed(run: Run) -> bool:
     release.as_passed(hx, pull["number"], pull["head"]["sha"])
     unshipped(hx, pull)
     asked = hotfix_pull(hx, pull)
-    only_ours(changelog_at(hx, hx.default), asked, f"{hx.default}, where the release cuts")
+    only_ours(
+        changelog_at(hx, hx.default),
+        asked,
+        f"{hx.default}, where the release cuts",
+        fragments_at(hx, hx.default),
+    )
     return True
 
 
@@ -688,7 +724,12 @@ def step_merged(run: Run) -> None:
     green(hx, pull)
     holds(hx, head)
     # The head holds the default branch, so whatever else Unreleased holds there ships too.
-    only_ours(changelog_at(hx, head), hotfix_pull(hx, pull), f"the PR's head {head[:12]}")
+    only_ours(
+        changelog_at(hx, head),
+        hotfix_pull(hx, pull),
+        f"the PR's head {head[:12]}",
+        fragments_at(hx, head),
+    )
     try:
         hx.api.request(
             "PUT",

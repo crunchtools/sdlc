@@ -335,8 +335,9 @@ check("open: no branch, the App makes the release commit", made_opened(api) == 0
 reads = [c[1] for c in api.made("GET", "*/contents/*")]
 check(
     "made: every file is read once, at the default branch's head; uv.lock then at the commit",
-    # The Containerfile is read for its LABEL, which an unlisted one must not hold (a2148).
-    len(reads) == len(set(reads)) == 5
+    # The Containerfile is read for its LABEL, which an unlisted one must not hold (a2148);
+    # changelog.d is listed for its fragments (a2408).
+    len(reads) == len(set(reads)) == 6
     and all(r.endswith(f"?ref={HEAD}") for r in reads[:-1])
     and reads[-1] == f"/repos/{REPO}/contents/uv.lock?ref={MADE}",
     str(reads),
@@ -391,6 +392,42 @@ for label, files in (
         and "has no branch chore/release-1.2.3, and no release commit" in out.getvalue(),
         out.getvalue(),
     )
+check(
+    "made: a legacy release deletes nothing",
+    all("sha" not in e and "content" in e for e in tree["tree"]),
+)
+FRAGS = {"changelog.d/a.md": "Added\n- first\n", "changelog.d/b.md": "Fixed\n- second\n"}
+api = made_here({**TREE_FILES, **FRAGS})
+api.routes[("GET", f"/repos/{REPO}/contents/changelog.d")] = [
+    {"path": p, "type": "file"} for p in FRAGS
+] + [{"path": "changelog.d/README.md", "type": "file"}, {"path": "changelog.d/sub", "type": "dir"}]
+check("made: fragments, the release is made", made_opened(api) == 0)
+check(
+    "made: the fragment listing is of the default branch's head",
+    f"/repos/{REPO}/contents/changelog.d?ref={HEAD}"
+    in [c[1] for c in api.made("GET", "*/contents/*")],
+)
+tree = api.made("POST", "*/git/trees")[0][2]
+by_path = {e["path"]: e for e in tree["tree"]}
+check(
+    "made: each fragment is deleted by a null sha and carries no content",
+    all(by_path[p].get("sha", 0) is None and "content" not in by_path[p] for p in FRAGS)
+    and set(by_path) == {"CHANGELOG.md", "pyproject.toml", *FRAGS},
+    str(tree),
+)
+log = by_path["CHANGELOG.md"]["content"]
+check(
+    "made: both entries are under the new version's heading, ahead of the next",
+    log.index("## [1.2.3] - 2026-11-28") < log.index("- first") < log.index("- second")
+    and "### Added\n\n- first" in log
+    and "### Fixed\n\n- a thing\n- second" in log
+    and log.startswith("# Changelog\n\n## [Unreleased]\n\n## [1.2.3]"),
+    log,
+)
+check(
+    "made: the commit message says the fragments were rolled in",
+    "Unreleased and 2 changelog.d fragments" in api.made("POST", "*/git/commits")[0][2]["message"],
+)
 api = made_here(TREE_FILES)
 api.routes[("GET", f"/repos/{REPO}/contents/CHANGELOG.md")] = {"content": "", "encoding": "none"}
 check("made: a file the API does not return whole is refused", made_opened(api) == 1)
