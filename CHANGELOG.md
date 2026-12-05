@@ -8,6 +8,22 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `sdlc hotfix` takes a small fix from the working tree to a verified deploy
+  (docs/lifecycle.md, phase 7; a2377). A guard refuses, before anything is
+  written, more than 20 changed lines (`[tool.sdlc.hotfix] max-lines`, at most
+  50) or 3 files, dependencies, workflows, the container build, the hooks,
+  sdlc's own config, migrations and a repo's `deny` globs, a clone not at
+  `origin`'s head, an Unreleased section that already holds entries (unless
+  `--with-unreleased`), and a subject that is not `fix:` or `perf:`. It
+  branches `fix/<item>-<slug>`, writes the CHANGELOG line, commits and pushes
+  through the repo's own hooks, opens the PR under the item, waits for the
+  required checks and stops on any unanswered Gatehouse finding, listing
+  each, squash-merges pinned to the head that passed onto a base that head
+  holds, then runs `sdlc release` and, when the repo declares one,
+  `sdlc deploy`. `--until pr` is how a seat hands over; `--resume
+  owner/repo#N` carries a hotfix PR on, and nothing else is adopted. An agent
+  without `--item` is refused. `gate.findings` and the release's check and
+  merge helpers are shared with it rather than copied.
 - `sdlc release` cuts a release from a clone of the default branch, end to end
   (docs/lifecycle.md, phase 4; a2357), replacing josui-land-release and every
   hand dispatch. It identifies the repo from `origin` and GitHub, derives the

@@ -2295,6 +2295,161 @@ $_lplan
 EOF
 }
 
+# ------------------------------------------------------------------ sdlc hotfix
+#
+# docs/lifecycle.md: a small fix, merged, released and deployed. The image
+# guards and plans (sdlc_jobs/life/hotfix.py) and runs the forge's steps (pr,
+# checks, merged); this half does what needs the host: the branch, the
+# CHANGELOG line through a read-write mount, the commit and the push through
+# the repo's own hooks and never around them, then `release` and `deploy`
+# exactly as a person runs them, from the default branch at origin's head.
+# --resume names the hotfix PR, so it starts from there and the host's part is
+# skipped; --until pr|checks|merged|released stops after that step, 0.
+
+hotfix_stop() {        # status step why -> says where it stopped, returns status
+  printf '%s hotfix: STOPPED at %s: %s\n' "$ME" "$2" "$3" >&2
+  return "$1"
+}
+
+hotfix_teed() {        # file command [args] -> run_life's status; its output also in file
+  _htf=$1; shift
+  : > "$_htf.rc"
+  { _hr=0; run_life "$@" 2>&1 || _hr=$?; printf '%s' "$_hr" > "$_htf.rc"; } | tee "$_htf"
+  _hr=$(cat "$_htf.rc"); rm -f "$_htf.rc"
+  # A launcher that died in the pipeline wrote no status: nothing was judged.
+  case $_hr in 0|1|2) return "$_hr" ;; *) return 2 ;; esac
+}
+
+hotfix_last() {        # file key -> the value of "key" in the file's last line, a JSON result
+  sed -n '$s/.*"'"$2"'": "\([^"]*\)".*/\1/p' "$1"
+}
+
+hotfix_local() {       # args -> the branch made, committed and pushed through the hooks, or 1|2
+  git fetch -q origin && git remote set-head origin -a >/dev/null \
+    || hotfix_stop 2 guard "COULD NOT RUN: git could not read origin" || return
+  _hrc=0
+  # Not a credential: whether an agent runs it, so the guard can ask for its item.
+  if [ -n "${JOSUI_NAME:-}" ]; then
+    _hplan=$(run_in_image ro nostdin -e JOSUI_NAME "$IMAGE" life hotfix guard "$@") || _hrc=$?
+  else
+    _hplan=$(run_in_image ro nostdin "$IMAGE" life hotfix guard "$@") || _hrc=$?
+  fi
+  case $_hrc in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  _hbranch='' _hsubject='' _htrailer='' _hsize=''
+  while IFS=$TAB read -r _hk _hv; do
+    case $_hk in
+      branch)  _hbranch=$_hv ;;
+      subject) _hsubject=$_hv ;;
+      trailer) _htrailer=$_hv ;;
+      size)    _hsize=$_hv ;;
+      *)       die "the hotfix plan has a line this launcher does not know: '$_hk'" ;;
+    esac
+  done <<PLAN
+$_hplan
+PLAN
+  case $_hbranch in
+    fix/*[!a-z0-9-]*|fix/) die "the hotfix plan names a branch sdlc does not make: '$_hbranch'" ;;
+    fix/*) ;;
+    *) die "the hotfix plan names no fix/ branch" ;;
+  esac
+  case $_hsubject in fix:*|fix\(*|perf:*|perf\(*) ;; *) die "the hotfix plan names no fix or perf subject" ;; esac
+  printf '%s hotfix: %s, on %s\n' "$ME" "$_hsize" "$_hbranch"
+  git switch -q -c "$_hbranch" \
+    || hotfix_stop 1 branch "$_hbranch could not be made here; if it is this hotfix's, carry its PR on with --resume owner/repo#N" \
+    || return
+  run_in_image rw nostdin "$IMAGE" life hotfix changelog "$@" \
+    || hotfix_stop 2 changelog "COULD NOT RUN: the CHANGELOG line was not written; the change is on $_hbranch, uncommitted" \
+    || return
+  git add -A || hotfix_stop 2 commit "COULD NOT RUN: git add" || return
+  if [ -n "$_htrailer" ]; then
+    git commit -q -m "$_hsubject" -m "$_htrailer" || _hrc=$?
+  else
+    git commit -q -m "$_hsubject" || _hrc=$?
+  fi
+  [ "$_hrc" -eq 0 ] || hotfix_stop 1 commit \
+    "the commit hook refused it; the change is on $_hbranch: fix it, commit and push it through the hooks, open its PR, then sdlc hotfix --resume owner/repo#N" \
+    || return
+  git push -q -u origin "$_hbranch" || hotfix_stop 1 push \
+    "the push hook refused it; the commit is on $_hbranch: fix it, push it through the hook, open its PR, then sdlc hotfix --resume owner/repo#N" \
+    || return
+}
+
+run_hotfix() {         # args -> 0, 1 or 2, as every lifecycle command
+  case " $* " in
+    *" -h "*|*" --help "*) run_life hotfix "$@"; return ;;
+  esac
+  _hres='' _huntil='' _hitem='' _hp=''
+  for _ha in "$@"; do
+    # Refused before the host's half writes anything, as run_life refuses it later.
+    case $_ha in
+      --plan|--plan=*|--step|--step=*|--run|--run=*) die "$_ha is the launcher's option, never a person's" ;;
+    esac
+    case $_hp in --resume) _hres=$_ha ;; --until) _huntil=$_ha ;; --item) _hitem=$_ha ;; esac
+    case $_ha in
+      --resume=*) _hres=${_ha#*=} ;;
+      --until=*) _huntil=${_ha#*=} ;;
+      --item=*) _hitem=${_ha#*=} ;;
+    esac
+    _hp=$_ha
+  done
+  # `released` is this launcher's stop, not one of the image's steps.
+  if [ "$_huntil" = released ]; then
+    _hp=''
+    for _ha do
+      shift
+      if [ "$_ha" = --until ] || [ "$_ha" = --until=released ] || [ "$_hp" = --until ]; then
+        _hp=$_ha; continue
+      fi
+      _hp=$_ha
+      set -- "$@" "$_ha"
+    done
+  fi
+  [ -n "$_hres" ] || hotfix_local "$@" || return
+  case $_huntil in pr|checks|merged) run_life hotfix "$@"; return ;; esac
+  _hout=$(mktemp) || die "cannot create a scratch file for the hotfix's output"
+  _hrc=0
+  hotfix_after "$@" || _hrc=$?
+  rm -f "$_hout"
+  return "$_hrc"
+}
+
+hotfix_after() {       # args -> the PR's steps, then release and deploy as a person runs them
+  hotfix_teed "$_hout" hotfix "$@" || return
+  _hpr=$(sed -n 's/^hotfix PR: //p' "$_hout")
+  [ -n "$_hpr" ] || _hpr=$_hres
+  git fetch -q origin && git remote set-head origin -a >/dev/null \
+    || hotfix_stop 2 release "COULD NOT RUN: git could not read origin; $_hpr is merged" || return
+  _hdef=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) \
+    || hotfix_stop 2 release "COULD NOT RUN: origin names no default branch; $_hpr is merged" || return
+  _hdef=${_hdef#origin/}
+  { git switch -q "$_hdef" && git merge -q --ff-only "origin/$_hdef"; } \
+    || hotfix_stop 2 release "COULD NOT RUN: this clone's $_hdef cannot move to origin's; $_hpr is merged: release it from a clean $_hdef with $ME release" \
+    || return
+  _hrc=0
+  if [ -n "$_hitem" ]; then
+    hotfix_teed "$_hout" release --item "$_hitem" || _hrc=$?
+  else
+    hotfix_teed "$_hout" release || _hrc=$?
+  fi
+  [ "$_hrc" -eq 0 ] || hotfix_stop "$_hrc" release \
+    "$_hpr is merged; carry its release on with the resume line above, then $ME deploy" || return
+  _hver=$(hotfix_last "$_hout" version)
+  _hdig=$(hotfix_last "$_hout" digest)
+  case $_hver in [0-9]*.[0-9]*.[0-9]*) ;; *) die "sdlc release ended 0 and printed no version" ;; esac
+  _hdone=released
+  if [ "$_huntil" != released ]; then
+    _hdeploys=$(run_in_image ro nostdin "$IMAGE" life hotfix deploys) \
+      || hotfix_stop 2 deploy "COULD NOT RUN: could not read [tool.sdlc.deploy]" || return
+    if [ "$_hdeploys" = yes ]; then
+      run_life deploy --version "$_hver" \
+        || hotfix_stop "$?" deploy "$_hpr is released as $_hver; carry the deploy on with $ME deploy --version $_hver" \
+        || return
+      _hdone='released and deployed'
+    fi
+  fi
+  printf '%s hotfix: done: %s %s as %s, %s\n' "$ME" "$_hpr" "$_hdone" "$_hver" "${_hdig:-no image}"
+}
+
 # ---------------------------------------------------------------------- dispatch
 
 # The one writable path the check job's uploader reads is for `sarif` alone.
@@ -2457,7 +2612,8 @@ EOF_PLAN
     exit "$_t_rc"
     ;;
   vibe)                shift; vibe_main "$@" ;;
-  hotfix|release|deploy) _target=$1; shift; run_life "$_target" "$@" ;;
+  hotfix)              shift; run_hotfix "$@" ;;
+  release|deploy) _target=$1; shift; run_life "$_target" "$@" ;;
   *)
     _target=$1
     shift

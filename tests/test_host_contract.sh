@@ -2335,11 +2335,18 @@ for kind in directory dangling; do
   rm -rf "$LIFE_CFG/sdlc/hosts.toml"
 done
 
+# hotfix's own host half (the guard, the branch, the hooks) is
+# tests/test_life_hotfix.sh's; --resume with --until pr goes straight to its steps.
 for cmd in hotfix release deploy; do
   log_mark
-  life "$cmd" --until x && rc=0 || rc=$?
+  if [ "$cmd" = hotfix ]; then
+    set -- --resume crunchtools/demo#1 --until pr
+  else
+    set -- --until x
+  fi
+  life "$cmd" "$@" && rc=0 || rc=$?
   log_since
-  if [ "$rc" -eq 0 ] && grep -q -- " life $cmd --step pr --run [0-9-]* --until x\$" "$RUN/podman.log" \
+  if [ "$rc" -eq 0 ] && grep -q -- " life $cmd --step pr --run [0-9-]* $*\$" "$RUN/podman.log" \
      && ! grep -q -- 'life-mounts\|/run/secrets/\|hosts.toml' "$RUN/podman.log"; then
     ok "with no hosts file, $cmd runs its steps with no credentials and no hosts file"
   else

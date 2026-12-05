@@ -396,6 +396,12 @@ def message(version: str, paths: Iterable[str]) -> str:
     )
 
 
+def unreleased_entries(text: str) -> list[str] | None:
+    """The bullet lines under `## [Unreleased]`, stripped; None when there is no such heading."""
+    m = _SECTION.search(text)
+    return None if m is None else [e.strip() for e in _ENTRY.findall(m["body"])]
+
+
 def _entries(text: str) -> dict[str, Counter[str]]:
     """Each released section's bullet lines, stripped, by the version in its heading."""
     return {
