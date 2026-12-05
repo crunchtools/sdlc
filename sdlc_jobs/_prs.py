@@ -225,11 +225,13 @@ def release_of(
         return None
     read = partial(blob_text, tools, env, repo, base)
     try:
-        edits = _bump.release_edits(read, version, day)
+        edits = _bump.release_edits(read, version, day, base)
     except _bump.ReleaseError as err:
         print(f"gates: {parent} has no release of {version} ({err}): gating")
         return None
-    want = {**base, **{path: (BLOB_MODE, blob_sha(text)) for path, text in edits.items()}}
+    want = {**base, **{p: (BLOB_MODE, blob_sha(t)) for p, t in edits.items() if t is not None}}
+    for gone in (p for p, t in edits.items() if t is None):
+        want.pop(gone, None)
     if not edits or want != got:
         print(f"gates: {head} is not exactly the release of {version} on {parent}: gating")
         return None

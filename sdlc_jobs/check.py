@@ -201,6 +201,7 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         event_name == "pull_request"
         and frozen_refusal(pr_refrozen(tools, env, root, base), "this pull request")
     )
+    frozen = (event_name == "pull_request" and fragments_refused(root)) or frozen
     drifted = event_name == "pull_request" and version_refused(root)
     stale = event_name in ("pull_request", "push") and not reused and bootstrap_refused(root)
     gate_rc = review_rc = CLEAN
@@ -298,7 +299,12 @@ def release_refused(
     if resp.status != NOT_FOUND:
         cannot(f"GET the branch {source} answered {resp.status}: {resp.body[:300]!r}")
     try:
-        _bump.release_edits(partial(tree_text, root), version, datetime.now(UTC).date().isoformat())
+        _bump.release_edits(
+            partial(tree_text, root),
+            version,
+            datetime.now(UTC).date().isoformat(),
+            tree_fragments(root),
+        )
     except _bump.ReleaseError as err:
         print(f"::error::{repo} has no branch {source}, and no release commit: {err}")
         return True
@@ -496,6 +502,31 @@ def bootstrap_refused(root: Path) -> bool:
     if why:
         print(f"::error::bootstrap: {why}", flush=True)
     return bool(why)
+
+
+def tree_fragments(root: Path) -> list[str]:
+    """The checkout's files in changelog.d, its README too: `_bump` picks the fragments."""
+    where = root / _bump.FRAGMENTS
+    found = sorted(where.iterdir()) if where.is_dir() else []
+    return [f"{_bump.FRAGMENTS}/{f.name}" for f in found if f.is_file()]
+
+
+def fragments_refused(root: Path) -> bool:
+    """Whether a changelog fragment here is one the release could not compile; said at once.
+
+    Without this a fragment naming no section passes its pull request and
+    refuses the release that meets it, weeks later and in someone else's cut.
+    """
+    try:
+        _bump.fragments(partial(tree_text, root), tree_fragments(root))
+    except _bump.ReleaseError as err:
+        print(
+            f"::error::{err}. A fragment's first line is its section ({', '.join(_bump.KINDS)}); "
+            "the lines after it are the entry",
+            flush=True,
+        )
+        return True
+    return False
 
 
 def tree_text(root: Path, path: str) -> str | None:

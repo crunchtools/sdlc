@@ -140,9 +140,10 @@ def release_commit(
 ) -> str:
     """Commit the release of `version` on the default branch's head and return its sha.
 
-    The edits are `_bump.release_edits` on the files at that head, written as
-    one tree and one commit through the git data API, so GitHub signs it as the
-    App's. Nothing moves a branch here: the caller points `ashigaru/release-X.Y.Z`
+    The edits are `_bump.release_edits` on the files at that head, its
+    changelog.d fragments deleted as they are compiled, written as one tree and
+    one commit through the git data API, so GitHub signs it as the App's.
+    Nothing moves a branch here: the caller points `ashigaru/release-X.Y.Z`
     at the commit. Raises `_bump.ReleaseError` when the commit cannot be made.
     """
     head = api.request("GET", f"/repos/{repo}/git/ref/heads/{default_branch}")["object"]["sha"]
@@ -160,12 +161,21 @@ def release_commit(
         except _UNREADABLE as err:
             raise _bump.ReleaseError(f"{path} is not UTF-8 text: {err}") from err
 
-    edits = _bump.release_edits(read, version, today or datetime.now(UTC).date().isoformat())
+    listed = _file_at(api, repo, _bump.FRAGMENTS, head)
+    paths = [
+        str(e.get("path"))
+        for e in (listed if isinstance(listed, list) else [])
+        if isinstance(e, dict) and e.get("type") == "file"
+    ]
+    day = today or datetime.now(UTC).date().isoformat()
+    edits = _bump.release_edits(read, version, day, paths)
     if not edits:
         raise _bump.ReleaseError(f"{default_branch} at {head[:7]} already is {version}")
     base = api.request("GET", f"/repos/{repo}/git/commits/{head}")["tree"]["sha"]
+    # A None is a compiled fragment, which a null sha deletes from the tree.
     blobs = [
-        {"path": path, "mode": "100644", "type": "blob", "content": text}
+        {"path": path, "mode": "100644", "type": "blob"}
+        | ({"sha": None} if text is None else {"content": text})
         for path, text in sorted(edits.items())
     ]
     tree = api.request("POST", f"/repos/{repo}/git/trees", {"base_tree": base, "tree": blobs})

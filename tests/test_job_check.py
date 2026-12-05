@@ -782,6 +782,48 @@ def test_a_version_dispatch_write_could_not_release_is_refused_before_any_gate()
         assert f"and no release commit: {why}" in out.getvalue(), out.getvalue()
 
 
+def fragment_tree(files: dict[str, str]) -> tuple[bool, str]:
+    """`check.fragments_refused` over a checkout holding `files`; its verdict and stdout."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return check.fragments_refused(root), out.getvalue()
+
+
+def test_fragments_refused_is_false_without_changelog_d_or_with_a_valid_fragment() -> None:
+    assert fragment_tree({"CHANGELOG.md": "x"}) == (False, "")
+    assert fragment_tree({"changelog.d/a.md": "Fixed\n- a thing\n"}) == (False, "")
+    assert fragment_tree({"changelog.d/a.md": "### Security\nplain prose\n"}) == (False, "")
+
+
+def test_a_fragment_naming_no_section_is_refused_by_name() -> None:
+    refused_, out = fragment_tree({"changelog.d/oops.md": "Fixes\n- a thing\n"})
+    assert refused_ and "::error::" in out and "changelog.d/oops.md" in out, out
+
+
+def test_a_readme_in_changelog_d_is_ignored() -> None:
+    assert fragment_tree({"changelog.d/README.md": "How to write one.\n"}) == (False, "")
+    both = {"changelog.d/README.md": "x", "changelog.d/a.md": "Added\n- y\n"}
+    assert fragment_tree(both) == (False, "")
+
+
+def test_a_version_dispatch_with_an_empty_unreleased_needs_a_fragment() -> None:
+    empty = {**RELEASABLE, "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [6.32.0]\n"}
+    for extra, rc in (({}, 1), ({"changelog.d/a.md": "Fixed\n- a thing\n"}, 0)):
+        t = FakeTools()
+        t.inputs = {"version": "6.33.0"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got, _ = go("workflow_dispatch", t, files={**empty, **extra})
+        assert got == rc, out.getvalue()
+        if rc:
+            assert "nothing under ## [Unreleased] to release" in out.getvalue(), out.getvalue()
+
+
 def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> None:
     for version in ("1.2", "1.2.3-rc1", "01.2.3"):
         t = FakeTools()

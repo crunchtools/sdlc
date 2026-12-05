@@ -71,6 +71,34 @@ deliberately, so it cannot say anything either. And on a review finding, CI
 triage is the authority, not the local record: push predicts CI, it does not
 replace it.
 
+### The changelog entry
+
+A change says what it did in the CHANGELOG. In a repo with a `changelog.d/`
+directory, it does so in a file of its own, never in CHANGELOG.md:
+`changelog.d/<item-or-slug>.md` (`a2408.md`, `fix-login.md`), whose first line
+is the Keep a Changelog section and whose other lines are the entry:
+
+```
+Fixed
+- The login form keeps the user's place after a timeout (a2408).
+```
+
+The section is one of Added, Changed, Deprecated, Removed, Fixed and Security,
+bare or as `### Fixed`. The entry is bullets, or prose that becomes one. A
+release (`sdlc release`, or `write` cutting the release commit) compiles every
+fragment into CHANGELOG.md under the new version, grouped by section in that
+order after anything a hand left under `## [Unreleased]`, and deletes them in
+the release commit. A `README.md` there is left alone, and keeps the directory
+when a release has taken every fragment. Because no two pull requests edit the
+same lines, one cut before a release and squash-merged after it cannot land its
+entry under the released heading, as acquacotta#309 and ashigaru#394 did.
+
+A pull request whose fragment names no section is refused by `check` at once,
+not at the release that meets it. A release with nothing under Unreleased and
+no fragment is refused as before. A repo with no `changelog.d/` keeps writing
+entries under `## [Unreleased]`, and releases exactly as it did; to migrate,
+add `changelog.d/README.md`.
+
 ## Wiring a repo
 
 A repo carries one file, `.sdlc/bin/sdlc` (this repo's `bin/sdlc-bootstrap`),

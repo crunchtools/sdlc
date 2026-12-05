@@ -946,11 +946,22 @@ def tree_entry(path: str, text: str) -> dict:
     return {"path": path, "mode": "100644", "type": "blob", "sha": _prs.blob_sha(text)}
 
 
-def cut_forge(extra: dict[str, str] | None = None) -> Forge:
-    """A forge whose release PR's head is `release_edits` over its parent's tree, plus `extra`."""
+def cut_forge(
+    extra: dict[str, str] | None = None, fragments: dict[str, str] | None = None
+) -> Forge:
+    """A forge whose release PR's head is `release_edits` over its parent's tree, plus `extra`.
+
+    `fragments` are changelog.d files in the parent's tree; the cut compiles and deletes
+    them, and `extra` may put one back.
+    """
     base_tree, head_tree, day = "2" * 40, "3" * 40, "2026-12-04"
-    edits = _bump.release_edits(FILES.get, "1.2.4", day)
-    head_files = {**FILES, **edits, **(extra or {})}
+    base_files = {**FILES, **(fragments or {})}
+    edits = _bump.release_edits(base_files.get, "1.2.4", day, base_files)
+    head_files = {
+        **{k: v for k, v in base_files.items() if edits.get(k, "") is not None},
+        **{k: v for k, v in edits.items() if v is not None},
+        **(extra or {}),
+    }
     api = forge(pulls=[pull()])
     api.routes |= {
         ("GET", f"{R}/git/commits/{PR_HEAD}"): {
@@ -960,13 +971,13 @@ def cut_forge(extra: dict[str, str] | None = None) -> Forge:
         },
         ("GET", f"{R}/git/commits/{PARENT}"): {"tree": {"sha": base_tree}},
         ("GET", f"{R}/git/trees/{base_tree}?recursive=1"): {
-            "tree": [tree_entry(k, v) for k, v in FILES.items()]
+            "tree": [tree_entry(k, v) for k, v in base_files.items()]
         },
         ("GET", f"{R}/git/trees/{head_tree}?recursive=1"): {
             "tree": [tree_entry(k, v) for k, v in head_files.items()]
         },
     }
-    for text in (*FILES.values(), *head_files.values()):
+    for text in (*base_files.values(), *head_files.values()):
         body = {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
         api.routes[("GET", f"{R}/git/blobs/{_prs.blob_sha(text)}")] = body
     return api
@@ -974,6 +985,24 @@ def cut_forge(extra: dict[str, str] | None = None) -> Forge:
 
 def test_the_real_cut_check_passes_the_apps_tree() -> None:
     expect(drive(cut_forge(), only="pr", real_cut=True), 0, "every required check passed")
+
+
+FRAGMENTS = {
+    "changelog.d/a.md": "Added\n- first\n",
+    "changelog.d/b.md": "Fixed\n- second\n",
+}
+
+
+def test_the_real_cut_check_passes_a_cut_that_compiled_and_deleted_the_fragments() -> None:
+    api = cut_forge(fragments=FRAGMENTS)
+    head = api.routes[("GET", f"{R}/git/trees/{'3' * 40}?recursive=1")]["tree"]
+    assert not any(e["path"].startswith("changelog.d/") for e in head)
+    expect(drive(api, only="pr", real_cut=True), 0, "every required check passed")
+
+
+def test_the_real_cut_check_refuses_a_cut_that_left_a_fragment_in_the_tree() -> None:
+    api = cut_forge(fragments=FRAGMENTS, extra={"changelog.d/a.md": FRAGMENTS["changelog.d/a.md"]})
+    expect(drive(api, only="pr", real_cut=True), 1, "not exactly the App's cut")
 
 
 def test_the_real_cut_check_refuses_an_extra_file() -> None:

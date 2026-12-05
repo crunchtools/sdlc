@@ -6,6 +6,21 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Changelog fragments, so concurrent pull requests never edit the same
+  CHANGELOG lines. In a repo with a `changelog.d/`, a change adds
+  `changelog.d/<item-or-slug>.md`: its first line the Keep a Changelog section,
+  the rest the entry. The release commit compiles every fragment into
+  CHANGELOG.md under the new version, grouped by section after whatever
+  Unreleased holds, and deletes them; `write`, `check`'s dispatch refusal, the
+  release PR's tree equality, `sdlc release`'s preflight and `sdlc hotfix`'s
+  "nothing else ships" check all count them. A pull request's malformed
+  fragment is refused by `check`. A repo without `changelog.d/` releases
+  exactly as before. Motivation: a squash merge of a PR cut before a release
+  put its entry under the released heading (acquacotta#309, ashigaru#394)
+  (a2408).
+
 ## [0.29.3] - 2026-12-05
 
 ### Fixed

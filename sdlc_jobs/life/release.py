@@ -6,9 +6,10 @@ idempotent: it asks the forge whether its result is already there and goes on
 when it is, so running the command again is how it resumes.
 
     identify   origin's URL, parsed strictly, confirmed by GET /repos
-    preflight  the default branch at origin's head, a non-empty Unreleased, a
-               version newer than the newest tag, and `_bump.release_edits`'
-               refusal seen here before anything is dispatched
+    preflight  the default branch at origin's head, a non-empty Unreleased or a
+               changelog.d fragment, a version newer than the newest tag, and
+               `_bump.release_edits`' refusal seen here before anything is
+               dispatched
     lease      the Desk's release lease, the one its own cuts take
     dispatch   ci.yml with version, item and includes; the one run it started
     pr         the App's release PR on ashigaru/release-X.Y.Z, and its
@@ -611,8 +612,9 @@ def step_preflight(run: Run) -> None:
     def read(path: str) -> str | None:
         return git("show", f"HEAD:{path}")
 
+    paths = (git("ls-tree", "--name-only", "HEAD", f"{_bump.FRAGMENTS}/") or "").splitlines()
     try:
-        edits = _bump.release_edits(read, rel.version, today())
+        edits = _bump.release_edits(read, rel.version, today(), paths)
     except _bump.ReleaseError as err:
         raise RefusedError(f"the release commit cannot be made: {err}") from err
     run.say(f"{rel.version} moves {', '.join(sorted(edits)) or 'nothing'}")

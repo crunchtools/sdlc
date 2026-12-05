@@ -20,6 +20,8 @@ from sdlc_jobs._bump import (
     ReleaseError,
     bump_lock,
     disagreements,
+    fragment,
+    fragment_paths,
     frozen_additions,
     message,
     release_edits,
@@ -333,6 +335,114 @@ check(
     refusal({**trentina(), "CHANGELOG.md": "## [Unreleased]\n\n\n## [6.32.0]\n- a\n"})
     == "nothing under ## [Unreleased] to release",
 )
+# Changelog fragments (a2408): each pull request's entry in a file of its own.
+EMPTY_LOG = "# Changelog\n\n## [Unreleased]\n\n## [6.32.0] - 2026-11-01\n\n- old\n"
+FRAGS = {
+    "changelog.d/a2400.md": "Fixed\n\n- the squash lands under Unreleased (a2400)\n",
+    "changelog.d/b-slug.md": "### Added\nchangelog fragments,\nso no two PRs share a line\n",
+    "changelog.d/README.md": "How to write one.\n",
+}
+
+
+def fragmented(log: str = EMPTY_LOG, frags: dict[str, str] = FRAGS) -> dict[str, str]:
+    return {**trentina(), "CHANGELOG.md": log, **frags}
+
+
+files = fragmented()
+got = release_edits(files.get, "6.33.0", TODAY, files)
+check(
+    "fragments: each one is deleted, the README kept",
+    {k for k, v in got.items() if v is None} == {"changelog.d/a2400.md", "changelog.d/b-slug.md"},
+    got,
+)
+check(
+    "fragments: compiled under the version, Added before Fixed, prose made a bullet",
+    got["CHANGELOG.md"] == "# Changelog\n\n## [Unreleased]\n\n## [6.33.0] - 2026-11-28\n\n"
+    "### Added\n\n- changelog fragments,\n  so no two PRs share a line\n\n"
+    "### Fixed\n\n- the squash lands under Unreleased (a2400)\n\n"
+    "## [6.32.0] - 2026-11-01\n\n- old\n",
+    got["CHANGELOG.md"],
+)
+check(
+    "fragments: the version strings move as before",
+    {k for k, v in got.items() if v is not None} == set(edits(trentina())),
+    sorted(got),
+)
+files = fragmented(LOG, {"changelog.d/x.md": "Security\n- second fix\n"})
+check(
+    "fragments: merged with a hand's Unreleased entries, which come first",
+    "### Security\n\n- fix\n- second fix\n\n## [6.32.0]"
+    in str(release_edits(files.get, "6.33.0", TODAY, files)["CHANGELOG.md"]),
+)
+hand = "## [Unreleased]\n\nA note.\n\n### Notes\n\n- n\n\n### Fixed\n\n- f\n"
+files = fragmented(hand, {"changelog.d/x.md": "Added\n- a\n"})
+check(
+    "fragments: text above the sections stays first, a hand's own section last",
+    release_edits(files.get, "6.33.0", TODAY, files)["CHANGELOG.md"]
+    == "## [Unreleased]\n\n## [6.33.0] - 2026-11-28\n\nA note.\n\n### Added\n\n- a\n\n"
+    "### Fixed\n\n- f\n\n### Notes\n\n- n\n",
+)
+files = fragmented()
+check(
+    "fragments: the order of the listing does not matter",
+    release_edits(files.get, "6.33.0", TODAY, reversed(list(files)))
+    == release_edits(files.get, "6.33.0", TODAY, files),
+)
+check(
+    "fragments: only changelog.d/*.md, never deeper, never its README",
+    fragment_paths(
+        [
+            "changelog.d/a.md",
+            "changelog.d/README.md",
+            "changelog.d/x/b.md",
+            "changelog.d/c.txt",
+            "docs/changelog.d/d.md",
+            "CHANGELOG.md",
+        ]
+    )
+    == ["changelog.d/a.md"],
+)
+for text, why in (
+    ("Fixes\n- a\n", "names the section"),
+    ("- a fix with no section\n", "names the section"),
+    ("Fixed\n\n\n", "holds no entry"),
+    ("", "names the section"),
+):
+    try:
+        fragment("changelog.d/x.md", text)
+        said = ""
+    except ReleaseError as err:
+        said = str(err)
+    check(f"fragments: refused, {why}: {text!r}", "changelog.d/x.md" in said and why in said, said)
+check("fragments: a section in any case", fragment("f.md", "fixed\n- a") == ("Fixed", "- a"))
+files = fragmented(EMPTY_LOG, {"changelog.d/README.md": "How.\n"})
+try:
+    release_edits(files.get, "6.33.0", TODAY, files)
+    said = ""
+except ReleaseError as err:
+    said = str(err)
+check(
+    "refuse: empty Unreleased and no fragment",
+    said == "nothing under ## [Unreleased] to release, nor a changelog.d/*.md fragment",
+    said,
+)
+files = fragmented(EMPTY_LOG, {"changelog.d/a.md": "Fixed\n- a\n"})
+check(
+    "fragments: one fragment is enough to release",
+    "- a" in str(release_edits(files.get, "6.33.0", TODAY, files)["CHANGELOG.md"]),
+)
+files = fragmented(EMPTY_LOG.replace("## [Unreleased]\n", "## [Unreleased]\n\n## [6.33.0]\n"))
+check(
+    "fragments: a CHANGELOG already at the version leaves them for the next release",
+    all(v is not None for v in release_edits(files.get, "6.33.0", TODAY, files).values()),
+)
+check(
+    "fragments: the commit message says they were rolled",
+    message("6.33.0", ["CHANGELOG.md", "changelog.d/a.md", "changelog.d/b.md", "pyproject.toml"])
+    == "chore(release): 6.33.0\n\nRoll Unreleased and 2 changelog.d fragments into 6.33.0 "
+    "and move the version strings in pyproject.toml.\n",
+)
+
 check(
     "refuse: no Unreleased heading",
     refusal({**trentina(), "CHANGELOG.md": "## [6.32.0]\n"})

@@ -408,6 +408,27 @@ def test_with_unreleased_accepts_entries() -> None:
         assert guarded(root, "--with-unreleased")
 
 
+def test_pending_fragments_are_refused_without_the_flag() -> None:
+    pending = ["changelog.d/a.md", "changelog.d/b.md"]
+    said = refused(
+        lambda: hotfix.only_ours([], ask(), "HEAD", pending),
+        "2 changelog.d fragments besides this hotfix's",
+        "--with-unreleased",
+    )
+    assert "entries" not in said
+
+
+def test_a_fragment_on_the_branch_is_refused_and_accepted_with_the_flag() -> None:
+    with clone() as root:
+        put(root, "changelog.d/a2400.md", "Added\n- another change\n")
+        sh(root, "add", "changelog.d")
+        sh(root, "commit", "-q", "-m", "feat: another change")
+        sh(root, "push", "-q")
+        put(root, "app.py", lines(10, "line") + "x\n")
+        assert refused(lambda: guarded(root), "1 changelog.d fragments", "--with-unreleased")
+        assert guarded(root, "--with-unreleased")
+
+
 def test_changelog_without_unreleased_is_refused() -> None:
     with clone(changelog="# Changelog\n\n## [1.0.0] - 2026-01-01\n\n- old\n") as root:
         put(root, "app.py", lines(10, "line") + "x\n")

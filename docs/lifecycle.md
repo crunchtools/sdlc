@@ -282,7 +282,8 @@ tag already exists is refused at preflight, never adopted as this run's.
    `GET /repos/<owner>/<name>`. A name that does not resolve is a 2 at once,
    not twenty minutes of polling nothing.
 2. **Preflight, in seconds:** the default branch at `origin`'s head; the
-   CHANGELOG's `Unreleased` section not empty; the version. Without
+   CHANGELOG's `Unreleased` section not empty, or a `changelog.d/` fragment
+   (README.md, "The changelog entry"); the version. Without
    `--version`, it is derived from the Conventional Commit subjects since the
    newest `vX.Y.Z` tag: a breaking change (`!` or `BREAKING CHANGE:`) bumps
    MAJOR, or MINOR before 1.0.0 (constitution R1); a `feat` bumps MINOR; any
@@ -320,7 +321,7 @@ tag already exists is refused at preflight, never adopted as this run's.
    `hotfix` consume: `{"repo", "version", "commit", "digest", "release_pr"}`.
 
 Refusals (1): not on the default branch, or behind `origin`; an empty
-`Unreleased`; a version not newer than the newest tag; a lease held by another
+`Unreleased` and no fragment; a version not newer than the newest tag; a lease held by another
 release; a release PR not authored by the App or not on
 `ashigaru/release-X.Y.Z`; a required check that failed; a default branch that
 moved after the cut; a draft, a flag or changes requested; a release PR head
@@ -466,8 +467,8 @@ normal path"):
   globs (which may only add to the list), or a submodule pointer; a rename
   counts both paths, an untracked file counts, and a binary file, an
   untracked one over 64 KiB, or one that is not a regular file is refused;
-- `Unreleased` already holding entries a hotfix would ship unreviewed as part
-  of its release, unless `--with-unreleased` says that is meant. Asked again
+- `Unreleased` already holding entries, or `changelog.d/` fragments, a hotfix
+  would ship unreviewed as part of its release, unless `--with-unreleased` says that is meant. Asked again
   at the merge, of the PR's head, and of the default branch for a PR already
   merged, because the default branch can gain entries while a hotfix waits;
 - a subject that is not `fix:` or `perf:`; a `feat` is not a hotfix.
