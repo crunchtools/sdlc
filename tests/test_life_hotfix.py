@@ -1349,6 +1349,19 @@ def test_resume_of_a_merged_pull_refuses_others_waiting_in_unreleased() -> None:
     assert expect(drive(api, resume()), 1, "main, where the release cuts", "1 entries besides")
 
 
+def test_merged_refuses_a_head_with_no_changelog() -> None:
+    api = forge(pulls=[pull()], unreleased=None)
+    assert expect(drive(api, only="merged"), 1, "has no `## [Unreleased]`")
+    assert api.made("PUT") == []
+
+
+def test_merged_cannot_run_on_a_changelog_it_cannot_read() -> None:
+    api = forge(pulls=[pull()])
+    api.routes[("GET", f"{R}/contents/CHANGELOG.md")] = {"encoding": "none", "content": None}
+    assert expect(drive(api, only="merged"), 2, "in a shape sdlc cannot read")
+    assert api.made("PUT") == []
+
+
 def main() -> int:
     tests = {
         n: f
