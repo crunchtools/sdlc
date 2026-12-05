@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-05
+
 ### Fixed
 
 - The image job stamps `org.opencontainers.image.version` with the release the
