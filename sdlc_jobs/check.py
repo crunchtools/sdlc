@@ -505,10 +505,29 @@ def bootstrap_refused(root: Path) -> bool:
 
 
 def tree_fragments(root: Path) -> list[str]:
-    """The checkout's files in changelog.d, its README too: `_bump` picks the fragments."""
+    """The checkout's regular files in changelog.d, its README too: `_bump` picks the fragments.
+
+    A symlink, the directory's or a file's, is never followed: `fragments_refused`
+    refuses it by name, so a link to /proc/self/environ is not read into the log.
+    """
     where = root / _bump.FRAGMENTS
-    found = sorted(where.iterdir()) if where.is_dir() else []
-    return [f"{_bump.FRAGMENTS}/{f.name}" for f in found if f.is_file()]
+    if where.is_symlink() or not where.is_dir():
+        return []
+    return [
+        f"{_bump.FRAGMENTS}/{f.name}"
+        for f in sorted(where.iterdir())
+        if not f.is_symlink() and f.is_file()
+    ]
+
+
+def linked_fragments(root: Path) -> list[str]:
+    """changelog.d, or each entry in it, that is a symlink; [] when none is."""
+    where = root / _bump.FRAGMENTS
+    if where.is_symlink():
+        return [_bump.FRAGMENTS]
+    if not where.is_dir():
+        return []
+    return [f"{_bump.FRAGMENTS}/{f.name}" for f in sorted(where.iterdir()) if f.is_symlink()]
 
 
 def fragments_refused(root: Path) -> bool:
@@ -517,6 +536,10 @@ def fragments_refused(root: Path) -> bool:
     Without this a fragment naming no section passes its pull request and
     refuses the release that meets it, weeks later and in someone else's cut.
     """
+    linked = linked_fragments(root)
+    if linked:
+        print(f"::error::a changelog fragment is a file, never a symlink: {', '.join(linked)}")
+        return True
     try:
         _bump.fragments(partial(tree_text, root), tree_fragments(root))
     except _bump.ReleaseError as err:

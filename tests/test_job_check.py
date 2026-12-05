@@ -811,6 +811,28 @@ def test_a_readme_in_changelog_d_is_ignored() -> None:
     assert fragment_tree(both) == (False, "")
 
 
+def test_a_symlinked_fragment_is_refused_by_name_and_never_read() -> None:
+    """A link to a secret is not followed, so no line of it reaches the log."""
+    for linked in ("file", "directory"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "secret.txt"
+            secret.write_text("TOKEN=hunter2\n")
+            if linked == "file":
+                (root / "changelog.d").mkdir()
+                (root / "changelog.d/a.md").symlink_to(secret)
+            else:
+                (root / "elsewhere").mkdir()
+                (root / "elsewhere/b.md").write_text("TOKEN=hunter2\n")
+                (root / "changelog.d").symlink_to(root / "elsewhere")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                refused = check.fragments_refused(root)
+            said = out.getvalue()
+            assert refused and "symlink" in said and "hunter2" not in said, (linked, said)
+            assert check.tree_fragments(root) == [], linked
+
+
 def test_a_version_dispatch_with_an_empty_unreleased_needs_a_fragment() -> None:
     empty = {**RELEASABLE, "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [6.32.0]\n"}
     for extra, rc in (({}, 1), ({"changelog.d/a.md": "Fixed\n- a thing\n"}, 0)):
