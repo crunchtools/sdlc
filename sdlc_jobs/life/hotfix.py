@@ -39,9 +39,11 @@ trailer -- is carried on.
 from __future__ import annotations
 
 import argparse
+import base64
 import fnmatch
 import os
 import re
+import stat
 import subprocess
 import sys
 import urllib.parse
@@ -188,42 +190,75 @@ def asked_of(args: argparse.Namespace) -> Asked:
 
 @dataclass(frozen=True)
 class Change:
-    """One path the working tree changes against HEAD, and its lines added and removed."""
+    """One path the change touches, and its lines added and removed."""
 
     path: str
     lines: int | None  # None: binary, which no line count describes
+    gitlink: bool = False  # a submodule's pointer, which a line count hides
 
 
-def changes() -> list[Change]:
-    """Every path the working tree changes against HEAD, untracked files included.
+GITLINK = "160000"
+
+
+def gitlinks(raw: str) -> set[str]:
+    """The paths `git diff --raw -z` shows as a submodule pointer on either side."""
+    words = [w for w in raw.split("\0") if w]
+    found = set()
+    for meta, path in zip(words[::2], words[1::2], strict=False):
+        old, new = meta.lstrip(":").split(" ")[:2]
+        if GITLINK in (old, new):
+            found.add(path)
+    return found
+
+
+def untracked_lines(path: str) -> int | None:
+    """An untracked file's line count, None when binary; a 1 for anything but a small file.
+
+    lstat, never stat: a link to /dev/zero or a pipe would otherwise be read forever.
+    """
+    try:
+        found = os.lstat(REPO_ROOT / path)
+        if not stat.S_ISREG(found.st_mode):
+            raise RefusedError(
+                f"the untracked {path} is not a regular file (a link, a pipe or a device); "
+                f"{NORMAL_PATH}"
+            )
+        if found.st_size > UNTRACKED_MAX_BYTES:
+            raise RefusedError(
+                f"the untracked {path} is {found.st_size} bytes, more than a hotfix carries; "
+                f"{NORMAL_PATH}"
+            )
+        content = (REPO_ROOT / path).read_bytes()
+    except OSError as exc:
+        raise CannotRunError(f"cannot read the untracked {path}: {exc}") from exc
+    if b"\0" in content:
+        return None
+    return content.count(b"\n") + (bool(content) and not content.endswith(b"\n"))
+
+
+def changes(base: str | None = None) -> list[Change]:
+    """Every path the working tree changes against HEAD, untracked files included;
+    or, given `base`, every path HEAD's commits change since it.
 
     Renames are a delete and an add, so both paths meet the deny list.
     """
-    out = git("diff", "HEAD", "--numstat", "--no-renames", "-z")
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
-    if out is None or untracked is None:
-        raise CannotRunError("git could not diff the working tree against HEAD")
+    span = [base, "HEAD"] if base else ["HEAD"]
+    out = git("diff", *span, "--numstat", "--no-renames", "-z")
+    raw = git("diff", *span, "--raw", "--no-renames", "-z")
+    untracked = "" if base else git("ls-files", "--others", "--exclude-standard", "-z")
+    if out is None or raw is None or untracked is None:
+        raise CannotRunError(f"git could not diff the change against {base or 'HEAD'}")
+    links = gitlinks(raw)
     found = []
-    for entry in filter(None, out.split("\0")):
-        added, removed, path = entry.split("\t", 2)
+    for line in filter(None, out.split("\0")):
+        added, removed, path = line.split("\t", 2)
         binary = "-" in (added, removed)
-        found.append(Change(path, None if binary else int(added) + int(removed)))
+        lines = None if binary else int(added) + int(removed)
+        found.append(Change(path, lines, path in links))
     for path in filter(None, untracked.split("\0")):
         if len(found) > MAX_FILES:
             break  # already more files than a hotfix may change: read no more
-        try:
-            size = (REPO_ROOT / path).stat().st_size
-            if size > UNTRACKED_MAX_BYTES:
-                raise RefusedError(
-                    f"the untracked {path} is {size} bytes, more than a hotfix carries; "
-                    f"{NORMAL_PATH}"
-                )
-            content = (REPO_ROOT / path).read_bytes()
-        except OSError as exc:
-            raise CannotRunError(f"cannot read the untracked {path}: {exc}") from exc
-        text = b"\0" not in content
-        lines = content.count(b"\n") + (bool(content) and not content.endswith(b"\n"))
-        found.append(Change(path, lines if text else None))
+        found.append(Change(path, untracked_lines(path)))
     return found
 
 
@@ -297,13 +332,54 @@ def allowed(found: list[Change], root: Path) -> int:
     return most
 
 
-def guard(asked: Asked, root: Path) -> list[Change]:
-    """The change, when a hotfix may carry it; a 1 that says why otherwise."""
-    at_origin()
-    found = changes()
+def carried_on(asked: Asked) -> list[Change] | None:
+    """On the hotfix's own branch, the change its commits make since the default branch.
+
+    How a hotfix whose commit or push hook refused carries on: fixed, committed
+    and pushed by hand, it starts again at `pr`, judged as it was the first time.
+    None anywhere else. CHANGELOG.md is judged by `only_ours`, not counted, as
+    the line `changelog` writes never is.
+    """
+    on = (git("symbolic-ref", "--quiet", "--short", "HEAD") or "").strip()
+    if on != asked.branch:
+        return None
+    if (git("status", "--porcelain") or "").strip():
+        raise RefusedError(f"{on} has uncommitted changes: commit them through the hook first")
+    base = (git("merge-base", f"origin/{default_branch()}", "HEAD") or "").strip()
+    if not base:
+        raise CannotRunError(f"{on} shares no history with origin/{default_branch()}")
+    return [c for c in changes(base) if c.path != CHANGELOG]
+
+
+def only_ours(entries: list[str] | None, asked: Asked, where: str) -> None:
+    """A 1 unless Unreleased holds nothing but this hotfix's entry, or --with-unreleased.
+
+    Anything else there is another change its release would ship unreviewed.
+    """
+    if entries is None:
+        raise RefusedError(f"{CHANGELOG} at {where} has no `## [Unreleased]`")
+    others = [e for e in entries if e != entry(asked)]
+    if others and not asked.with_unreleased:
+        raise RefusedError(
+            f"{CHANGELOG}'s Unreleased at {where} holds {len(others)} entries besides this "
+            f"hotfix's, which its release would ship unreviewed: release them first, "
+            f"or say --with-unreleased"
+        )
+
+
+def guard(asked: Asked, root: Path) -> tuple[list[Change], bool]:
+    """The change, and whether it is already committed on its branch; a 1 saying why not."""
+    found = carried_on(asked)
+    resumed = found is not None
+    if found is None:
+        at_origin()
+        found = changes()
     if not found:
-        raise RefusedError("the working tree changes nothing: there is nothing to hotfix")
+        raise RefusedError("the change touches nothing: there is nothing to hotfix")
     most = allowed(found, root)
+    linked = [c.path for c in found if c.gitlink]
+    if linked:
+        raise RefusedError(f"a hotfix never moves a submodule: {', '.join(linked)}; {NORMAL_PATH}")
     if len(found) > MAX_FILES:
         raise RefusedError(
             f"a hotfix changes at most {MAX_FILES} files, and this changes {len(found)}; "
@@ -319,15 +395,8 @@ def guard(asked: Asked, root: Path) -> list[Change]:
         raise RefusedError(
             f"a hotfix changes at most {most} lines, and this changes {total}; {NORMAL_PATH}"
         )
-    entries = _bump.unreleased_entries(git("show", f"HEAD:{CHANGELOG}") or "")
-    if entries is None:
-        raise RefusedError(f"{CHANGELOG} has no `## [Unreleased]` for the hotfix's entry")
-    if entries and not asked.with_unreleased:
-        raise RefusedError(
-            f"{CHANGELOG}'s Unreleased already holds {len(entries)} entries, which this hotfix's "
-            f"release would ship unreviewed: release them first, or say --with-unreleased"
-        )
-    return found
+    only_ours(_bump.unreleased_entries(git("show", f"HEAD:{CHANGELOG}") or ""), asked, "HEAD")
+    return found, resumed
 
 
 def entry(asked: Asked) -> str:
@@ -403,8 +472,12 @@ def branch_pulls(hx: Hotfix, branch: str) -> list[dict[str, Any]]:
     ]
 
 
-def hotfix_pull(hx: Hotfix, pull: Mapping[str, Any]) -> None:
-    """A 1 unless `pull` is one a hotfix would have opened, in this repo, for this item."""
+def hotfix_pull(hx: Hotfix, pull: Mapping[str, Any]) -> Asked:
+    """What `pull` asks, when it is one a hotfix would have opened here for this item; a 1 if not.
+
+    Its subject comes from its title, so a --resume that names no --message
+    still knows the CHANGELOG entry that is the hotfix's own.
+    """
     where = hx.ref(pull.get("number"))
     head, base = pull.get("head") or {}, pull.get("base") or {}
     if ((head.get("repo") or {}).get("full_name") or "").lower() != hx.repo.lower():
@@ -423,7 +496,7 @@ def hotfix_pull(hx: Hotfix, pull: Mapping[str, Any]) -> None:
     if item is not None and message == title:
         raise RefusedError(f"{where} is not filed under {item}: its title says not")
     try:
-        canonical = Asked(message, item, None, with_unreleased=False)
+        canonical = Asked(message, item, None, hx.asked.with_unreleased)
         made = canonical.branch
     except RefusedError as exc:
         raise RefusedError(f"{where}'s title is not a hotfix's: {exc}") from exc
@@ -433,6 +506,40 @@ def hotfix_pull(hx: Hotfix, pull: Mapping[str, Any]) -> None:
         raise RefusedError(f"{where} was not opened by sdlc hotfix: its body does not say so")
     if canonical.trailer is not None and not body.endswith(canonical.trailer):
         raise RefusedError(f"{where} is not filed under {item}: its trailer says not")
+    return canonical
+
+
+def changelog_at(hx: Hotfix, ref: str) -> list[str] | None:
+    """The Unreleased entries of CHANGELOG.md at `ref` on the forge; None when it has none."""
+    path = f"/repos/{hx.repo}/contents/{CHANGELOG}?ref={urllib.parse.quote(ref, safe='')}"
+    try:
+        found = hx.api.request("GET", path) or {}
+    except ApiError as err:
+        if err.status != _NOT_FOUND:
+            raise
+        return None
+    if found.get("encoding") != "base64" or not isinstance(found.get("content"), str):
+        raise CannotRunError(
+            f"GitHub answered {CHANGELOG} at {ref[:12]} in a shape sdlc cannot read"
+        )
+    return _bump.unreleased_entries(base64.b64decode(found["content"]).decode())
+
+
+def unshipped(hx: Hotfix, pull: Mapping[str, Any]) -> None:
+    """A 1 when the newest vX.Y.Z tag already holds the PR's merge: that release shipped it.
+
+    Adopting it again would release whatever Unreleased holds today under its name.
+    """
+    newest = release.tags(hx.api, hx.repo)
+    commit = str(pull.get("merge_commit_sha") or "")
+    if not newest or not commit:
+        return
+    compared = hx.api.request("GET", f"/repos/{hx.repo}/compare/v{newest[0]}...{commit}") or {}
+    if compared.get("status") in ("behind", "identical"):
+        raise RefusedError(
+            f"{hx.ref(pull.get('number'))} merged before v{newest[0]}, which shipped it: "
+            f"deploy that release with sdlc deploy --version {newest[0]}, if it is not running"
+        )
 
 
 def the_pull(run: Run, hx: Hotfix) -> dict[str, Any]:
@@ -481,6 +588,9 @@ def landed(run: Run) -> bool:
     if not pull.get("merged_at"):
         return False
     release.as_passed(hx, pull["number"], pull["head"]["sha"])
+    unshipped(hx, pull)
+    asked = hotfix_pull(hx, pull)
+    only_ours(changelog_at(hx, hx.default), asked, f"{hx.default}, where the release cuts")
     return True
 
 
@@ -577,6 +687,8 @@ def step_merged(run: Run) -> None:
     release.flagged(hx, pull)
     green(hx, pull)
     holds(hx, head)
+    # The head holds the default branch, so whatever else Unreleased holds there ships too.
+    only_ours(changelog_at(hx, head), hotfix_pull(hx, pull), f"the PR's head {head[:12]}")
     try:
         hx.api.request(
             "PUT",
@@ -632,7 +744,7 @@ def host(word: str, argv: list[str]) -> int:
     try:
         asked = asked_of(args)
         if word == "guard":
-            found = guard(asked, root)
+            found, resumed = guard(asked, root)
         else:
             path = root / CHANGELOG
             path.write_text(with_entry(path.read_text(), asked))
@@ -646,6 +758,8 @@ def host(word: str, argv: list[str]) -> int:
     if asked.trailer:
         print(f"trailer\t{asked.trailer}")
     print(f"size\t{lines} lines in {len(found)} files")
+    if resumed:
+        print("start\tpr")  # committed and pushed already: bin/sdlc starts at the PR
     return CLEAN
 
 

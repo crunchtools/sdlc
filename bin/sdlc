@@ -2335,13 +2335,14 @@ hotfix_local() {       # args -> the branch made, committed and pushed through t
     _hplan=$(run_in_image ro nostdin "$IMAGE" life hotfix guard "$@") || _hrc=$?
   fi
   case $_hrc in 0) ;; 1) return 1 ;; *) return 2 ;; esac
-  _hbranch='' _hsubject='' _htrailer='' _hsize=''
+  _hbranch='' _hsubject='' _htrailer='' _hsize='' _hstart=''
   while IFS=$TAB read -r _hk _hv; do
     case $_hk in
       branch)  _hbranch=$_hv ;;
       subject) _hsubject=$_hv ;;
       trailer) _htrailer=$_hv ;;
       size)    _hsize=$_hv ;;
+      start)   _hstart=$_hv ;;
       *)       die "the hotfix plan has a line this launcher does not know: '$_hk'" ;;
     esac
   done <<PLAN
@@ -2354,6 +2355,13 @@ PLAN
   esac
   case $_hsubject in fix:*|fix\(*|perf:*|perf\(*) ;; *) die "the hotfix plan names no fix or perf subject" ;; esac
   printf '%s hotfix: %s, on %s\n' "$ME" "$_hsize" "$_hbranch"
+  # Run again from its own pushed branch after a hook refused: committed
+  # already, judged again by the guard, so it starts at the PR.
+  case $_hstart in
+    '') ;;
+    pr) return 0 ;;
+    *) die "the hotfix plan starts at a step sdlc does not know: '$_hstart'" ;;
+  esac
   git switch -q -c "$_hbranch" \
     || hotfix_stop 1 branch "$_hbranch could not be made here; if it is this hotfix's, carry its PR on with --resume owner/repo#N" \
     || return
@@ -2367,10 +2375,10 @@ PLAN
     git commit -q -m "$_hsubject" || _hrc=$?
   fi
   [ "$_hrc" -eq 0 ] || hotfix_stop 1 commit \
-    "the commit hook refused it; the change is on $_hbranch: fix it, commit and push it through the hooks, open its PR, then sdlc hotfix --resume owner/repo#N" \
+    "the commit hook refused it; the change is on $_hbranch: fix it, commit and push it through the hooks, then run this same $ME hotfix again from $_hbranch" \
     || return
   git push -q -u origin "$_hbranch" || hotfix_stop 1 push \
-    "the push hook refused it; the commit is on $_hbranch: fix it, push it through the hook, open its PR, then sdlc hotfix --resume owner/repo#N" \
+    "the push hook refused it; the commit is on $_hbranch: fix it, push it through the hook, then run this same $ME hotfix again from $_hbranch" \
     || return
 }
 
@@ -2435,7 +2443,10 @@ hotfix_after() {       # args -> the PR's steps, then release and deploy as a pe
     "$_hpr is merged; carry its release on with the resume line above, then $ME deploy" || return
   _hver=$(hotfix_last "$_hout" version)
   _hdig=$(hotfix_last "$_hout" digest)
-  case $_hver in [0-9]*.[0-9]*.[0-9]*) ;; *) die "sdlc release ended 0 and printed no version" ;; esac
+  case $_hver in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) hotfix_stop 2 release "COULD NOT RUN: $_hpr is released, version unread: $ME release ended 0 and printed no version" || return ;;
+  esac
   _hdone=released
   if [ "$_huntil" != released ]; then
     _hdeploys=$(run_in_image ro nostdin "$IMAGE" life hotfix deploys) \

@@ -21,8 +21,11 @@ All notable changes to this project are documented here, following
   each, squash-merges pinned to the head that passed onto a base that head
   holds, then runs `sdlc release` and, when the repo declares one,
   `sdlc deploy`. `--until pr` is how a seat hands over; `--resume
-  owner/repo#N` carries a hotfix PR on, and nothing else is adopted. An agent
-  without `--item` is refused. `gate.findings` and the release's check and
+  owner/repo#N` carries a hotfix PR on, and nothing else is adopted: not a PR
+  a release tag already holds, and not one whose merge would ship Unreleased
+  entries besides its own. After a refused hook, the same command run again
+  from the hotfix's pushed branch starts at the PR. An agent without
+  `--item` is refused. `gate.findings` and the release's check and
   merge helpers are shared with it rather than copied.
 - `sdlc release` cuts a release from a clone of the default branch, end to end
   (docs/lifecycle.md, phase 4; a2357), replacing josui-land-release and every

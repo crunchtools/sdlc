@@ -13,6 +13,7 @@ Run: tests/test_life_hotfix.py   (needs python3 only)
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -39,6 +40,7 @@ R = f"/repos/{REPO}"
 MESSAGE = "fix: handle empty config"
 BRANCH = "fix/a7-handle-empty-config"
 TITLE = f"{MESSAGE} (a7)"
+ENTRY = "- handle empty config (a7)"
 BODY = f"{MESSAGE}\n\nA hotfix, opened by `sdlc hotfix`.\n\nAshigaru-Item: a7"
 ARGV = ["--message", MESSAGE, "--item", "a7"]
 REF = f"{REPO}#7"
@@ -160,7 +162,7 @@ def cannot(fn: Callable[[], object], *phrases: str) -> str:
 
 
 def guarded(root: Path, *extra: str, **kw: Any) -> list[Any]:
-    return hotfix.guard(ask(*extra, **kw), root)
+    return hotfix.guard(ask(*extra, **kw), root)[0]
 
 
 def no_guard(root: Path, *phrases: str, **kw: Any) -> str:
@@ -367,7 +369,7 @@ def test_binary_file_is_refused() -> None:
 
 def test_nothing_changed_is_refused() -> None:
     with clone() as root:
-        assert refused(lambda: guarded(root), "changes nothing")
+        assert refused(lambda: guarded(root), "touches nothing")
 
 
 def test_not_on_the_default_branch_is_refused() -> None:
@@ -396,7 +398,7 @@ def test_unreleased_with_entries_is_refused_without_the_flag() -> None:
     with clone(changelog=WITH_ENTRIES) as root:
         put(root, "app.py", lines(10, "line") + "x\n")
         assert refused(
-            lambda: guarded(root), "Unreleased already holds 1 entries", "--with-unreleased"
+            lambda: guarded(root), "holds 1 entries besides this hotfix's", "--with-unreleased"
         )
 
 
@@ -677,7 +679,9 @@ def forge(**knobs: Any) -> Forge:
     pulls: the pulls list; checks: one list of check runs per ask (the last repeats);
     reviews, comments, commits: the PR's; compare: the default branch against the head;
     merge_status: the PUT merge's refusal, with raced=True when the PR merged anyway;
-    merge_tree: the merge commit's tree; branch_head: the pushed branch's sha (None: 404).
+    merge_tree: the merge commit's tree; branch_head: the pushed branch's sha (None: 404);
+    unreleased: the Unreleased entries at the head (and at main once merged), None for no
+    CHANGELOG; tags: {tag: compare status of the merge commit against it}.
     """
     st: dict[str, Any] = {
         "pulls": list(knobs.get("pulls", [])),
@@ -734,10 +738,25 @@ def forge(**knobs: Any) -> Forge:
         ("GET", f"{R}/compare/main...{HEAD}"): {"status": knobs.get("compare", "ahead")},
         ("GET", f"{R}/git/commits/{HEAD}"): {"tree": {"sha": TREE}},
         ("GET", f"{R}/git/commits/{MERGE}"): {"tree": {"sha": knobs.get("merge_tree", TREE)}},
+        ("GET", f"{R}/contents/CHANGELOG.md"): lambda _b: changelog_content(
+            knobs.get("unreleased", [ENTRY])
+        ),
+        ("GET", f"{R}/tags"): [{"name": t} for t in knobs.get("tags", {})],
     }
+    for tag, status in knobs.get("tags", {}).items():
+        routes[("GET", f"{R}/compare/{tag}...{MERGE}")] = {"status": status}
     api = Forge(routes)
     api.st = st
     return api
+
+
+def changelog_content(entries: list[str] | None) -> dict[str, Any]:
+    """CHANGELOG.md as GET /contents answers it, Unreleased holding `entries`."""
+    if entries is None:
+        raise ApiError("GET", f"{R}/contents/CHANGELOG.md", 404, "no such file")
+    bullets = "".join(f"{e}\n" for e in entries)
+    text = f"# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n{bullets}\n## [1.0.0] - 2026-01-01\n"
+    return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
 
 
 def fake_git(knobs: Mapping[str, Any]) -> Callable[..., str | None]:
@@ -1235,6 +1254,99 @@ def test_without_resume_no_pull_on_the_branch_is_a_two() -> None:
 def test_without_resume_a_merged_pull_on_this_head_is_done() -> None:
     api = forge(pulls=[pull(state="merged")])
     assert expect(drive(api, only="merged"), 0, "== merged: already done")
+
+
+# --- the second seat's review: each failed before its fix ----------------------------
+
+
+def test_an_untracked_link_is_refused_unread() -> None:
+    # A link to /dev/zero stats as 0 bytes through the link, and reading it never ends.
+    with clone() as root:
+        os.symlink("/dev/zero", root / "zero")
+        assert no_guard(root, "zero", "not a regular file")
+
+
+def test_an_untracked_fifo_is_never_read() -> None:
+    # git lists no FIFO as untracked, so the guard sees nothing to read: it ends, and refuses.
+    with clone() as root:
+        os.mkfifo(root / "pipe")
+        assert refused(lambda: guarded(root), "touches nothing")
+
+
+def test_a_submodule_pointer_is_refused() -> None:
+    with clone() as root:
+        sh(root, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor/lib")
+        sh(root, "commit", "-q", "-m", "chore: vendor")
+        sh(root, "push", "-q", "origin", "main")
+        sh(root, "update-index", "--cacheinfo", f"160000,{'2' * 40},vendor/lib")
+        assert no_guard(root, "vendor/lib", "submodule")
+
+
+def hotfix_branch(root: Path, body: str, *entries: str) -> None:
+    """This hotfix's branch, as a refused hook leaves it once fixed and committed by hand."""
+    sh(root, "checkout", "-q", "-b", "fix/handle-empty-config")
+    put(root, "app.py", body)
+    text = (root / "CHANGELOG.md").read_text()
+    for line in entries or ("- handle empty config",):
+        text = text.replace("## [Unreleased]\n", f"## [Unreleased]\n\n### Fixed\n\n{line}\n", 1)
+    put(root, "CHANGELOG.md", text)
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "-m", MESSAGE)
+
+
+def test_the_hotfixs_own_branch_starts_at_the_pr() -> None:
+    with clone() as root:
+        hotfix_branch(root, lines(10, "line") + "fixed\n")
+        code, out, err = host("guard", "--message", MESSAGE)
+        assert code == 0, err
+        assert "start\tpr" in out
+        assert "branch\tfix/handle-empty-config" in out
+
+
+def test_the_hotfixs_own_branch_is_judged_as_the_first_time() -> None:
+    with clone() as root:
+        hotfix_branch(root, lines(10, "line") + lines(30))
+        assert no_guard(root, "at most 20 lines")
+
+
+def test_the_hotfixs_own_branch_with_uncommitted_work_is_refused() -> None:
+    with clone() as root:
+        hotfix_branch(root, lines(10, "line") + "fixed\n")
+        put(root, "util.py", "changed\n")
+        assert refused(lambda: guarded(root), "uncommitted")
+
+
+def test_the_hotfixs_own_branch_with_another_entry_is_refused() -> None:
+    with clone() as root:
+        hotfix_branch(root, lines(10, "line") + "fixed\n", "- handle empty config", "- other")
+        assert refused(lambda: guarded(root), "1 entries besides")
+
+
+def test_merged_refuses_a_head_whose_unreleased_holds_another_entry() -> None:
+    api = forge(pulls=[pull()], unreleased=[ENTRY, "- a feature someone else merged (a9)"])
+    assert expect(drive(api, only="merged"), 1, "1 entries besides", "--with-unreleased")
+    assert api.made("PUT") == []
+
+
+def test_merged_ships_another_entry_only_when_asked() -> None:
+    api = forge(pulls=[pull()], unreleased=[ENTRY, "- a feature someone else merged (a9)"])
+    assert expect(drive(api, [*ARGV, "--with-unreleased"], only="merged"), 0, "merged")
+
+
+def test_resume_of_a_pull_a_release_already_shipped_is_refused() -> None:
+    for status in ("behind", "identical"):
+        api = forge(pulls=[pull(state="merged")], tags={"v1.2.3": status})
+        assert expect(drive(api, resume()), 1, "merged before v1.2.3", "shipped it")
+
+
+def test_resume_of_a_pull_merged_since_the_last_release_is_done() -> None:
+    api = forge(pulls=[pull(state="merged")], tags={"v1.2.3": "ahead"})
+    assert expect(drive(api, resume()), 0, "== merged: already done")
+
+
+def test_resume_of_a_merged_pull_refuses_others_waiting_in_unreleased() -> None:
+    api = forge(pulls=[pull(state="merged")], unreleased=[ENTRY, "- someone else's (a9)"])
+    assert expect(drive(api, resume()), 1, "main, where the release cuts", "1 entries besides")
 
 
 def main() -> int:

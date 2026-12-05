@@ -18,6 +18,11 @@
 #   - --resume skips the host half entirely
 #   - a step's 1 or 2 is the command's; a release that fails says the PR is merged
 #   - a person's --step or --plan is refused (2)
+#   - after a hook refused, the same command again from the pushed fix/ branch
+#     starts at pr: no second branch, CHANGELOG line, commit or hook; a dirty
+#     tree or a too-big branch is refused (1) with no step
+#   - a release that ends 0 without a version is a 2, deploy not run, and the
+#     launcher's scratch file is removed
 #
 # Usage: tests/test_life_hotfix.sh
 
@@ -114,6 +119,7 @@ sys.exit(h.main(sys.argv[1:]))' "$@" ;;
               *) echo 'hotfix PR: https://github.com/crunchtools/demo/pull/7' ;;
             esac ;;
           release:image)
+            if [ -e "$FAKE/release.noversion" ]; then echo 'release finished'; exit 0; fi
             printf '%s\n' '{"commit": "c0ffee", "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "release_pr": "crunchtools/demo#8", "repo": "crunchtools/demo", "version": "1.2.4"}' ;;
         esac
         exit 0 ;;
@@ -426,6 +432,91 @@ run hotfix --resume crunchtools/demo#7 --step merged
 if [ "$RC" -eq 2 ] && [ ! -s "$FAKE/steps" ]; then
   ok "hotfix --resume ... --step merged: refused (2), no step run"
 else bad "resume --step: rc=$RC steps $(steps)"; fi
+
+# --- 11. recovery after a refused hook: the same command, again, from the branch ---
+count_line() { git show "$BRANCH:CHANGELOG.md" | grep -c -x -- '- the widget is too wide (a7)' || :; }
+reset
+change 3
+: > "$FAKE/commit-fails"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 1 ] && has 'STOPPED at commit' && has 'run this same' && has "$BRANCH"; then
+  ok "recovery: a refused commit says to run this same command again from the branch"
+else bad "recovery commit msg: rc=$RC: $(cat "$OUT")"; fi
+rm -f "$FAKE/commit-fails"
+git commit -q -m "$SUBJECT" -m 'Ashigaru-Item: a7'
+git push -q -u origin "$BRANCH" 2>/dev/null
+: > "$FAKE/hooks"
+rm -f "$FAKE/steps"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 0 ] && [ "$(steps)" = 'hotfix pr,hotfix checks,hotfix merged,release image,' ] \
+   && [ ! -s "$FAKE/hooks" ] && [ "$(count_line)" = 1 ] \
+   && [ "$(git --git-dir="$WORK/origin.git" rev-list --count "main..$BRANCH")" = 1 ] \
+   && [ "$(tail -n 1 "$OUT")" = "sdlc hotfix: done: $PR released as 1.2.4, $DIGEST" ]; then
+  ok "recovery: after the commit hook, the rerun starts at pr, one CHANGELOG line, no hook again"
+else bad "recovery commit rerun: rc=$RC steps $(steps) hooks '$(cat "$FAKE/hooks")' lines $(count_line): $(cat "$OUT")"; fi
+
+reset
+change 3
+: > "$FAKE/push-fails"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 1 ] && has 'STOPPED at push' && has 'run this same' && has "$BRANCH"; then
+  ok "recovery: a refused push says to run this same command again from the branch"
+else bad "recovery push msg: rc=$RC: $(cat "$OUT")"; fi
+rm -f "$FAKE/push-fails"
+git push -q -u origin "$BRANCH" 2>/dev/null
+: > "$FAKE/hooks"
+rm -f "$FAKE/steps"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 0 ] && [ "$(steps)" = 'hotfix pr,hotfix checks,hotfix merged,release image,' ] \
+   && [ ! -s "$FAKE/hooks" ] && [ "$(count_line)" = 1 ] \
+   && [ "$(git --git-dir="$WORK/origin.git" rev-list --count "main..$BRANCH")" = 1 ]; then
+  ok "recovery: after the push hook, the rerun starts at pr, one CHANGELOG line, no hook again"
+else bad "recovery push rerun: rc=$RC steps $(steps) hooks '$(cat "$FAKE/hooks")' lines $(count_line): $(cat "$OUT")"; fi
+
+reset
+change 3
+: > "$FAKE/commit-fails"
+run hotfix --message "$SUBJECT" --item a7
+rm -f "$FAKE/commit-fails"
+git commit -q -m "$SUBJECT"
+git push -q -u origin "$BRANCH" 2>/dev/null
+change 2
+rm -f "$FAKE/steps"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 1 ] && has 'uncommitted' && [ ! -s "$FAKE/steps" ] \
+   && [ "$(git branch --show-current)" = "$BRANCH" ]; then
+  ok "recovery: on the fix branch with uncommitted changes: refused (1), no step"
+else bad "recovery dirty: rc=$RC steps $(steps): $(cat "$OUT")"; fi
+
+reset
+git switch -q -c "$BRANCH"
+change 30
+git add -A
+git commit -q -m "$SUBJECT"
+git push -q -u origin "$BRANCH" 2>/dev/null
+rm -f "$FAKE/steps"
+run hotfix --message "$SUBJECT" --item a7
+if [ "$RC" -eq 1 ] && has 'at most 20 lines' && [ ! -s "$FAKE/steps" ] \
+   && [ "$(git branch --show-current)" = "$BRANCH" ]; then
+  ok "recovery: a branch whose commits change too much is refused (1), no step"
+else bad "recovery too big: rc=$RC steps $(steps): $(cat "$OUT")"; fi
+
+# --- 12. a release that ends 0 with no version ---
+reset
+change 3
+deploy_declared
+: > "$FAKE/release.noversion"
+mkdir "$WORK/tmp"
+RC=0
+TMPDIR=$WORK/tmp "$SDLC" hotfix --message "$SUBJECT" --item a7 > "$OUT" 2>&1 || RC=$?
+if [ "$RC" -eq 2 ] && has 'STOPPED at release' && has 'version unread' \
+   && [ "$(steps)" = 'hotfix pr,hotfix checks,hotfix merged,release image,' ]; then
+  ok "no version: exit 2, STOPPED at release, version unread, deploy not run"
+else bad "no version: rc=$RC steps $(steps): $(cat "$OUT")"; fi
+if [ -z "$(ls -A "$WORK/tmp")" ]; then
+  ok "no version: the launcher's scratch file is removed"
+else bad "no version: left behind: $(ls -A "$WORK/tmp")"; fi
+rm -rf "$WORK/tmp"
 
 printf '\n%s passed\n' "$PASSED"
 [ "$FAILED" -eq 0 ] || { printf '%s failed\n' "$FAILED"; exit 1; }
