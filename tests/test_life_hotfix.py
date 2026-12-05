@@ -304,6 +304,21 @@ def test_a_change_cannot_loosen_its_own_guard() -> None:
         assert no_guard(root, "sdlc.toml")
 
 
+def test_a_large_untracked_file_is_refused_unread() -> None:
+    with clone() as root:
+        put(root, "blob.txt", "x" * (hotfix.UNTRACKED_MAX_BYTES + 1))
+        assert no_guard(root, "blob.txt", "more than a hotfix carries")
+
+
+def test_untracked_files_past_the_limit_are_not_read() -> None:
+    with clone() as root:
+        for n in range(hotfix.MAX_FILES + 2):
+            put(root, f"n{n}.py", "x\n")
+        # The last one is past the limit and would be refused unread if it were read.
+        put(root, "zz.txt", "x" * (hotfix.UNTRACKED_MAX_BYTES + 1))
+        assert no_guard(root, "at most 3 files")
+
+
 def test_untracked_file_counts_its_lines() -> None:
     with clone() as root:
         put(root, "new.py", lines(21))
@@ -1142,7 +1157,22 @@ def test_resume_of_a_merge_of_another_tree_is_a_one() -> None:
 
 def test_resume_needs_no_message() -> None:
     api = forge(pulls=[pull(state="merged")])
-    assert expect(drive(api, ["--resume", REF]), 0, "== merged: already done")
+    assert expect(drive(api, ["--item", "a7", "--resume", REF]), 0, "== merged: already done")
+
+
+def test_resume_without_the_item_does_not_carry_on_an_items_pull() -> None:
+    # The title's branch without the item is not the branch it is on.
+    api = forge(pulls=[pull()])
+    assert expect(drive(api, ["--resume", REF]), 1, "its title's branch", "STOPPED at pr")
+
+
+def test_resume_without_an_item_carries_on_a_pull_filed_without_one() -> None:
+    plain = pull(
+        title=MESSAGE,
+        head=head_of(ref="fix/handle-empty-config"),
+        body=f"{MESSAGE}\n\nA hotfix, opened by `sdlc hotfix`.",
+    )
+    assert expect(drive(forge(pulls=[plain]), ["--resume", REF], only="pr"), 0, "already done")
 
 
 def test_resume_of_a_pull_in_another_repo_is_a_two() -> None:
@@ -1165,7 +1195,12 @@ def test_resume_refuses_what_a_hotfix_would_not_have_opened() -> None:
         "is into 'develop', not main": pull(base={"ref": "develop"}),
         "was closed unmerged": pull(state="closed"),
         "is not filed under a7": pull(title="fix: handle empty config"),
-        "is not filed under a7 ": pull(body=f"{MESSAGE}\n\nAshigaru-Item: a8"),
+        "is not filed under a7 ": pull(
+            body=f"{MESSAGE}\n\nA hotfix, opened by `sdlc hotfix`.\n\nAshigaru-Item: a8"
+        ),
+        "was not opened by sdlc hotfix": pull(body=f"{MESSAGE}\n\nAshigaru-Item: a7"),
+        "its title's branch": pull(head=head_of(ref="fix/a7-something-else")),
+        "title is not a hotfix's": pull(title="feat: handle empty config (a7)"),
     }
     for phrase, found in cases.items():
         assert expect(drive(forge(pulls=[found]), resume()), 1, phrase.strip(), "STOPPED at pr")

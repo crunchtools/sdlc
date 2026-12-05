@@ -67,6 +67,11 @@ DEFAULT_MAX_LINES = 20
 CEILING = 50
 SLUG_MAX = 40
 SUBJECT_MAX = 100
+# The most an untracked file may hold to be read at all: far past what 50 lines
+# of source need, and small enough that the guard never holds a large file.
+UNTRACKED_MAX_BYTES = 64 * 1024
+# The line every hotfix PR's body carries, so --resume can tell one from any fix/ PR.
+MARKER = "opened by `sdlc hotfix`"
 # A hotfix subject: fix or perf, an optional scope, never a `!`.
 SUBJECT = re.compile(r"(?P<type>fix|perf)(?:\((?P<scope>[A-Za-z0-9._/-]+)\))?: (?P<text>\S.*)")
 # The Keep a Changelog section each type's entry goes under.
@@ -204,7 +209,15 @@ def changes() -> list[Change]:
         binary = "-" in (added, removed)
         found.append(Change(path, None if binary else int(added) + int(removed)))
     for path in filter(None, untracked.split("\0")):
+        if len(found) > MAX_FILES:
+            break  # already more files than a hotfix may change: read no more
         try:
+            size = (REPO_ROOT / path).stat().st_size
+            if size > UNTRACKED_MAX_BYTES:
+                raise RefusedError(
+                    f"the untracked {path} is {size} bytes, more than a hotfix carries; "
+                    f"{NORMAL_PATH}"
+                )
             content = (REPO_ROOT / path).read_bytes()
         except OSError as exc:
             raise CannotRunError(f"cannot read the untracked {path}: {exc}") from exc
@@ -402,11 +415,24 @@ def hotfix_pull(hx: Hotfix, pull: Mapping[str, Any]) -> None:
         raise RefusedError(f"{where} is into {base.get('ref')!r}, not {hx.default}")
     if pull.get("state") != "open" and not pull.get("merged_at"):
         raise RefusedError(f"{where} was closed unmerged; start the hotfix again")
+    # Its title, branch and body are exactly what `pr` writes for this subject and item,
+    # so a fix/ PR opened any other way is never carried on, with --item or without.
     item = hx.asked.item
-    if item is not None:
-        title, body = str(pull.get("title") or ""), str(pull.get("body") or "").rstrip()
-        if not title.endswith(f" ({item})") or not body.endswith(f"{TRAILER}: {item}"):
-            raise RefusedError(f"{where} is not filed under {item}: its title or trailer says not")
+    title, body = str(pull.get("title") or ""), str(pull.get("body") or "").rstrip()
+    message = title.removesuffix(f" ({item})") if item else title
+    if item is not None and message == title:
+        raise RefusedError(f"{where} is not filed under {item}: its title says not")
+    try:
+        canonical = Asked(message, item, None, with_unreleased=False)
+        made = canonical.branch
+    except RefusedError as exc:
+        raise RefusedError(f"{where}'s title is not a hotfix's: {exc}") from exc
+    if head.get("ref") != made:
+        raise RefusedError(f"{where} is on {head.get('ref')!r}, not {made}, its title's branch")
+    if MARKER not in body:
+        raise RefusedError(f"{where} was not opened by sdlc hotfix: its body does not say so")
+    if canonical.trailer is not None and not body.endswith(canonical.trailer):
+        raise RefusedError(f"{where} is not filed under {item}: its trailer says not")
 
 
 def the_pull(run: Run, hx: Hotfix) -> dict[str, Any]:
@@ -489,7 +515,7 @@ def step_pr(run: Run) -> None:
             "push it through the hook first"
         )
     body = (
-        f"{hx.asked.message}\n\nA hotfix, opened by `sdlc hotfix` (docs/lifecycle.md): "
+        f"{hx.asked.message}\n\nA hotfix, {MARKER} (docs/lifecycle.md): "
         f"at most {MAX_FILES} files and {CEILING} lines, nothing a hotfix may not touch."
     )
     if hx.asked.trailer:
