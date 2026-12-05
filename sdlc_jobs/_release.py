@@ -109,12 +109,16 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
     `includes`, the work-item ids the release ships (a split item's children),
     adds an "Includes: aX, aY" line to the body, above the trailer.
     """
-    if not _VERSION.fullmatch(version):
-        return _error(f"not X.Y.Z: {version}")
-    if item is not None and not ITEM.fullmatch(item):
-        return _error(f"item is not aN: {item!r}")
-    if includes and not all(ITEM.fullmatch(each) for each in includes):
-        return _error(f"includes are not all aN: {includes!r}")
+    for ok, why in (
+        (_VERSION.fullmatch(version), f"not X.Y.Z: {version}"),
+        (item is None or ITEM.fullmatch(item), f"item is not aN: {item!r}"),
+        (
+            not includes or all(ITEM.fullmatch(each) for each in includes),
+            f"includes are not all aN: {includes!r}",
+        ),
+    ):
+        if not ok:
+            return _error(why)
     source, branch = f"chore/release-{version}", f"{_BRANCH}{version}"
     try:
         sha = api.request("GET", f"/repos/{repo}/git/ref/heads/{source}")["object"]["sha"]
@@ -126,6 +130,13 @@ def open_release_pr(  # noqa: PLR0913 -- the dispatch's inputs, then the date te
         except _bump.ReleaseError as err:
             return _error(f"{repo} has no branch {source}, and no release commit: {err}")
         source = f"the release commit write made on {default_branch} (no {source})"
+    else:
+        left = _bump.fragment_paths(_listed(api, repo, sha))
+        if left:
+            return _error(
+                f"{repo} {source} still holds {', '.join(left)}, which would ship again in "
+                f"the next release: compile them into {version}'s section and delete them"
+            )
     _point(api, repo, branch, sha)
     stale = _lock_to(api, repo, branch, sha, version)
     if stale:
@@ -162,9 +173,7 @@ def release_commit(
             raise _bump.ReleaseError(f"{path} is not UTF-8 text: {err}") from err
 
     # A directory's answer is a list of its entries, not the dict `_file_at` names.
-    listed: object = _file_at(api, repo, _bump.FRAGMENTS, head)
-    entries: list[object] = listed if isinstance(listed, list) else []
-    paths = [str(e.get("path")) for e in entries if isinstance(e, dict) and e.get("type") == "file"]
+    paths = _listed(api, repo, head)
     day = today or datetime.now(UTC).date().isoformat()
     edits = _bump.release_edits(read, version, day, paths)
     if not edits:
@@ -233,6 +242,14 @@ def _point(api: Api, repo: str, branch: str, sha: str) -> None:
         api.request("POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
     else:
         api.request("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", {"sha": sha, "force": True})
+
+
+def _listed(api: Api, repo: str, sha: str) -> list[str]:
+    """The files in changelog.d at `sha`, by repo path; [] when there is none."""
+    # A directory's answer is a list of its entries, not the dict `_file_at` names.
+    listed: object = _file_at(api, repo, _bump.FRAGMENTS, sha)
+    entries: list[object] = listed if isinstance(listed, list) else []
+    return [str(e.get("path")) for e in entries if isinstance(e, dict) and e.get("type") == "file"]
 
 
 def _file_at(api: Api, repo: str, path: str, sha: str) -> dict[str, Any] | None:

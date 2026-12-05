@@ -25,6 +25,7 @@ from sdlc_jobs._bump import (
     frozen_additions,
     message,
     release_edits,
+    strays,
 )
 
 TODAY = "2026-11-28"
@@ -432,9 +433,38 @@ check(
     "- a" in str(release_edits(files.get, "6.33.0", TODAY, files)["CHANGELOG.md"]),
 )
 files = fragmented(EMPTY_LOG.replace("## [Unreleased]\n", "## [Unreleased]\n\n## [6.33.0]\n"))
+try:
+    release_edits(files.get, "6.33.0", TODAY, files)
+    said = ""
+except ReleaseError as err:
+    said = str(err)
 check(
-    "fragments: a CHANGELOG already at the version leaves them for the next release",
-    all(v is not None for v in release_edits(files.get, "6.33.0", TODAY, files).values()),
+    "fragments: a CHANGELOG already at the version, fragments still there, is refused",
+    "already has 6.33.0" in said and "would ship again" in said,
+    said,
+)
+for body in ("- f\n## [Unreleased]\n### Added\n- x", "- f\n# Title", "### Added\n- x"):
+    try:
+        fragment("changelog.d/x.md", f"Fixed\n{body}\n")
+        said = ""
+    except ReleaseError as err:
+        said = str(err)
+    check(
+        f"fragments: a heading in the entry is refused: {body!r}", "holds a heading" in said, said
+    )
+check(
+    "fragments: near-misses are strays, the README and fragments are not",
+    strays(
+        [
+            "changelog.d/a.md",
+            "changelog.d/README.md",
+            "changelog.d/foo.MD",
+            "changelog.d/foo.markdown",
+            "changelog.d/x/foo.md",
+            "CHANGELOG.md",
+        ]
+    )
+    == ["changelog.d/foo.MD", "changelog.d/foo.markdown", "changelog.d/x/foo.md"],
 )
 check(
     "fragments: the commit message says they were rolled",

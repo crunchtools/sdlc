@@ -106,6 +106,7 @@ class FakeTools(Tools):
         self.before: str | None = None  # a push's `before`, in the event
         self.inputs: dict[str, Any] | None = None  # a dispatch's inputs, in the event
         self.branches = {"chore/release-1.2.3": 200}  # a ref lookup's status; others are 404
+        self.branch_fragments: list[str] | None = None  # changelog.d on it; None: there is none
         self.head_repo = ""  # a pull request's head repo, in the event
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
@@ -240,6 +241,15 @@ class FakeTools(Tools):
             return Response(200, json.dumps({"jobs": jobs}).encode())
         return self.rest(method, path)
 
+    def fragments_on_branch(self, method: str, path: str) -> Response | None:
+        """changelog.d on the release branch, from `branch_fragments`; None for another call."""
+        if method != "GET" or "/contents/changelog.d?ref=" not in path:
+            return None
+        if self.branch_fragments is None:
+            return Response(404, b"")
+        listed = [{"path": f, "type": "file"} for f in self.branch_fragments]
+        return Response(200, json.dumps(listed).encode())
+
     def rest(self, method: str, path: str) -> Response:
         """A ref lookup answers `branches`; the SARIF upload `upload_status`; the rest succeed.
 
@@ -262,7 +272,9 @@ class FakeTools(Tools):
             return Response(status, b'{"object": {"sha": "c"}}' if status == 200 else b"")
         if method == "POST" and path.endswith("/code-scanning/sarifs"):
             return Response(self.upload_status, self.upload_body)
-        return Response(204 if method == "PUT" else 201, b"")
+        return self.fragments_on_branch(method, path) or Response(
+            204 if method == "PUT" else 201, b""
+        )
 
 
 def pr(ref: str = "ashigaru/release-1.2.3", user: str = "ashigaru[bot]", repo: str = REPO) -> dict:
@@ -844,6 +856,46 @@ def test_a_version_dispatch_with_an_empty_unreleased_needs_a_fragment() -> None:
         assert got == rc, out.getvalue()
         if rc:
             assert "nothing under ## [Unreleased] to release" in out.getvalue(), out.getvalue()
+
+
+def test_a_hand_made_release_branch_holding_fragments_is_refused() -> None:
+    """Its release never compiles them, so they would ship again in the next one."""
+    for listed, rc in (
+        (["changelog.d/README.md"], 0),
+        (["changelog.d/README.md", "changelog.d/a.md"], 1),
+    ):
+        t = FakeTools()
+        t.inputs = {"version": "1.2.3"}
+        t.branch_fragments = listed
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got, _ = go("workflow_dispatch", t, files=RELEASABLE)
+        said = out.getvalue()
+        assert (got == 1) == bool(rc), said
+        assert ("changelog.d/a.md, which would ship again" in said) == bool(rc), said
+
+
+def test_strays_in_changelog_d_are_refused() -> None:
+    for name in ("changelog.d/foo.MD", "changelog.d/foo.markdown", "changelog.d/x/foo.md"):
+        refused, said = fragment_tree({name: "Fixed\n- a\n"})
+        assert refused and "is not a changelog fragment" in said, (name, said)
+
+
+def test_a_heading_in_a_fragment_is_refused() -> None:
+    refused, said = fragment_tree({"changelog.d/a.md": "Fixed\n- f\n## [Unreleased]\n- x\n"})
+    assert refused and "holds a heading" in said, said
+
+
+def test_a_release_branch_holding_a_fragment_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "changelog.d").mkdir()
+        (root / "changelog.d/a.md").write_text("Fixed\n- a\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert not check.fragments_refused(root)
+            assert check.fragments_refused(root, release=True)
+        assert "would ship again" in out.getvalue(), out.getvalue()
 
 
 def test_a_version_dispatch_that_is_not_semver_is_refused_before_any_gate() -> None:

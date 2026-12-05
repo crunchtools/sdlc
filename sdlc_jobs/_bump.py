@@ -77,6 +77,7 @@ KINDS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
 # A `### Section` heading of a CHANGELOG section's body.
 _KIND = re.compile(r"^### (?P<kind>[^\n]*?)[ \t]*$", re.MULTILINE)
 _BULLET = re.compile(r"^[-*+][ \t]")
+_HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
 # package.json that is not JSON, or not an object. A named tuple, not PEP 758's
 # bare list, which ruff's formatter writes and Gourmand's parser cannot read.
 _NOT_JSON_OBJECT = (ValueError, AttributeError)
@@ -266,6 +267,22 @@ def fragment_paths(paths: Iterable[str]) -> list[str]:
     )
 
 
+def strays(paths: Iterable[str]) -> list[str]:
+    """What under changelog.d is neither a fragment nor its README: never compiled, never shipped.
+
+    `foo.MD`, `foo.markdown` or `x/foo.md` would sit there for ever, its entry
+    in no release, so `check` refuses it.
+    """
+    taken = set(fragment_paths(paths))
+    return sorted(
+        p
+        for p in set(paths)
+        if p.startswith(f"{FRAGMENTS}/")
+        and p not in taken
+        and p.lower() != f"{FRAGMENTS}/readme.md"
+    )
+
+
 def fragment(path: str, text: str) -> tuple[str, str]:
     """A fragment's section and its entry, as bullet lines; ReleaseError when it is not one.
 
@@ -282,6 +299,11 @@ def fragment(path: str, text: str) -> tuple[str, str]:
     body = "\n".join(line.rstrip() for line in lines[1:]).strip("\n")
     if not body.strip():
         raise ReleaseError(f"{path} names {kind} and holds no entry under it")
+    # A heading would end the release's section early: `## [Unreleased]` inside
+    # 1.0.1 cuts its body short and reads as a second Unreleased.
+    heading = _HEADING_LINE.search(body)
+    if heading:
+        raise ReleaseError(f"{path} holds a heading, {heading[0].strip()!r}; an entry holds none")
     body = body.strip()
     if not _BULLET.match(body):
         first, *rest = body.splitlines()
@@ -407,8 +429,14 @@ def release_edits(
     found = fragments(read, paths)
     migrated = any(p.startswith(f"{FRAGMENTS}/") for p in paths)
     rolled = _changelog(log, version, today, found, migrated)
+    if rolled == log and found:
+        # Released already, by a hand: a fragment left now ships again in the next.
+        raise ReleaseError(
+            f"{_CHANGELOG} already has {version}, and {', '.join(p for p, _, _ in found)} "
+            f"would ship again in the next release: compile and delete them in this one"
+        )
     if rolled == log:
-        return edits  # released already: a fragment left over is the next release's
+        return edits
     return {**edits, _CHANGELOG: rolled, **dict.fromkeys(path for path, _, _ in found)}
 
 

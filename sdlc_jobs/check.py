@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
@@ -201,7 +202,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         event_name == "pull_request"
         and frozen_refusal(pr_refrozen(tools, env, root, base), "this pull request")
     )
-    frozen = (event_name == "pull_request" and fragments_refused(root)) or frozen
+    head_ref = str(((event.get("pull_request") or {}).get("head") or {}).get("ref") or "")
+    releasing = head_ref.startswith((RELEASE_REF, "chore/release-"))
+    frozen = (event_name == "pull_request" and fragments_refused(root, releasing)) or frozen
     drifted = event_name == "pull_request" and version_refused(root)
     stale = event_name in ("pull_request", "push") and not reused and bootstrap_refused(root)
     gate_rc = review_rc = CLEAN
@@ -295,7 +298,7 @@ def release_refused(
     source = f"chore/release-{version}"
     resp = call(tools, env, "GET", f"/repos/{repo}/git/ref/heads/{source}")
     if resp.status == OK:
-        return False
+        return left_behind(tools, env, repo, source)
     if resp.status != NOT_FOUND:
         cannot(f"GET the branch {source} answered {resp.status}: {resp.body[:300]!r}")
     try:
@@ -504,6 +507,33 @@ def bootstrap_refused(root: Path) -> bool:
     return bool(why)
 
 
+def left_behind(tools: Tools, env: Mapping[str, str], repo: str, source: str) -> bool:
+    """Whether the hand-made `source` still holds fragments, which `write` would refuse.
+
+    Its release copies that branch and never compiles them, so they would
+    survive the tag and ship again in the next release.
+    """
+    ref = urllib.parse.quote(source, safe="")
+    resp = call(tools, env, "GET", f"/repos/{repo}/contents/{_bump.FRAGMENTS}?ref={ref}")
+    if resp.status == NOT_FOUND:
+        return False
+    if resp.status != OK:
+        cannot(f"GET {_bump.FRAGMENTS} on {source} answered {resp.status}: {resp.body[:300]!r}")
+    listed = json.loads(resp.body)
+    left = _bump.fragment_paths(
+        str(e.get("path"))
+        for e in (listed if isinstance(listed, list) else [])
+        if isinstance(e, dict) and e.get("type") == "file"
+    )
+    if left:
+        print(
+            f"::error::{repo} {source} still holds {', '.join(left)}, which would ship again "
+            "in the next release: compile them into its section and delete them",
+            flush=True,
+        )
+    return bool(left)
+
+
 def tree_fragments(root: Path) -> list[str]:
     """The checkout's regular files in changelog.d, its README too: `_bump` picks the fragments.
 
@@ -530,15 +560,39 @@ def linked_fragments(root: Path) -> list[str]:
     return [f"{_bump.FRAGMENTS}/{f.name}" for f in sorted(where.iterdir()) if f.is_symlink()]
 
 
-def fragments_refused(root: Path) -> bool:
+def fragments_refused(root: Path, release: bool = False) -> bool:
     """Whether a changelog fragment here is one the release could not compile; said at once.
 
     Without this a fragment naming no section passes its pull request and
     refuses the release that meets it, weeks later and in someone else's cut.
+    So is anything else in changelog.d but its README, which no release would
+    ever compile, and, on a `release` branch, any fragment at all: a release
+    that leaves one behind ships it again in the next.
     """
     linked = linked_fragments(root)
     if linked:
         print(f"::error::a changelog fragment is a file, never a symlink: {', '.join(linked)}")
+        return True
+    where = root / _bump.FRAGMENTS
+    entries = [
+        f"{_bump.FRAGMENTS}/{f.name}" + ("/" if f.is_dir() else "")
+        for f in (sorted(where.iterdir()) if where.is_dir() else [])
+    ]
+    stray = _bump.strays(entries)
+    if stray:
+        print(
+            f"::error::{', '.join(stray)} is not a changelog fragment, so no release would "
+            f"compile it: name it {_bump.FRAGMENTS}/<item-or-slug>.md",
+            flush=True,
+        )
+        return True
+    left = _bump.fragment_paths(entries)
+    if release and left:
+        print(
+            f"::error::this release still holds {', '.join(left)}, which would ship again in "
+            "the next release: compile them into its section and delete them",
+            flush=True,
+        )
         return True
     try:
         _bump.fragments(partial(tree_text, root), tree_fragments(root))

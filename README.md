@@ -93,8 +93,11 @@ when a release has taken every fragment. Because no two pull requests edit the
 same lines, one cut before a release and squash-merged after it cannot land its
 entry under the released heading, as acquacotta#309 and ashigaru#394 did.
 
-A pull request whose fragment names no section is refused by `check` at once,
-not at the release that meets it. A release with nothing under Unreleased and
+A pull request whose fragment names no section, or holds a heading, is refused
+by `check` at once, not at the release that meets it; so is anything else in
+`changelog.d/` but its README (`foo.MD`, `foo.markdown`, `x/foo.md`), which no
+release would compile. A hand-made `chore/release-X.Y.Z` must compile and delete
+the fragments itself: one that leaves any is refused, as they would ship again. A release with nothing under Unreleased and
 no fragment is refused as before. A repo with no `changelog.d/` keeps writing
 entries under `## [Unreleased]`, and releases exactly as it did; to migrate,
 add `changelog.d/README.md`.
