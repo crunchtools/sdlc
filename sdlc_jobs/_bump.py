@@ -371,6 +371,20 @@ def _changelog(
     return f"{text[: m.end('head')]}\n\n{heading} - {today}\n\n{body}{text[m.end() :]}"
 
 
+def _relabel(text: str, old: str, version: str) -> tuple[str, int]:
+    """`text` with each version LABEL that states `old` moved to `version`, and how many."""
+    count = 0
+
+    def move(m: re.Match[str]) -> str:
+        nonlocal count
+        if m[1] != old:
+            return m[0]
+        count += 1
+        return m[0][: m.start(1) - m.start()] + version + m[0][m.end(1) - m.start() :]
+
+    return _LABEL.sub(move, text), count
+
+
 def _moved(
     read: Callable[[str], str | None], listed: list[str], old: str, version: str
 ) -> dict[str, str]:
@@ -389,7 +403,11 @@ def _moved(
         held = read(path)
         if held is None:
             raise ReleaseError(f"{path} is listed in version-files but does not exist")
-        moved, count = token.subn(version, held)
+        if PurePosixPath(path).name == _CONTAINERFILE:
+            # Only its version LABELs: an ARG pinning another tool at `old` stays.
+            moved, count = _relabel(held, old, version)
+        else:
+            moved, count = token.subn(version, held)
         if not count:
             raise ReleaseError(f"{path} does not carry {old}")
         edits[path] = moved
