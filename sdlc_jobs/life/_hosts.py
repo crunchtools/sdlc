@@ -28,7 +28,8 @@ bin/sdlc mounts it read-only at _mounts.HOSTS, and this reads it:
     github = "<the file the secret store decrypts it to>"
 
     [openbao]                       # or: mint github at run time, never a file
-    host = "vault"                  # the [host.<role>] whose OpenBao mints it, by ssh
+    host = "vault"                  # the [host.<role>] whose OpenBao mints it, reached
+                                    # with [secrets] openbao: a key that can only mint
 
 It names where each credential is, never a credential itself, and it must be
 mode 0600 all the same: it maps the fleet. Every value is checked here, because
@@ -49,7 +50,7 @@ from pathlib import Path
 from sdlc_jobs._core import CannotRunError
 from sdlc_jobs.life import _mounts
 
-SECRET_NAMES = ("github", "desk", "rt", "nagios", "ssh")
+SECRET_NAMES = ("github", "desk", "rt", "nagios", "ssh", "openbao")
 
 _URL = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 _QUEUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]*")

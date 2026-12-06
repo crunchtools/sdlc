@@ -18,9 +18,10 @@ when it is, so running the command again is how it resumes.
     image      the push run on the merge, the tag on the merge commit, the
                GitHub Release, and each image's X.Y.Z and latest one signed digest
 
-Each step that reads github also declares ssh: the launcher mounts the key
-only when the hosts file's [openbao] mints github (_openbao), so a machine
-with a github file never hands a release step a key.
+Each step that reads github also declares openbao, the key whose only use on
+the OpenBao host is to mint: the launcher mounts it only when the hosts file's
+[openbao] mints github (_openbao), so a machine with a github file never
+hands a release step a key, and no release step is ever handed the deploy key.
 
 Nothing passes from one step to the next but the forge. The version is the
 same in every step because it is worked out the same way: `--version`; else
@@ -890,13 +891,13 @@ def published(ref: str, version: str) -> str:
 
 
 STEPS = [
-    Step("identify", step_identify, needs=("github", "ssh")),
-    Step("preflight", step_preflight, done=resuming, needs=("github", "ssh")),
-    Step("lease", step_lease, done=resuming, needs=("github", "desk", "ssh")),
-    Step("dispatch", step_dispatch, done=resuming, needs=("github", "ssh")),
-    Step("pr", step_pr, done=merged, needs=("github", "ssh")),
-    Step("merged", step_merged, done=merged, needs=("github", "ssh")),
-    Step("image", step_image, needs=("github", "ssh")),
+    Step("identify", step_identify, needs=("github", "openbao")),
+    Step("preflight", step_preflight, done=resuming, needs=("github", "openbao")),
+    Step("lease", step_lease, done=resuming, needs=("github", "desk", "openbao")),
+    Step("dispatch", step_dispatch, done=resuming, needs=("github", "openbao")),
+    Step("pr", step_pr, done=merged, needs=("github", "openbao")),
+    Step("merged", step_merged, done=merged, needs=("github", "openbao")),
+    Step("image", step_image, needs=("github", "openbao")),
 ]
 
 
