@@ -204,6 +204,8 @@ def test_the_longer_dotted_token_github_now_mints_is_a_token() -> None:
     # The shape only: 390 characters with '.', '-' and '_', as GitHub issued one.
     long = "ghs_" + ("A1b2.C3-d4_" * 36)[:386]  # gatehouse: allow-secret
     assert minted(Shell(0, long + "\n")) == long
+    longest = "ghs_" + "A" * 2048  # gatehouse: allow-secret
+    assert minted(Shell(0, longest + "\n")) == longest
     for bad in (long + " x", "ghs_" + "A" * 2049, "ghs_A.B\nC" * 5):
         raises(CannotRunError, lambda bad=bad: minted(Shell(0, bad + "\n")))
 
