@@ -6,6 +6,18 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-06
+
+### Added
+
+- crunchtools/trentina may publish `trentina-opencv`, a prebuilt OpenCV layer, so its PR check stops compiling OpenCV every run (a2430).
+
+### Fixed
+
+- Resuming a release no longer stops at the image step when the release tag's own CI run sits on the same commit as the landing run: runs on another branch or that skipped every job are set aside, and two real candidates still refuse.
+- `sdlc release` keeps waiting on a release build that is still running, up to two hours, instead of stopping after 30 minutes; it still stops after 30 minutes when the build never starts, and says which of the two it was.
+- A release moves only the version labels in a Containerfile, so a build argument that pins another tool at the same version number as the old release is left alone instead of being bumped with it.
+
 ## [0.32.3] - 2026-12-06
 
 ### Fixed
