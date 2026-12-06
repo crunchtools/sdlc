@@ -1,7 +1,10 @@
 #!/bin/sh
-# The host half of _openbao.mint: run on the OpenBao host as
-# `sh -c <this> sh <owner/name>` over ssh, it prints one Ashigaru App
-# installation token scoped to that repo and nothing else. The App key is read
+# The host half of _openbao.mint: installed on the OpenBao host as the forced
+# command of the key a release's [secrets] openbao names,
+#   restrict,command="<this, installed>" ssh-ed25519 AAAA... sdlc-openbao-mint
+# it reads <owner/name> from SSH_ORIGINAL_COMMAND (or $1, run by hand) and
+# prints one Ashigaru App installation token scoped to that repo and nothing
+# else. That key reaches nothing on the host but this. The App key is read
 # out of OpenBao with the host's AppRole and stays on this host: it signs the
 # App's JWT here, so only the token, which expires within the hour, crosses ssh.
 # Never to a terminal, never to disk, never on argv: the role and secret ids go
@@ -13,7 +16,8 @@
 # AppRole, kv/gloval/crunchtools' ASHIGARU_APP_KEY.
 set -eu
 
-repo=${1:-}
+# Under the forced command the client's whole command line is the repo.
+repo=${SSH_ORIGINAL_COMMAND-${1:-}}
 case $repo in
   [A-Za-z0-9]*/[A-Za-z0-9._-]*) ;;
   *) echo "openbao-token: not an owner/name: $repo" >&2; exit 2 ;;

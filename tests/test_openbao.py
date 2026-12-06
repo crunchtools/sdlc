@@ -2,11 +2,12 @@
 """The github credential an [openbao] host mints (sdlc_jobs/life/_openbao.py), and what reads it.
 
 Pins the hosts file's [openbao] table and its refusals, that a release step is
-handed the ssh key only when OpenBao mints github, that `release.connect` asks
-the OpenBao host for the clone's own repo and never reads a github file, that
-the token is minted once per step and revoked at its end, and that a host that
-mints nothing is a 2 naming its own last line and never its stdout. The host is
-a fake shell; nothing reaches ssh or the network.
+handed the openbao key only when OpenBao mints github and never the deploy key,
+that the host is asked for the repo alone (its forced command does the rest),
+that `release.connect` asks the OpenBao host for the clone's own repo and never
+reads a github file, that the token is minted once per step and revoked at its
+end, and that a host that mints nothing is a 2 naming its own last line and
+never its stdout. The host is a fake shell; nothing reaches ssh or the network.
 
 Run: tests/test_openbao.py   (needs python3 only)
 """
@@ -71,7 +72,7 @@ class Shell:
 
 def a_run() -> _runner.Run:
     run = _runner.Run("release", [])
-    run.current, run.declared = "identify", ("github", "ssh")
+    run.current, run.declared = "identify", ("github", "openbao")
     return run
 
 
@@ -110,29 +111,34 @@ def test_openbao_refusals() -> None:
             raise AssertionError(f"{label}: {exc}") from exc
 
 
-def test_release_gets_the_ssh_key_only_when_openbao_mints() -> None:
-    files = {"desk": "/h/desk", "ssh": "/h/ssh"}
+def test_release_gets_the_mint_key_only_when_openbao_mints_and_never_the_deploy_key() -> None:
+    files = {"desk": "/h/desk", "ssh": "/h/ssh", "openbao": "/h/mint"}
     minting = _hosts.Hosts(files=files, openbao="vault")
-    assert life.mounts("release", minting) == [("desk", "/h/desk"), ("ssh", "/h/ssh")]
+    assert life.mounts("release", minting) == [("desk", "/h/desk"), ("openbao", "/h/mint")]
     filed = _hosts.Hosts(files={**files, "github": "/h/github"})
     assert life.mounts("release", filed) == [("github", "/h/github"), ("desk", "/h/desk")]
     assert ("ssh", "/h/ssh") in life.mounts("deploy", filed)
+    assert ("openbao", "/h/mint") not in life.mounts("deploy", minting)
 
 
-def test_every_release_step_that_reads_github_declares_ssh() -> None:
+def test_every_release_step_that_reads_github_declares_the_mint_key_not_ssh() -> None:
     for step in release.STEPS:
-        assert "github" in step.needs and "ssh" in step.needs, step.name
+        assert "github" in step.needs and "openbao" in step.needs, step.name
+        assert "ssh" not in step.needs, step.name
+
+
+def test_the_mint_key_is_a_secret_the_hosts_file_names() -> None:
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n[secrets]\nopenbao = "/h/mint"\n')
+    assert hosts.files == {"openbao": "/h/mint"}
 
 
 # --- minting ------------------------------------------------------------------
 
 
-def test_mint_runs_the_script_for_the_repo_and_returns_the_token() -> None:
+def test_mint_asks_the_forced_command_for_the_repo_alone_and_returns_the_token() -> None:
     shell = Shell()
     assert minted(shell) == TOKEN
-    (argv,) = shell.calls
-    assert argv[:2] == ["sh", "-c"] and argv[3:] == ["sh", "crunchtools/demo"]
-    assert argv[2] == _openbao.SCRIPT.read_text()
+    assert shell.calls == [["crunchtools/demo"]]
     assert shell.timeouts == [_openbao.MINT_TIMEOUT]
 
 
@@ -164,7 +170,7 @@ def test_each_step_mints_its_own() -> None:
     assert len(shell.calls) == 2
 
 
-def test_mint_reaches_the_host_by_its_pinned_key_and_the_ssh_credential() -> None:
+def test_mint_reaches_the_host_by_its_pinned_key_and_the_openbao_credential() -> None:
     made: list[tuple[tuple[object, ...], Shell]] = []
 
     class Ssh(Shell):
@@ -180,7 +186,8 @@ def test_mint_reaches_the_host_by_its_pinned_key_and_the_ssh_credential() -> Non
     try:
         module["Ssh"] = Ssh
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "ssh").write_text("ssh-key-FAKE\n")
+            (Path(d) / "ssh").write_text("deploy-key-FAKE\n")
+            (Path(d) / "openbao").write_text("mint-key-FAKE\n")
             run = a_run()
             run.secrets_root = Path(d)
             assert _openbao.mint(run, hosts, "crunchtools/demo", at_exit=on_exit) == TOKEN
@@ -188,9 +195,19 @@ def test_mint_reaches_the_host_by_its_pinned_key_and_the_ssh_credential() -> Non
         module["Ssh"] = saved
         _openbao._MINTED.clear()
     ((args, shell),) = made
-    assert args == ("root@vault.example.org", 2222, "ssh-key-FAKE", HOSTKEY, "vault")
-    assert shell.calls == [["sh", "-c", _openbao.SCRIPT.read_text(), "sh", "crunchtools/demo"]]
+    assert args == ("root@vault.example.org", 2222, "mint-key-FAKE", HOSTKEY, "vault")
+    assert shell.calls == [["crunchtools/demo"]]
     assert shell.timeouts == [_openbao.MINT_TIMEOUT]
+
+
+def test_the_longer_dotted_token_github_now_mints_is_a_token() -> None:
+    # The shape only: 390 characters with '.', '-' and '_', as GitHub issued one.
+    long = "ghs_" + ("A1b2.C3-d4_" * 36)[:386]  # gatehouse: allow-secret
+    assert minted(Shell(0, long + "\n")) == long
+    longest = "ghs_" + "A" * 2048  # gatehouse: allow-secret
+    assert minted(Shell(0, longest + "\n")) == longest
+    for bad in (long + " x", "ghs_" + "A" * 2049, "ghs_A.B\nC" * 5):
+        raises(CannotRunError, lambda bad=bad: minted(Shell(0, bad + "\n")))
 
 
 def test_a_host_that_mints_nothing_is_a_2_naming_its_last_line() -> None:
@@ -245,7 +262,7 @@ def test_connect_mints_for_origins_repo_and_reads_no_github_file() -> None:
 
         release._openbao.mint = mint
         run = _runner.Run("release", [])
-        run.current, run.declared = "identify", ("ssh",)  # no github: a file read would 2
+        run.current, run.declared = "identify", ("openbao",)  # no github: a file read would 2
         api = release.connect(run)
     finally:
         release._hosts.load, release.origin_repo, release._openbao.mint = saved

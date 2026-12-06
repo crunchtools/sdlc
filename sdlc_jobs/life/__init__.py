@@ -36,8 +36,8 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "hotfix": ("github", "desk", "rt"),
     "test": (),
     "vibe": (),
-    # ssh only to reach the OpenBao that mints github ([openbao] in the hosts file).
-    "release": ("github", "desk", "ssh"),
+    # openbao: the key that can only mint github, never the deploy key ([openbao]).
+    "release": ("github", "desk", "openbao"),
     "deploy": ("desk", "rt", "nagios", "ssh"),
 }
 
@@ -56,7 +56,7 @@ def mounts(command: str, hosts: _hosts.Hosts) -> list[tuple[str, str]]:
     names = [n for n in CREDENTIALS[command] if n in hosts.files]
     if command == "release" and hosts.openbao is None:
         # A release reaches no host but OpenBao's: with none to mint github, no key.
-        names = [n for n in names if n != "ssh"]
+        names = [n for n in names if n != "openbao"]
     return [(n, hosts.files[n]) for n in names]
 
 

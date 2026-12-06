@@ -163,17 +163,32 @@ A machine that keeps no GitHub token names an `[openbao]` host instead of
 `[secrets] github`, and `release` mints one at run time:
 
 ```toml
-[host.vault]                    # the OpenBao host, reached with [secrets] ssh
+[host.vault]                    # the OpenBao host
 ssh = "root@vault.example.org"
 srv = "/srv"
 hostkey = "ssh-ed25519 AAAA..."
 
 [openbao]
 host = "vault"                  # a [host.<role>] with its hostkey
+
+[secrets]
+openbao = "/path/to/the/mint/key"   # a key of its own, never the deploy key
 ```
 
-Each release step that reads `github` runs `sdlc_jobs/life/openbao-token.sh`
-on that host over ssh. It logs in to OpenBao with the host's AppRole, signs
+The `openbao` key is not the `ssh` deploy key, and a release step is never
+handed that one. The OpenBao host installs `sdlc_jobs/life/openbao-token.sh`
+and forces the key to run it, so the key can mint a token and nothing else:
+
+```sh
+ssh vault 'install -m 0755 /dev/stdin /srv/openbao/sdlc-openbao-token' \
+  < sdlc_jobs/life/openbao-token.sh
+# then, in that user's authorized_keys:
+restrict,from="<release machines>",command="/srv/openbao/sdlc-openbao-token" ssh-ed25519 AAAA... sdlc-openbao-mint
+```
+
+Each release step that reads `github` ssh's to that host with the key and
+asks for its repo, which the script reads from `SSH_ORIGINAL_COMMAND`; a
+change to the script is installed again by hand. It logs in to OpenBao with the host's AppRole, signs
 the Ashigaru App's JWT with the key OpenBao keeps there, and prints one
 installation token scoped to the repo (actions, contents and pull requests
 write; checks and statuses read). The App key never leaves that host; the

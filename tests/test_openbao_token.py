@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """sdlc_jobs/life/openbao-token.sh, run end to end against faked host tools.
 
-The script runs as `sh openbao-token.sh owner/name`, with a fake curl and a
+The script runs as `sh openbao-token.sh owner/name`, or as a forced command with
+the repo in SSH_ORIGINAL_COMMAND, with a fake curl and a
 fake openssl first on PATH. Each fake logs its argv and its stdin, so these
 assert what was asked of OpenBao and GitHub, and where each secret travelled:
 
@@ -110,7 +111,7 @@ def b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def run(repo: str, *, stdout=subprocess.PIPE, **knobs: str) -> Run:
+def run(repo: str | None, *, stdout=subprocess.PIPE, **knobs: str) -> Run:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         bin_dir, creds, scratch = root / "bin", root / "creds", root / "tmp"
@@ -137,7 +138,7 @@ def run(repo: str, *, stdout=subprocess.PIPE, **knobs: str) -> Run:
             **knobs,
         }
         proc = subprocess.run(
-            ["/bin/sh", str(SCRIPT), repo],
+            ["/bin/sh", str(SCRIPT), *([] if repo is None else [repo])],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=stdout,
@@ -171,6 +172,24 @@ def test_success_prints_only_the_token() -> None:
         "statuses": "read",
         "metadata": "read",
     }
+
+
+def test_the_forced_command_reads_the_repo_from_ssh_original_command() -> None:
+    r = run(None, SSH_ORIGINAL_COMMAND="owner/name")
+    assert r.rc == 0, r.stderr
+    assert r.stdout == TOKEN + "\n"
+    assert r.call("installation")["argv"][-1].endswith("/repos/owner/name/installation")
+    # Set, it is the only ask: an argument cannot widen it.
+    r = run("owner/other", SSH_ORIGINAL_COMMAND="owner/name")
+    assert r.call("installation")["argv"][-1].endswith("/repos/owner/name/installation")
+
+
+def test_a_forced_command_asked_for_anything_but_a_repo_is_refused() -> None:
+    for ask in ("", "sh -c id", "owner/name; id", "owner/name id", "'owner/name'", "-o/x"):
+        r = run(None, SSH_ORIGINAL_COMMAND=ask)
+        assert r.rc == REFUSED, (ask, r.stderr)
+        assert r.stdout == "" and r.log == [], ask
+        assert "not an owner/name" in r.stderr, ask
 
 
 def test_secrets_never_reach_argv() -> None:
