@@ -505,7 +505,7 @@ def build_arg_map(settings: dict) -> dict[str, str]:
 # images-rotv is a legacy name, kept because hosts pull it by that name.
 EXTRA_IMAGES: dict[str, tuple[str, ...]] = {
     "crunchtools/rotv": ("rotv-dev", "images-rotv"),
-    "crunchtools/trentina": ("trentina-demo", "trentina-l2-model"),
+    "crunchtools/trentina": ("trentina-demo", "trentina-l2-model", "trentina-opencv"),
 }
 # An extra image's entry: where it is built from, plus the image job's own settings.
 # `image` and `publish` are the root image's: an entry's name is its image.
