@@ -684,6 +684,55 @@ def test_dispatch_failed_run_names_the_job() -> None:
     )
 
 
+def statuses(api: FakeGitHub, *phases: tuple[str, int]) -> list[int]:
+    """Run 100 reports each (status, polls) in turn, then completes; the count of polls so far."""
+    asked = [0]
+
+    def report(_body: object) -> dict:
+        asked[0] += 1
+        seen = 0
+        for status, polls in phases:
+            seen += polls
+            if asked[0] <= seen:
+                return {"status": status}
+        return {"status": "completed", "conclusion": "success"}
+
+    api.routes[("GET", f"{R}/actions/runs/100")] = report
+    return asked
+
+
+def test_dispatch_run_in_progress_past_1800s_is_still_waited_on() -> None:
+    api = forge()
+    every = release.WAITS["dispatch"][1]
+    polls = int(3000 / every)  # fifty minutes, as a trentina check takes
+    asked = statuses(api, ("queued", 3), ("in_progress", polls))
+    expect(drive(api, only="dispatch"), 0, "dispatch run:", "/actions/runs/100")
+    assert asked[0] == 3 + polls + 1
+    assert (asked[0] - 1) * every > release.WAITS["dispatch"][0]
+
+
+def test_dispatch_run_that_stays_queued_times_out_on_starting() -> None:
+    api = forge()
+    statuses(api, ("queued", 10**6))
+    text = expect(
+        drive(api, only="dispatch"),
+        2,
+        "waited 1800s for the dispatch run to start",
+        "stayed queued",
+    )
+    assert "in progress" not in text
+
+
+def test_dispatch_run_in_progress_too_long_times_out_on_finishing() -> None:
+    api = forge()
+    statuses(api, ("in_progress", 10**6))
+    expect(
+        drive(api, only="dispatch"),
+        2,
+        "waited 7200s for the dispatch run to finish while it was in progress",
+    )
+
+
 def test_dispatch_ignores_runs_that_were_there_before() -> None:
     api = forge()
     api.st["runs"].append({"id": 99, "html_url": "old"})
