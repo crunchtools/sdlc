@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-06
+
+### Added
+
+- `sdlc release` can mint its GitHub credential at run time instead of reading a token file: a hosts file's `[openbao] host = "<role>"` has each release step ssh to that host with the `ssh` credential and its pinned host key, where `openbao-token.sh` logs in with the host's AppRole, signs the Ashigaru App's JWT with the key OpenBao keeps there, and prints one installation token scoped to the repo. The App key never leaves that host; the token lives in the step's memory and is revoked when the step ends. A release step is handed the ssh key only when `[openbao]` is set (a2404).
+
 ## [0.30.0] - 2026-12-05
 
 ### Added
