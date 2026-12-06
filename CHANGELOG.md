@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.32.2] - 2026-12-06
+
+### Fixed
+
+- `sdlc release` no longer stops at the release pull request when GitHub records the App's release commit as committed by web-flow: a head the App authored, committed by the App or web-flow, with a valid signature, is accepted. Because a commit's author can be claimed, the release commit must also sit on code already on the default branch; any other author or committer, a missing or invalid signature, or a release commit on unmerged code is still refused.
+
 ## [0.32.1] - 2026-12-06
 
 ### Fixed
