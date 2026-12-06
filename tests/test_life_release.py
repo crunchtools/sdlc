@@ -911,6 +911,24 @@ def test_image_two_push_runs_on_the_merge_are_ambiguous() -> None:
     expect(image(api), 2, "2 runs could be the landing run")
 
 
+def test_image_tag_push_run_on_the_merge_is_not_the_landing_run() -> None:
+    api = landed()
+    tag = ci_run(201, "push", MERGE) | {"head_branch": "v1.2.4", "conclusion": "skipped"}
+    main = ci_run(200, "push", MERGE) | {"head_branch": "main"}
+    pushes = {"workflow_runs": [tag, main]}
+    api.routes[("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*")] = pushes
+    text = expect(image(api), 0, "landing run: ", "/actions/runs/200")
+    assert "/actions/runs/201" not in text
+
+
+def test_image_skipped_run_on_the_merge_is_not_the_landing_run() -> None:
+    api = landed()
+    skipped = ci_run(201, "push", MERGE) | {"conclusion": "skipped"}
+    pushes = {"workflow_runs": [ci_run(200, "push", MERGE), skipped]}
+    api.routes[("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*")] = pushes
+    expect(image(api), 0, "/actions/runs/200")
+
+
 def test_image_push_run_failed() -> None:
     api = landed()
     api.routes[("GET", f"{R}/actions/runs/200")] = {"status": "completed", "conclusion": "failure"}
