@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.32.3] - 2026-12-06
+
+### Fixed
+
+- `sdlc release` no longer proposes a minor version for a release that removes something. The default version now reads the pending release notes as well as the commits: a Removed entry, or one marked BREAKING, makes it a major (a minor before 1.0), and an Added entry a minor. Preflight runs the constitution's own R4 check on the changelog the release would write, so a version that would fail it stops before the lease and the CI dispatch, naming R4 and the version that would pass.
+
 ## [0.32.2] - 2026-12-06
 
 ### Fixed
