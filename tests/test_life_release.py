@@ -104,7 +104,8 @@ def forge(**knobs: Any) -> Forge:
     tags: {tag: (compare status, commit messages)}; pulls: what the pulls list holds;
     checks: the release PR head's check-runs; spawn: runs a dispatch starts; late: subjects
     on main that the release PR lacks; merge_status: the PUT merge's refusal, if any;
-    conclusion: how the dispatch's run ends.
+    conclusion: how the dispatch's run ends; who, committer, seal: the release PR head's
+    author, committer and signature verification.
     """
     tags = knobs.get("tags")
     pulls = knobs.get("pulls")
@@ -176,7 +177,11 @@ def forge(**knobs: Any) -> Forge:
             else pull()
         ),
         ("GET", f"{R}/pulls/7/reviews"): reviews,
-        ("GET", f"{R}/commits/{PR_HEAD}"): {"author": {"login": who}, "committer": {"login": who}},
+        ("GET", f"{R}/commits/{PR_HEAD}"): {
+            "author": {"login": who},
+            "committer": {"login": knobs.get("committer", who)},
+            "commit": {"verification": knobs.get("seal", {"verified": True, "reason": "valid"})},
+        },
         ("GET", f"{R}/git/commits/{PR_HEAD}"): {"tree": {"sha": TREE}},
         ("GET", f"{R}/git/commits/{MERGE}"): {"tree": {"sha": knobs.get("merge_tree", TREE)}},
         ("PUT", f"{R}/pulls/7/merge"): merge,
@@ -933,6 +938,34 @@ def test_commit_after_the_cut_by_someone_else_is_refused() -> None:
         api = forge(pulls=[pull()], who="mallory")
         expect(drive(api, only=step), 1, "mallory", "not the App alone")
         assert not api.made("PUT")
+
+
+def test_head_the_app_made_through_the_api_passes() -> None:
+    # GitHub commits an App's API write as web-flow and signs it; that is the App's cut.
+    api = forge(pulls=[pull()], committer="web-flow")
+    expect(drive(api, only="pr"), 0, f"passed on {PR_HEAD[:12]}")
+
+
+def test_human_author_committed_by_web_flow_is_refused() -> None:
+    for step in ("pr", "merged"):
+        api = forge(pulls=[pull()], who="mallory", committer="web-flow")
+        expect(drive(api, only=step), 1, "mallory, web-flow", "not the App alone")
+        assert not api.made("PUT")
+
+
+def test_app_head_with_another_committer_is_refused() -> None:
+    api = forge(pulls=[pull()], committer="mallory")
+    expect(drive(api, only="pr"), 1, "mallory", "not the App alone")
+    assert not api.made("PUT")
+
+
+def test_head_without_a_valid_signature_is_refused() -> None:
+    for committer in (APP_LOGIN, "web-flow"):
+        for seal in ({"verified": False, "reason": "unsigned"}, {}):
+            for step in ("pr", "merged"):
+                api = forge(pulls=[pull()], committer=committer, seal=seal)
+                expect(drive(api, only=step), 1, "no valid signature")
+                assert not api.made("PUT")
 
 
 def test_head_that_is_not_exactly_the_cut_is_refused() -> None:
