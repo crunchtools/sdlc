@@ -293,6 +293,17 @@ check(
     got["Containerfile"].count("6.33.0") == 1 and "6.31.0" in got["Containerfile"],
     str(got.get("Containerfile")),
 )
+pinned = edits(
+    {
+        **oci_only,
+        "Containerfile": "ARG TOOL_VERSION=6.32.0\nFROM x:6.32.0\n" + oci_only["Containerfile"],
+    }
+)["Containerfile"]
+check(
+    "release: a listed Containerfile moves its LABELs, not another pin at the old version (a2444)",
+    pinned.startswith("ARG TOOL_VERSION=6.32.0\nFROM x:6.32.0\n") and pinned.count("6.33.0") == 1,
+    pinned,
+)
 check(
     "release: an unlisted Containerfile with another label is not this rule's",
     "Containerfile" not in edits({**labelled, "Containerfile": 'LABEL version="1.0.0"\n'}),
