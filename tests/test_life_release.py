@@ -18,6 +18,7 @@ import base64
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -544,6 +545,17 @@ def test_preflight_refuses_an_unending_deprecation_without_a_version_to_try() ->
     files["CHANGELOG.md"] = CHANGELOG.replace("### Fixed\n- x", "### Deprecated\n- the --old flag")
     text = expect(drive(forge(), only="preflight", files=files), 1, "R4: deprecation names no")
     assert "instead" not in text, text
+
+
+def test_release_imports_without_json5() -> None:
+    # Preflight reads R4 from the constitution; the release runtime has no json5.
+    root = Path(__file__).resolve().parent.parent
+    code = f"import sys; sys.modules['json5'] = None; sys.path.insert(0, {str(root)!r}); "
+    code += "import sdlc_jobs.life.release"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], check=False, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_agent_without_an_item_is_refused() -> None:
