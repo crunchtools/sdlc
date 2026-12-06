@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-06
+
+### Security
+
+- `sdlc release` no longer hands its steps the general `ssh` deploy key to mint the GitHub credential from OpenBao. A hosts file's `[secrets] openbao` names a key of its own, which the OpenBao host's authorized_keys forces to run the installed `openbao-token.sh`; the step sends only the repo, which the script reads from `SSH_ORIGINAL_COMMAND`, so the key can mint one repo-scoped token and run nothing else on that host (a2419).
+
 ## [0.31.0] - 2026-12-06
 
 ### Added
