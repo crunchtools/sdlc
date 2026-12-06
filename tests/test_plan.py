@@ -688,6 +688,7 @@ check(
         "workflow-lint",
         "constitution",
         "container-build",
+        "container-build-images",
         "container-smoke",
         "container-scan",
     ],
@@ -1187,9 +1188,14 @@ check(
 )
 
 
-def container_plan(target: str, sdlc_toml: str = "", *, cf: str = CF, **env) -> list[list[str]]:
+def container_plan(
+    target: str, sdlc_toml: str = "", *, cf: str = CF, files: tuple[str, ...] = (), **env
+) -> list[list[str]]:
     with tempfile.TemporaryDirectory() as root:
         Path(root, "Containerfile").write_text(cf)
+        for rel in files:  # extra Containerfiles and context dirs an image entry names
+            Path(root, rel).parent.mkdir(parents=True, exist_ok=True)
+            Path(root, rel).write_text(cf)
         if sdlc_toml:
             Path(root, "sdlc.toml").write_text(sdlc_toml)
         S.REPO = Path(root)
@@ -1295,6 +1301,61 @@ try:
 except S.CannotRunError as exc:
     msg = str(exc)
 check("a built-in container check cannot set a kind", msg is not None and "built in" in msg)
+
+# Each [[tool.sdlc.images]] entry is built as a test, at localhost/<name>:sdlc.
+IMG_FILES = ("Containerfile.opencv", "sub/Containerfile")
+IMG_TOML = (
+    '[[tool.sdlc.images]]\nname = "fx-opencv"\ncontainerfile = "Containerfile.opencv"\n'
+    'context = "sub"\nbuild-args = "A=1\\nB=two words"\n'
+    '[[tool.sdlc.images]]\nname = "fx-plain"\ncontainerfile = "sub/Containerfile"\n'
+)
+rows = container_plan("ci", IMG_TOML, files=IMG_FILES)
+extra = [r for r in rows if r[0] == "container-build-images"]
+check(
+    "container-build-images plans one build per extra image, argv exact",
+    [r[3].split(S.UNIT_SEPARATOR) for r in extra]
+    == [
+        [
+            "podman",
+            "build",
+            "-f",
+            "Containerfile.opencv",
+            "--build-arg",
+            "A=1",
+            "--build-arg",
+            "B=two words",
+            "-t",
+            "localhost/fx-opencv:sdlc",
+            "sub",
+        ],
+        ["podman", "build", "-f", "sub/Containerfile", "-t", "localhost/fx-plain:sdlc", "."],
+    ],
+    str(extra),
+)
+lane = {r[0]: r[1] for r in rows}
+check(
+    "container-build-images queues in container-build's lane, off the main lane",
+    {r[1] for r in extra} == {lane["container-build"]} and lane["container-build"] != S.MAIN_LANE,
+    str(lane),
+)
+rows = container_plan(
+    "ci",
+    '[[tool.sdlc.images]]\nname = "fx-rh"\nrhsm = true\n',
+)
+check(
+    "an image that needs a secret is left to the image job",
+    not [r for r in rows if r[0] == "container-build-images"],
+)
+check(
+    "no extra images, no container-build-images line",
+    not [r for r in container_plan("ci") if r[0] == "container-build-images"],
+)
+msg = cannot_run(lambda: container_plan("ci", IMG_TOML.replace("A=1", "A 1"), files=IMG_FILES))
+check(
+    "a build-args line that is not KEY=VALUE is refused",
+    msg is not None and "KEY=VALUE" in msg,
+    str(msg),
+)
 
 
 # ------------------------------------------------------- image reference injection
@@ -1621,6 +1682,7 @@ check(
         "workflow-lint",
         "constitution",
         "container-build",
+        "container-build-images",
         "bootc-lint",
         "container-scan",
     ],

@@ -294,7 +294,13 @@ DEFAULTS = {
 
 # What `sdlc ci` adds to push's checks by default. Builds go here and nowhere
 # earlier: push never builds a container.
-CI_DEFAULTS = ["container-build", "bootc-lint", "container-smoke", "container-scan"]
+CI_DEFAULTS = [
+    "container-build",
+    "container-build-images",
+    "bootc-lint",
+    "container-smoke",
+    "container-scan",
+]
 
 # ------------------------------------------------------------------ the stacks
 #
@@ -333,6 +339,7 @@ STACK_OF = {
     # lint` instead, which is the judge its own CI already used.
     "containerfile-lint": ("container", "bootc"),
     "container-build": ("container", "bootc"),
+    "container-build-images": ("container", "bootc"),
     "container-smoke": ("container",),
     "container-scan": ("container", "bootc"),
     "bootc-lint": ("bootc",),
@@ -358,12 +365,17 @@ def containerfile() -> str | None:
     return next((f for f in CONTAINERFILES if (REPO / f).is_file()), None)
 
 
-def image_containerfiles() -> list[str]:
-    """Each `[[tool.sdlc.images]]` entry's `containerfile`, in the order written."""
+def image_entries() -> list[dict]:
+    """The `[[tool.sdlc.images]]` entries, in the order written."""
     given = config_document().get("tool", {}).get("sdlc", {}).get("images", [])
     if not isinstance(given, list) or not all(isinstance(e, dict) for e in given):
         cannot("[tool.sdlc] images must be an array of tables, [[tool.sdlc.images]]")
-    return [e["containerfile"] for e in given if "containerfile" in e]
+    return given
+
+
+def image_containerfiles() -> list[str]:
+    """Each `[[tool.sdlc.images]]` entry's `containerfile`, in the order written."""
+    return [e["containerfile"] for e in image_entries() if "containerfile" in e]
 
 
 def final_base(text: str) -> str | None:
@@ -888,6 +900,10 @@ def lane_of(cfg: dict, checks: list[str]) -> dict[str, str]:
     for check in checks:
         if check in TREE_INDEPENDENT:
             lanes[check] = REVIEW_LANE
+    if "container-build-images" in checks:
+        # The extra images queue behind the root build, off the main lane: two
+        # builds at once on one runner each run slower than one after the other.
+        lanes["container-build-images"] = lanes.get("container-build", "container-build-images")
     return {check: lanes.get(check, MAIN_LANE) for check in checks}
 
 
@@ -1369,6 +1385,45 @@ def check_container_build(cfg: dict, name: str, s: dict) -> list[tuple[str, str,
     return kind_image_build(name, {"containerfile": containerfile(), **s})
 
 
+# An extra image built with these needs a secret a pull request's check never holds.
+# The image job builds it with them, at release.
+SECRET_BUILDS = ("rhsm", "redhat-registry")
+BUILD_ARG_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\x00-\x1f]*")
+
+
+def check_container_build_images(cfg: dict, name: str, s: dict) -> list[tuple[str, str, str]]:
+    """`podman build` of each `[[tool.sdlc.images]]` entry, as a test: never pushed.
+
+    container-build builds only the root Containerfile, so an extra image's broken
+    Containerfile was first built by the image job, at release (trentina 6.44.0's
+    trentina-opencv). Each is built here as the image job builds it: its own
+    containerfile, context and build-args, at localhost/<name>:sdlc. One that needs
+    a secret (SECRET_BUILDS) is left to the image job, and says so on stderr,
+    because stdout is the plan. No entries plan nothing.
+    """
+    steps = []
+    for entry in image_entries():
+        image = entry.get("name")
+        if any(entry.get(key) for key in SECRET_BUILDS):
+            print(f"{name}: {image} builds with a secret; the image job builds it", file=sys.stderr)
+            continue
+        cf = in_repo(name, "containerfile", entry.get("containerfile", "Containerfile"))
+        context = in_repo(name, "context", entry.get("context", "."))
+        argv = ["podman", "build", "-f", cf]
+        given = entry.get("build-args", "")
+        if not isinstance(given, str):
+            cannot(f"{name}: {image} build-args must be a string of KEY=VALUE lines")
+        for kv in (line.strip() for line in given.splitlines()):
+            if not kv:
+                continue
+            if not BUILD_ARG_LINE.fullmatch(kv):
+                cannot(f"{name}: {image} build-args line {kv.split('=')[0]!r} is not KEY=VALUE")
+            argv += ["--build-arg", kv]
+        argv += ["-t", image_ref(name, "name", f"localhost/{image}:sdlc"), context]
+        steps.append(host_step(name, argv))
+    return steps
+
+
 def check_container_smoke(cfg: dict, name: str, s: dict) -> list[tuple[str, str, str]]:
     """Start the built image and see that it either finishes cleanly or stays up.
 
@@ -1534,6 +1589,7 @@ def check_bootc_lint(cfg: dict, name: str, s: dict) -> list[tuple[str, str, str]
 
 HOST_CHECKS = {
     "container-build": check_container_build,
+    "container-build-images": check_container_build_images,
     "bootc-lint": check_bootc_lint,
     "container-smoke": check_container_smoke,
     "container-scan": check_container_scan,
@@ -3889,6 +3945,7 @@ BUILTINS = {
     "hooks-installed": None,
     # Planned as host steps, which bin/sdlc runs; HOST_CHECKS builds them.
     "container-build": None,
+    "container-build-images": None,
     "container-smoke": None,
     "container-scan": None,
     "bootc-lint": None,
