@@ -781,23 +781,47 @@ class ForgeTools(Tools):
         return Response(200, json.dumps(got).encode())
 
 
+# GitHub commits what an App writes through the API as web-flow, signed with its own key.
+WEB_FLOW = "web-flow"
+
+
 def the_apps_cut(rel: Release, head: str) -> None:
     """A 1 unless `head` is the App's one release commit, exactly `release_edits` on its parent.
+
+    The App authors it; GitHub commits it as the App or, through the API, as
+    web-flow, and either way its signature is valid.
 
     The same tree equality phase 0 trusts in CI (`_prs.release_of`): a commit
     pushed onto the release branch after the cut, or a hand-made branch, is
     not what the App cut and is merged by hand or not at all.
     """
     commit = rel.api.request("GET", f"/repos/{rel.repo}/commits/{head}") or {}
-    who = {str((commit.get(role) or {}).get("login")) for role in ("author", "committer")}
-    if who != {APP_LOGIN}:
+    author = str((commit.get("author") or {}).get("login"))
+    committer = str((commit.get("committer") or {}).get("login"))
+    if author != APP_LOGIN or committer not in (APP_LOGIN, WEB_FLOW):
         raise RefusedError(
-            f"the release PR's head {head[:12]} is by {', '.join(sorted(who))}, not the App alone"
+            f"the release PR's head {head[:12]} is by {author}, {committer}, not the App alone"
+        )
+    # GitHub marks a signature valid only when it is the committer's own key, so a
+    # valid one with the committer checked above was signed by the App or by web-flow.
+    seal = (commit.get("commit") or {}).get("verification") or {}
+    if seal.get("verified") is not True or seal.get("reason") != "valid":
+        raise RefusedError(
+            f"the release PR's head {head[:12]} has no valid signature "
+            f"({seal.get('reason') or 'unsigned'}), so it is not provably the App's"
         )
     # _prs prints its own "gates:" line saying why; it stays on the output as it is.
-    if _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version) is None:
+    parent = _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version)
+    if parent is None:
         raise RefusedError(
             f"the release PR is not exactly the App's cut of {rel.version}; the line above says why"
+        )
+    # Who made the commit is only as good as its email; what it holds is not. The
+    # cut must sit on reviewed code, so its parent is on the default branch already.
+    on = rel.api.request("GET", f"/repos/{rel.repo}/compare/{rel.default}...{parent}") or {}
+    if on.get("status") not in ("identical", "behind"):
+        raise RefusedError(
+            f"the release PR's cut sits on {parent[:12]}, which is not on {rel.default}"
         )
 
 
