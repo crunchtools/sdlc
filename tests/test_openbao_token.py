@@ -29,11 +29,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "sdlc_jobs" / "life" / "openbao-token.sh"
-TOKEN = "ghs_FAKEFAKEFAKEFAKEFAKE1234"
+TOKEN = "ghs_FAKEFAKEFAKEFAKEFAKE1234"  # gatehouse: allow-secret
 APP_KEY = "app-key-FAKE"
 VAULT = "vault-FAKE"
 ROLE_ID = "role-id-FAKE"
-SECRET_ID = "secret-id-FAKE"
+APPROLE_SID = "approle-sid-FAKE"
 REFUSED = 2
 SIGNATURE = b"FAKE-SIGNATURE-BYTES"
 
@@ -48,14 +48,14 @@ for a in argv:
         files[a[1:]] = open(a[1:]).read()
 url = argv[-1]
 if url.endswith("/v1/auth/approle/login"):
-    kind, body = "login", {{"auth": {{"client_token": "{VAULT}"}}}}
+    kind, body = "login", {{"auth": {{"client_token": "{VAULT}"}}}}  # gatehouse: allow-secret
 elif url.endswith("/data/gloval/crunchtools"):
     keys = {{}} if os.environ.get("FAKE_KV_EMPTY") else {{"ASHIGARU_APP_KEY": "{APP_KEY}"}}
     kind, body = "kv", {{"data": {{"data": keys}}}}
 elif url.endswith("/installation"):
     kind, body = "installation", {{"id": 42}}
 elif url.endswith("/app/installations/42/access_tokens"):
-    kind, body = "mint", {{"token": "{TOKEN}"}}
+    kind, body = "mint", {{"token": "{TOKEN}"}}  # gatehouse: allow-secret
 else:
     kind, body = "other", {{}}
 with open(os.environ["FAKE_LOG"], "a") as log:
@@ -120,7 +120,7 @@ def run(repo: str, *, stdout=subprocess.PIPE, **knobs: str) -> Run:
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         (creds / "gloval-host.role_id").write_text(ROLE_ID + "\n")
-        (creds / "gloval-host.secret_id").write_text(SECRET_ID + "\n")
+        (creds / "gloval-host.secret_id").write_text(APPROLE_SID + "\n")
         envfile = root / "env"
         envfile.write_text(
             f"OPENBAO_CREDDIR={creds}\nOPENBAO_CA={root}/ca.pem\n"
@@ -177,7 +177,7 @@ def test_secrets_never_reach_argv() -> None:
     r = run("owner/name")
     assert r.rc == 0, r.stderr
     jwt_sig = b64url(SIGNATURE)
-    secrets = [APP_KEY, VAULT, ROLE_ID, SECRET_ID, jwt_sig, "Bearer"]
+    secrets = [APP_KEY, VAULT, ROLE_ID, APPROLE_SID, jwt_sig, "Bearer"]
     for entry in r.log:
         flat = "\0".join(entry["argv"])
         for secret in secrets:
@@ -185,7 +185,7 @@ def test_secrets_never_reach_argv() -> None:
     assert VAULT in r.call("kv")["stdin"]
     assert "X-Vault-Token" in r.call("kv")["stdin"]
     login = r.call("login")["stdin"]
-    assert ROLE_ID in login and SECRET_ID in login
+    assert ROLE_ID in login and APPROLE_SID in login
     for kind in ("installation", "mint"):
         stdin = r.call(kind)["stdin"]
         assert stdin.startswith('header = "Authorization: Bearer ')

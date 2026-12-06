@@ -28,7 +28,7 @@ from sdlc_jobs._core import CannotRunError
 from sdlc_jobs._github import ApiError, GitHub
 from sdlc_jobs.life import _hosts, _openbao, _runner, release
 
-TOKEN = "ghs_" + "F" * 36
+TOKEN = "ghs_" + "F" * 36  # gatehouse: allow-secret
 HOSTKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
 # What mint would leave to atexit: recorded, so no test revokes over the network.
 NO_EXIT: list[object] = []
