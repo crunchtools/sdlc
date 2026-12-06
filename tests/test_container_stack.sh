@@ -146,7 +146,10 @@ git -C "$WORK/extras" add -A
 git -C "$WORK/extras" -c user.email=t@t -c user.name=t commit -qm extras
 rc=0
 (cd "$WORK/extras" && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" container-build-images) > "$WORK/extras.out" 2>&1 || rc=$?
-if [ "$rc" -eq 1 ] && grep -q 'extras-broken' "$WORK/extras.out"; then
+# The build's own output is in the check's log, not on the console.
+if [ "$rc" -eq 1 ] \
+   && cat "$WORK"/extras/.git/sdlc/logs-container-build-images/*.log 2> /dev/null \
+      | grep -q 'RUN python3 -c raise SystemExit(3)": exit status 3'; then
   ok "container-build-images fails on an extra image's broken Containerfile (exit 1)"
 else
   bad "container-build-images on a broken extra image exited $rc, want 1"
