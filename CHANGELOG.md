@@ -6,6 +6,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-05
+
 ### Added
 
 - Changelog fragments, so concurrent pull requests never edit the same
