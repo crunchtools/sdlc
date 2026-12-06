@@ -93,13 +93,17 @@ SKOPEO_SECONDS = 120
 CLOCK_SKEW = 120
 COSIGN_SECONDS = 300
 
-# How long each wait gives the forge, and how often it asks.
+# How long each wait gives the forge, and how often it asks. A run's wait to
+# finish is how long it may sit before it starts; see RUNNING.
 WAITS = {
     "run": (300.0, 10.0),  # the dispatch's run to appear
-    "dispatch": (1800.0, 20.0),  # the dispatch's run to finish: the release PR
+    "dispatch": (1800.0, 20.0),  # the dispatch's run to start: then the release PR
     "checks": (3600.0, 30.0),  # the release PR's required checks
     "landing": (3600.0, 30.0),  # the push run on the merge commit
 }
+# How long a run that has started may take in all: a slow check is still a run
+# that will end (trentina's takes 35-45 minutes on a dispatch).
+RUNNING = 7200.0
 
 
 # --- what a step reaches the world through; the suite replaces each -----------
@@ -559,16 +563,34 @@ def runs(rel: Release, event: str, sha: str) -> list[dict[str, Any]]:
 
 
 def finished(rel: Release, run_id: int, what: str) -> None:
-    """Wait for run `run_id` to complete; anything but success is a 1 naming the failed jobs."""
+    """Wait for run `run_id` to complete; anything but success is a 1 naming the failed jobs.
+
+    WAITS[what] bounds only the time before the run is seen in progress; once
+    it is, it has RUNNING in all. Each limit is a 2 that says which it was.
+    """
     path = f"/repos/{rel.repo}/actions/runs/{run_id}"
     url = rel.url(f"/actions/runs/{run_id}")
     timeout, every = WAITS[what]
+    clock = TIMER[0]
+    began = clock()
+    started = False
 
     def probe() -> dict[str, Any] | None:
+        nonlocal started
         got = rel.api.request("GET", path) or {}
-        return got if got.get("status") == "completed" else None
+        status = got.get("status")
+        if status == "completed":
+            return got
+        started = started or status == "in_progress"
+        if not started and clock() - began >= timeout:
+            raise _runner.WaitExpiredError(
+                f"waited {timeout:.0f}s for the {what} run to start, "
+                f"and it stayed {status or 'unreported'}\n{url}"
+            )
+        return None
 
-    done = wait_for(probe, Wait(f"the {what} run to finish", url, timeout, every), TIMER)
+    running = Wait(f"the {what} run to finish while it was in progress", url, RUNNING, every)
+    done = wait_for(probe, running, TIMER)
     if done.get("conclusion") != "success":
         jobs = rel.api.pages(f"{path}/jobs", "jobs")
         bad = [
