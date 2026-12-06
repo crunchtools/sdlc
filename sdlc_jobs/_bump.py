@@ -52,6 +52,8 @@ _SECTION = re.compile(
 # Every `## [X]` heading's version and the body under it, up to the next `## `.
 _SECTIONS = re.compile(r"^## \[(?P<version>[^\]]+)\][^\n]*$(?P<body>.*?)(?=^## |\Z)", re.M | re.S)
 _ENTRY = re.compile(r"^[ \t]*[-*+][ \t]+\S.*$", re.MULTILINE)
+# An entry with the indented lines it wraps onto.
+_WRAPPED = re.compile(r"^[ \t]*[-*+][ \t]+\S.*(?:\n[ \t]+\S.*)*", re.MULTILINE)
 # The newest released heading: the first `## [X.Y.Z]`, which Unreleased never matches.
 _RELEASED = re.compile(r"^## \[(?P<version>[0-9]+\.[0-9]+\.[0-9]+)\]", re.MULTILINE)
 # A package's literal `__version__`; one computed at import time states nothing here.
@@ -438,6 +440,34 @@ def release_edits(
     if rolled == log:
         return edits
     return {**edits, _CHANGELOG: rolled, **dict.fromkeys(path for path, _, _ in found)}
+
+
+def released(text: str) -> str | None:
+    """The newest released version a CHANGELOG's headings name, or None."""
+    m = _RELEASED.search(text)
+    return None if m is None else m["version"]
+
+
+def _wrapped(text: str) -> list[str]:
+    """Each entry in `text`, its wrapped lines joined on by single spaces."""
+    return [" ".join(line.strip() for line in e.splitlines()) for e in _WRAPPED.findall(text)]
+
+
+def pending(read: Callable[[str], str | None], paths: Iterable[str]) -> dict[str, list[str]]:
+    """What the next release ships, by section: Unreleased's entries, then each fragment's.
+
+    Raises ReleaseError for a fragment that is not one, as release_edits would.
+    """
+    m = _SECTION.search(read(_CHANGELOG) or "")
+    body = m["body"] if m else ""
+    heads = list(_KIND.finditer(body))
+    held: dict[str, list[str]] = {}
+    for i, head in enumerate(heads):
+        text = body[head.end() : heads[i + 1].start() if i + 1 < len(heads) else len(body)]
+        held.setdefault(head["kind"], []).extend(_wrapped(text))
+    for _path, kind, entry in fragments(read, paths):
+        held.setdefault(kind, []).extend(_wrapped(entry))
+    return held
 
 
 def _labels(text: str | None) -> set[str]:
