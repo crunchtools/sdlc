@@ -24,7 +24,9 @@ from sdlc_jobs._bump import (
     fragment_paths,
     frozen_additions,
     message,
+    pending,
     release_edits,
+    released,
     strays,
 )
 
@@ -663,6 +665,26 @@ check(
     == [f'LABEL version="{following}"', f'LABEL org.opencontainers.image.version="{following}"'],
     changed,
 )
+
+# What the next release ships, by section (a2432): the default version reads it.
+PENDING_LOG = (
+    "# Changelog\n\n## [Unreleased]\n\n### Removed\n- the --old flag; use --new\n\n"
+    "## [6.32.0] - 2026-11-01\n\n### Added\n- old\n"
+)
+files = fragmented(PENDING_LOG)
+check(
+    "pending: Unreleased's entries, then each fragment's, the README not one",
+    pending(files.get, files)
+    == {
+        "Removed": ["- the --old flag; use --new"],
+        "Fixed": ["- the squash lands under Unreleased (a2400)"],
+        "Added": ["- changelog fragments, so no two PRs share a line"],
+    },
+    pending(files.get, files),
+)
+check("pending: an empty Unreleased ships nothing", pending(fragmented().get, []) == {})
+check("released: the newest released heading", released(PENDING_LOG) == "6.32.0")
+check("released: none before a first release", released("## [Unreleased]\n") is None)
 
 own_tree = {
     path: (ROOT / path).read_text()

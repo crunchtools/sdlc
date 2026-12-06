@@ -15,6 +15,7 @@ import ast
 import contextlib
 import fnmatch
 import functools
+import importlib
 import json
 import os
 import posixpath
@@ -25,8 +26,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
-
-import json5
 
 from sdlc_jobs import _tools as tools
 
@@ -598,6 +597,9 @@ def _renovate_config(name: str, text: str) -> object:
     them. One that does not raises ValueError: Renovate cannot read it either,
     so whether it overrides the cooldown is unknown, not "no".
     """
+    # Loaded here, not at the top: `sdlc release` imports the constitution
+    # for R4, and its runtime has no json5.
+    json5 = importlib.import_module("json5")
     try:
         doc = json5.loads(text)
     except ValueError as err:
