@@ -59,7 +59,8 @@ from sdlc_jobs._core import (
     images,
     parse_includes,
 )
-from sdlc_jobs._github import APP_LOGIN, Api, ApiError, GitHub
+from sdlc_jobs._github import APP_LOGIN, Api, ApiError, GitHub, persist
+from sdlc_jobs._retry import SPENT, Retry, attempt, transient_text
 from sdlc_jobs.life import _hosts, _openbao, _runner
 from sdlc_jobs.life._runner import RefusedError, Run, Step, Wait, wait_for
 
@@ -92,6 +93,9 @@ SKOPEO_SECONDS = 120
 # to the dispatch that made it.
 CLOCK_SKEW = 120
 COSIGN_SECONDS = 300
+# How a read of the forge or the registry rides out a flaky network (_retry).
+# The dispatch is never tried again: a second POST would start a second run.
+RETRY = Retry()
 
 # How long each wait gives the forge, and how often it asks. A run's wait to
 # finish is how long it may sit before it starts; see RUNNING.
@@ -113,8 +117,8 @@ def connect(run: Run) -> Api:
     """GitHub as the github credential sees it: the machine's file, or minted by its OpenBao."""
     hosts = _hosts.load()
     if hosts.openbao is not None:
-        return GitHub(_openbao.mint(run, hosts, origin_repo()))
-    return GitHub(run.credential("github"))
+        return GitHub(_openbao.mint(run, hosts, origin_repo()), retry=RETRY)
+    return GitHub(run.credential("github"), retry=RETRY)
 
 
 def git(*args: str) -> str | None:
@@ -134,17 +138,43 @@ def desk(url: str, token: str) -> tuple[Api, str]:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" or not parts.netloc:
         raise CannotRunError(f"the Desk is reached over https only, not {url}")
-    return GitHub(token, host=parts.netloc), parts.path.rstrip("/")
+    return GitHub(token, host=parts.netloc, retry=RETRY), parts.path.rstrip("/")
+
+
+class FlakyError(CannotRunError):
+    """A registry tool failed the way a flaky network fails: worth another try."""
+
+
+def tool(argv: list[str], seconds: int) -> subprocess.CompletedProcess[str]:
+    """`argv`'s answer, tried again while it fails or times out the way a network does.
+
+    Spent, a 2 that says it was the network; any other failure is the caller's to read.
+    """
+
+    what = f"{argv[0]} {argv[1]} {argv[-1]}"
+
+    def once() -> subprocess.CompletedProcess[str]:
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, check=False, timeout=seconds
+            )
+        except subprocess.TimeoutExpired as err:
+            raise FlakyError(f"{what}: timed out after {seconds}s") from err
+        if proc.returncode != 0 and transient_text(proc.stderr):
+            raise FlakyError(f"{what}: {proc.stderr.strip()[:300]}")
+        return proc
+
+    try:
+        return attempt(once, lambda err: isinstance(err, FlakyError), RETRY)
+    except FlakyError as err:
+        raise CannotRunError(f"{SPENT.format(tries=RETRY.tries)}: {err}") from err
 
 
 def digest_of(ref: str) -> str | None:
     """The digest `ref` names in its registry, or None when it names nothing."""
-    proc = subprocess.run(
+    proc = tool(
         ["skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", f"docker://{ref}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=SKOPEO_SECONDS,
+        SKOPEO_SECONDS,
     )
     if proc.returncode == 0:
         return proc.stdout.strip() or None
@@ -154,14 +184,16 @@ def digest_of(ref: str) -> str | None:
 
 
 def signed(ref: str) -> bool:
-    """Does `ref` (by digest) carry the fleet key's signature, as promote verifies it?"""
+    """Does `ref` (by digest) carry the fleet key's signature, as promote verifies it?
+
+    A verify that could not reach the registry is not an unsigned image: it is
+    tried again, and spent it is a 2, never a refusal.
+    """
     with tempfile.TemporaryDirectory() as scratch:
         pub = Path(scratch) / "fleet.pub"
         pub.write_text(FLEET_PUBLIC_KEY)
         argv = ["cosign", "verify", "--insecure-ignore-tlog", "--key", str(pub), ref]
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, check=False, timeout=COSIGN_SECONDS
-        )
+        proc = tool(argv, COSIGN_SECONDS)
     return proc.returncode == 0
 
 
@@ -711,8 +743,10 @@ def step_lease(run: Run) -> None:
     body: dict[str, object] = {"repo": rel.repo, "version": rel.version}
     if rel.asked.item is not None:
         body["item"] = rel.asked.item
+    path = f"{base}/v1/releases"
     try:
-        api.request("POST", f"{base}/v1/releases", body)
+        # Safe to repeat: a lease the lost answer did take is a 409 that `ours` reads.
+        persist(lambda: api.request("POST", path, body), "POST", path, RETRY)
     except ApiError as err:
         if err.status != _CONFLICT:
             raise CannotRunError(
@@ -791,11 +825,14 @@ def step_merged(run: Run) -> None:
     the_apps_cut(rel, head)
     green(rel, pull)
     moved(rel, head)
+    path = f"/repos/{rel.repo}/pulls/{pull['number']}/merge"
     try:
-        rel.api.request(
+        # Safe to repeat: pinned to `head`, and a merge the lost answer did make is a 405.
+        persist(
+            lambda: rel.api.request("PUT", path, {"merge_method": "squash", "sha": head}),
             "PUT",
-            f"/repos/{rel.repo}/pulls/{pull['number']}/merge",
-            {"merge_method": "squash", "sha": head},
+            path,
+            RETRY,
         )
     except ApiError as err:
         # 405 is also what a PR another merger (the Desk's cut) already merged answers.

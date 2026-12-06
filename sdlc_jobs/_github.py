@@ -20,6 +20,8 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from typing import IO, Any, Protocol
 
+from sdlc_jobs._retry import SPENT, Retry, attempt, transient_status
+
 API_HOST = "api.github.com"
 JSON = "application/vnd.github+json"
 DIFF = "application/vnd.github.diff"
@@ -52,6 +54,7 @@ class ApiError(CannotRunError):
     def __init__(self, method: str, path: str, status: int, message: str) -> None:
         super().__init__(f"{method} {path}: HTTP {status}: {message[:300]}")
         self.status = status
+        self.message = message[:300]
 
 
 class Api(Protocol):
@@ -97,6 +100,27 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 # Every HTTP request the jobs make goes through this opener, never bare urlopen.
 OPENER = urllib.request.build_opener(SafeRedirect)
+# What a GitHub with a Retry tries again on its own: a read changes nothing.
+IDEMPOTENT = frozenset({"GET", "HEAD"})
+
+
+def persist[T](call: Callable[[], T], method: str, path: str, policy: Retry) -> T:
+    """`call`, tried again on HTTP 0, 429 and a 5xx; never on a 4xx.
+
+    A write is passed here only where repeating it is safe by design. When the
+    tries run out, the ApiError says it was the network and keeps its status.
+    """
+    try:
+        return attempt(
+            call,
+            lambda err: isinstance(err, ApiError) and transient_status(err.status),
+            policy,
+        )
+    except ApiError as err:
+        if not transient_status(err.status):
+            raise
+        spent = SPENT.format(tries=policy.tries)
+        raise ApiError(method, path, err.status, f"{spent}: {err.message}") from err
 
 
 class GitHub:
@@ -113,12 +137,20 @@ class GitHub:
         *,
         host: str = API_HOST,
         opener: Callable[..., Any] = OPENER.open,
+        retry: Retry | None = None,
     ) -> None:
         self._token = token
         self._host = host
         self._open = opener
+        self._retry = retry
 
     def _call(self, method: str, path: str, body: Any, accept: str) -> tuple[Any, str]:
+        """One request; a read is tried again through `persist` when this client has a Retry."""
+        if self._retry is None or method not in IDEMPOTENT:
+            return self._once(method, path, body, accept)
+        return persist(lambda: self._once(method, path, body, accept), method, path, self._retry)
+
+    def _once(self, method: str, path: str, body: Any, accept: str) -> tuple[Any, str]:
         payload = None if body is None else json.dumps(body).encode()
         headers = {
             "Accept": accept,
