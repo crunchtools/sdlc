@@ -200,6 +200,14 @@ def test_mint_reaches_the_host_by_its_pinned_key_and_the_openbao_credential() ->
     assert shell.timeouts == [_openbao.MINT_TIMEOUT]
 
 
+def test_the_longer_dotted_token_github_now_mints_is_a_token() -> None:
+    # The shape only: 390 characters with '.', '-' and '_', as GitHub issued one.
+    long = "ghs_" + ("A1b2.C3-d4_" * 36)[:386]  # gatehouse: allow-secret
+    assert minted(Shell(0, long + "\n")) == long
+    for bad in (long + " x", "ghs_" + "A" * 2049, "ghs_A.B\nC" * 5):
+        raises(CannotRunError, lambda bad=bad: minted(Shell(0, bad + "\n")))
+
+
 def test_a_host_that_mints_nothing_is_a_2_naming_its_last_line() -> None:
     err = "openbao-token: the Ashigaru App is not installed on crunchtools/demo\n"
     msg = raises(CannotRunError, lambda: minted(Shell(2, "", err)))

@@ -30,8 +30,9 @@ from sdlc_jobs.life._runner import Run
 SCRIPT = Path(__file__).with_name("openbao-token.sh")
 # The JWT signs, the App mints: a few seconds, with ssh's own setup.
 MINT_TIMEOUT = 60
-# An installation token as GitHub issues it.
-_TOKEN = re.compile(r"ghs_[A-Za-z0-9]{20,255}")
+# An installation token as GitHub issues it: the classic 36 characters, or the
+# longer dotted form it now mints (some 390, with '.', '-' and '_').
+_TOKEN = re.compile(r"ghs_[A-Za-z0-9._-]{20,2048}")
 
 # By run and repo: a Run is one step, so a token never outlives the step that minted it.
 _MINTED: dict[tuple[int, str], str] = {}
