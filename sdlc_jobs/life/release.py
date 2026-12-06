@@ -18,6 +18,10 @@ when it is, so running the command again is how it resumes.
     image      the push run on the merge, the tag on the merge commit, the
                GitHub Release, and each image's X.Y.Z and latest one signed digest
 
+Each step that reads github also declares ssh: the launcher mounts the key
+only when the hosts file's [openbao] mints github (_openbao), so a machine
+with a github file never hands a release step a key.
+
 Nothing passes from one step to the next but the forge. The version is the
 same in every step because it is worked out the same way: `--version`; else
 the release PR `--resume` names; else the Conventional Commits from the newest
@@ -53,7 +57,7 @@ from sdlc_jobs._core import (
     parse_includes,
 )
 from sdlc_jobs._github import APP_LOGIN, Api, ApiError, GitHub
-from sdlc_jobs.life import _hosts, _runner
+from sdlc_jobs.life import _hosts, _openbao, _runner
 from sdlc_jobs.life._runner import RefusedError, Run, Step, Wait, wait_for
 
 COMMAND = "release"
@@ -97,7 +101,10 @@ WAITS = {
 
 
 def connect(run: Run) -> Api:
-    """GitHub as the github credential sees it."""
+    """GitHub as the github credential sees it: the machine's file, or minted by its OpenBao."""
+    hosts = _hosts.load()
+    if hosts.openbao is not None:
+        return GitHub(_openbao.mint(run, hosts, origin_repo()))
     return GitHub(run.credential("github"))
 
 
@@ -883,13 +890,13 @@ def published(ref: str, version: str) -> str:
 
 
 STEPS = [
-    Step("identify", step_identify, needs=("github",)),
-    Step("preflight", step_preflight, done=resuming, needs=("github",)),
-    Step("lease", step_lease, done=resuming, needs=("github", "desk")),
-    Step("dispatch", step_dispatch, done=resuming, needs=("github",)),
-    Step("pr", step_pr, done=merged, needs=("github",)),
-    Step("merged", step_merged, done=merged, needs=("github",)),
-    Step("image", step_image, needs=("github",)),
+    Step("identify", step_identify, needs=("github", "ssh")),
+    Step("preflight", step_preflight, done=resuming, needs=("github", "ssh")),
+    Step("lease", step_lease, done=resuming, needs=("github", "desk", "ssh")),
+    Step("dispatch", step_dispatch, done=resuming, needs=("github", "ssh")),
+    Step("pr", step_pr, done=merged, needs=("github", "ssh")),
+    Step("merged", step_merged, done=merged, needs=("github", "ssh")),
+    Step("image", step_image, needs=("github", "ssh")),
 ]
 
 

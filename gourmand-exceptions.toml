@@ -617,3 +617,49 @@ justification = """
   just built. Inside that image, under pytest, there is no engine to run a \
   container, so the local stand-in runs alone and says so.
 """
+
+# Revoking the minted release token is cleanup when the step has ended.
+[[exceptions]]
+check = "EV004-redundant_error_handling"
+path = "sdlc_jobs/life/_openbao.py"
+classification = "by_design"
+justification = """
+  revoke runs at exit, after the release step's work is done, as \
+  _app_token's revoke does. A failed DELETE /installation/token is said on \
+  stderr and not raised because the token expires within the hour by \
+  GitHub's design, and a raise there would turn a step that landed into a \
+  failed one whose resume repeats it. The handler decides that outcome.
+"""
+
+# The host half of _openbao.mint, shipped where the image carries it.
+[[exceptions]]
+check = "CH009-random_scripts"
+path = "sdlc_jobs/life/openbao-token.sh"
+classification = "by_design"
+justification = """
+  The image copies sdlc_jobs and not scripts/, and this script runs on the \
+  OpenBao host over ssh, sent by _openbao.mint from beside itself. It is the \
+  module's other half, linted by the shellcheck hook and tested end to end \
+  by tests/test_openbao_token.py, so it lives with the module that sends it.
+"""
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/_openbao.py"
+classification = "gourmand_bug"
+justification = """
+  mint (asks the OpenBao host for one repo's token over ssh) is matched with \
+  vibe's plan and renovate's Job.discover on a run of guards, assignments \
+  and returns. They share no call, identifier or line; the ssh it needs is \
+  already the shared _remote.Ssh.
+"""
+
+[[exceptions]]
+check = "CH012-copy_paste_detection"
+path = "sdlc_jobs/life/_hosts.py"
+classification = "gourmand_bug"
+justification = """
+  load (parses and checks the hosts file's tables) is matched with vibe's \
+  publish on a silhouette of guards and assignments. Neither reads, calls or \
+  names anything the other does.
+"""

@@ -159,6 +159,28 @@ A repo names a host by its role (`host = "web"`), the file maps the role to a
 machine. A command that needs a host the file does not name exits 2, naming
 the missing key.
 
+A machine that keeps no GitHub token names an `[openbao]` host instead of
+`[secrets] github`, and `release` mints one at run time:
+
+```toml
+[host.vault]                    # the OpenBao host, reached with [secrets] ssh
+ssh = "root@vault.example.org"
+srv = "/srv"
+hostkey = "ssh-ed25519 AAAA..."
+
+[openbao]
+host = "vault"                  # a [host.<role>] with its hostkey
+```
+
+Each release step that reads `github` runs `sdlc_jobs/life/openbao-token.sh`
+on that host over ssh. It logs in to OpenBao with the host's AppRole, signs
+the Ashigaru App's JWT with the key OpenBao keeps there, and prints one
+installation token scoped to the repo (actions, contents and pull requests
+write; checks and statuses read). The App key never leaves that host; the
+token lives in the step's memory and is revoked when the step ends. A step
+mints its own, because a token lives an hour and a release's waits can be
+longer. Naming both `[openbao]` and `[secrets] github` is a 2.
+
 ### Recording to the Ashigaru Desk
 
 The Desk already cuts releases itself (`release-cuts`): it takes a lease per

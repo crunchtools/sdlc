@@ -27,6 +27,9 @@ bin/sdlc mounts it read-only at _mounts.HOSTS, and this reads it:
     [secrets]                       # where the machine's secret store decrypts each
     github = "<the file the secret store decrypts it to>"
 
+    [openbao]                       # or: mint github at run time, never a file
+    host = "vault"                  # the [host.<role>] whose OpenBao mints it, by ssh
+
 It names where each credential is, never a credential itself, and it must be
 mode 0600 all the same: it maps the fleet. Every value is checked here, because
 each one lands in an ssh argv, a podman -v or a URL: anything outside the
@@ -97,6 +100,8 @@ class Hosts:
     hosts: Mapping[str, Host] = field(default_factory=dict)
     # Where each credential's file is, by name: paths, never a credential.
     files: Mapping[str, str] = field(default_factory=dict)
+    # The role whose OpenBao mints the github credential over ssh (_openbao).
+    openbao: str | None = None
 
     def host(self, role: str) -> Host:
         """The machine `role` names here, or a 2 naming the missing table."""
@@ -206,13 +211,24 @@ def load(path: Path | None = None) -> Hosts:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise CannotRunError(f"{where} does not parse: {exc}") from exc
-    extra = sorted(set(doc) - {"desk", "rt", "nagios", "host", "secrets"})
+    extra = sorted(set(doc) - {"desk", "rt", "nagios", "host", "secrets", "openbao"})
     if extra:
         raise CannotRunError(f"{where} has tables this sdlc does not know: {', '.join(extra)}")
     desk = _table(doc, "desk", ("url",), where)
     rt = _table(doc, "rt", ("url", "queue", "robot"), where)
     nagios = _table(doc, "nagios", ("url", "tz"), where)
     files = _table(doc, "secrets", SECRET_NAMES, where)
+    roles = _roles(doc, where)
+    openbao = _value(_table(doc, "openbao", ("host",), where), "host", _ROLE, "openbao.host", where)
+    if openbao is not None:
+        # One source for github: with a file beside the minted token, nobody
+        # reading the hosts file could say which one a release used.
+        if "github" in files:
+            raise CannotRunError(f"{where}: [openbao] mints github, so [secrets] may not name it")
+        if openbao not in roles or roles[openbao].hostkey is None:
+            raise CannotRunError(
+                f"{where}: openbao.host {openbao!r} needs a [host.{openbao}] with its hostkey"
+            )
     return Hosts(
         where=where,
         desk_url=_value(desk, "url", _URL, "desk.url", where),
@@ -221,6 +237,7 @@ def load(path: Path | None = None) -> Hosts:
         rt_robot=_value(rt, "robot", _RT_USER, "rt.robot", where),
         nagios_url=_value(nagios, "url", _URL, "nagios.url", where),
         nagios_tz=_value(nagios, "tz", _TZ, "nagios.tz", where),
-        hosts=_roles(doc, where),
+        hosts=roles,
         files={n: _value(files, n, _PATH, f"secrets.{n}", where) or "" for n in files},
+        openbao=openbao,
     )
