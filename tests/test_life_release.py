@@ -871,13 +871,13 @@ def test_plan_lists_each_step_and_its_credentials() -> None:
     code, text = run_main(["--plan"])
     assert code == 0
     assert text.splitlines() == [
-        "identify\tgithub",
-        "preflight\tgithub",
-        "lease\tgithub,desk",
-        "dispatch\tgithub",
-        "pr\tgithub",
-        "merged\tgithub",
-        "image\tgithub",
+        "identify\tgithub,ssh",
+        "preflight\tgithub,ssh",
+        "lease\tgithub,desk,ssh",
+        "dispatch\tgithub,ssh",
+        "pr\tgithub,ssh",
+        "merged\tgithub,ssh",
+        "image\tgithub,ssh",
     ]
 
 

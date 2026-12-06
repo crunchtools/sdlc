@@ -36,7 +36,8 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "hotfix": ("github", "desk", "rt"),
     "test": (),
     "vibe": (),
-    "release": ("github", "desk"),
+    # ssh only to reach the OpenBao that mints github ([openbao] in the hosts file).
+    "release": ("github", "desk", "ssh"),
     "deploy": ("desk", "rt", "nagios", "ssh"),
 }
 
@@ -52,7 +53,11 @@ def mounts(command: str, hosts: _hosts.Hosts) -> list[tuple[str, str]]:
     """(name, host path) for each credential `command` may have that the hosts file names."""
     if command not in CREDENTIALS:
         raise CannotRunError(f"{command!r} is not a lifecycle command: {', '.join(COMMANDS)}")
-    return [(n, hosts.files[n]) for n in CREDENTIALS[command] if n in hosts.files]
+    names = [n for n in CREDENTIALS[command] if n in hosts.files]
+    if command == "release" and hosts.openbao is None:
+        # A release reaches no host but OpenBao's: with none to mint github, no key.
+        names = [n for n in names if n != "ssh"]
+    return [(n, hosts.files[n]) for n in names]
 
 
 def dispatch(argv: list[str]) -> int:

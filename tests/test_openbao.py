@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""The github credential an [openbao] host mints (sdlc_jobs/life/_openbao.py), and what reads it.
+
+Pins the hosts file's [openbao] table and its refusals, that a release step is
+handed the ssh key only when OpenBao mints github, that `release.connect` asks
+the OpenBao host for the clone's own repo and never reads a github file, that
+the token is minted once per step and revoked at its end, and that a host that
+mints nothing is a 2 naming its own last line and never its stdout. The host is
+a fake shell; nothing reaches ssh or the network.
+
+Run: tests/test_openbao.py   (needs python3 only)
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import types
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sdlc_jobs import life
+from sdlc_jobs._core import CannotRunError
+from sdlc_jobs._github import ApiError, GitHub
+from sdlc_jobs.life import _hosts, _openbao, _runner, release
+
+TOKEN = "ghs_" + "F" * 36  # gatehouse: allow-secret
+HOSTKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+# What mint would leave to atexit: recorded, so no test revokes over the network.
+NO_EXIT: list[object] = []
+VAULT = f'[host.vault]\nssh = "root@vault.example.org"\nsrv = "/srv"\nhostkey = "{HOSTKEY}"\n'
+
+
+def on_exit(*args: object) -> None:
+    NO_EXIT.append(args)
+
+
+def raises(exc_type: type[BaseException], fn: Callable[[], object]) -> str:
+    try:
+        fn()
+    except exc_type as exc:
+        return str(exc)
+    raise AssertionError(f"{exc_type.__name__} was not raised")
+
+
+def load(text: str) -> _hosts.Hosts:
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "hosts.toml"
+        path.write_text(text)
+        path.chmod(0o600)
+        return _hosts.load(path)
+
+
+class Shell:
+    """The OpenBao host: records each argv, answers with `code`, `out` and `err`."""
+
+    def __init__(self, code: int = 0, out: str = TOKEN + "\n", err: str = "") -> None:
+        self.calls: list[list[str]] = []
+        self.timeouts: list[int] = []
+        self.code, self.out, self.err = code, out, err
+
+    def __call__(self, argv: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        self.timeouts.append(timeout)
+        return subprocess.CompletedProcess(argv, self.code, self.out, self.err)
+
+
+def a_run() -> _runner.Run:
+    run = _runner.Run("release", [])
+    run.current, run.declared = "identify", ("github", "ssh")
+    return run
+
+
+def minted(shell: Shell, repo: str = "crunchtools/demo") -> str:
+    _openbao._MINTED.clear()
+    try:
+        hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+        return _openbao.mint(a_run(), hosts, repo, shell, at_exit=on_exit)
+    finally:
+        _openbao._MINTED.clear()
+
+
+# --- the hosts file -----------------------------------------------------------
+
+
+def test_openbao_names_its_host_role() -> None:
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+    assert hosts.openbao == "vault"
+    assert load(VAULT).openbao is None
+
+
+def test_openbao_refusals() -> None:
+    cases = {
+        "a role that is not one": VAULT + '[openbao]\nhost = "Vault!"\n',
+        "a role with no table": '[openbao]\nhost = "vault"\n',
+        "a role with no hostkey": '[host.vault]\nssh = "v"\nsrv = "/srv"\n'
+        + '[openbao]\nhost = "vault"\n',
+        "a github file beside it": VAULT
+        + '[openbao]\nhost = "vault"\n[secrets]\ngithub = "/run/github"\n',
+        "a key it does not know": VAULT + '[openbao]\nhost = "vault"\npath = "kv/x"\n',
+    }
+    for label, text in cases.items():
+        try:
+            raises(CannotRunError, lambda text=text: load(text))
+        except AssertionError as exc:
+            raise AssertionError(f"{label}: {exc}") from exc
+
+
+def test_release_gets_the_ssh_key_only_when_openbao_mints() -> None:
+    files = {"desk": "/h/desk", "ssh": "/h/ssh"}
+    minting = _hosts.Hosts(files=files, openbao="vault")
+    assert life.mounts("release", minting) == [("desk", "/h/desk"), ("ssh", "/h/ssh")]
+    filed = _hosts.Hosts(files={**files, "github": "/h/github"})
+    assert life.mounts("release", filed) == [("github", "/h/github"), ("desk", "/h/desk")]
+    assert ("ssh", "/h/ssh") in life.mounts("deploy", filed)
+
+
+def test_every_release_step_that_reads_github_declares_ssh() -> None:
+    for step in release.STEPS:
+        assert "github" in step.needs and "ssh" in step.needs, step.name
+
+
+# --- minting ------------------------------------------------------------------
+
+
+def test_mint_runs_the_script_for_the_repo_and_returns_the_token() -> None:
+    shell = Shell()
+    assert minted(shell) == TOKEN
+    (argv,) = shell.calls
+    assert argv[:2] == ["sh", "-c"] and argv[3:] == ["sh", "crunchtools/demo"]
+    assert argv[2] == _openbao.SCRIPT.read_text()
+    assert shell.timeouts == [_openbao.MINT_TIMEOUT]
+
+
+def test_mint_is_once_per_step() -> None:
+    shell = Shell()
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+    _openbao._MINTED.clear()
+    try:
+        run = a_run()
+        for _ in range(2):
+            _openbao.mint(
+                run, hosts, "crunchtools/demo", shell, at_exit=lambda *a: NO_EXIT.append(a)
+            )
+    finally:
+        _openbao._MINTED.clear()
+    assert len(shell.calls) == 1
+    assert NO_EXIT[-1] == (_openbao.revoke, TOKEN)
+
+
+def test_each_step_mints_its_own() -> None:
+    shell = Shell()
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+    _openbao._MINTED.clear()
+    try:
+        for run in (a_run(), a_run()):
+            _openbao.mint(run, hosts, "crunchtools/demo", shell, at_exit=on_exit)
+    finally:
+        _openbao._MINTED.clear()
+    assert len(shell.calls) == 2
+
+
+def test_mint_reaches_the_host_by_its_pinned_key_and_the_ssh_credential() -> None:
+    made: list[tuple[tuple[object, ...], Shell]] = []
+
+    class Ssh(Shell):
+        def __init__(self, *args: object) -> None:
+            super().__init__()
+            made.append((args, self))
+
+    vault = VAULT.replace('srv = "/srv"', 'srv = "/srv"\nport = 2222')
+    hosts = load(vault + '[openbao]\nhost = "vault"\n')
+    module = vars(_openbao._remote)
+    saved = module["Ssh"]
+    _openbao._MINTED.clear()
+    try:
+        module["Ssh"] = Ssh
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "ssh").write_text("ssh-key-FAKE\n")
+            run = a_run()
+            run.secrets_root = Path(d)
+            assert _openbao.mint(run, hosts, "crunchtools/demo", at_exit=on_exit) == TOKEN
+    finally:
+        module["Ssh"] = saved
+        _openbao._MINTED.clear()
+    ((args, shell),) = made
+    assert args == ("root@vault.example.org", 2222, "ssh-key-FAKE", HOSTKEY, "vault")
+    assert shell.calls == [["sh", "-c", _openbao.SCRIPT.read_text(), "sh", "crunchtools/demo"]]
+    assert shell.timeouts == [_openbao.MINT_TIMEOUT]
+
+
+def test_a_host_that_mints_nothing_is_a_2_naming_its_last_line() -> None:
+    err = "openbao-token: the Ashigaru App is not installed on crunchtools/demo\n"
+    msg = raises(CannotRunError, lambda: minted(Shell(2, "", err)))
+    assert "not installed on crunchtools/demo" in msg and "vault" in msg
+
+
+def test_what_is_not_a_token_is_a_2_that_never_repeats_it() -> None:
+    for out in ("", "ghp_personal-token-value\n", f"{TOKEN}\nextra\n", "secret-leak\n"):
+        msg = raises(CannotRunError, lambda out=out: minted(Shell(0, out)))
+        assert out.strip() == "" or out.strip().splitlines()[0] not in msg, msg
+
+
+def test_mint_without_a_hostkey_or_role_cannot_run() -> None:
+    run = a_run()
+    raises(CannotRunError, lambda: _openbao.mint(run, _hosts.Hosts(), "crunchtools/demo"))
+
+
+def test_revoke_deletes_the_installation_token_and_only_warns() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class Fake(GitHub):
+        def __init__(self, fail: bool) -> None:
+            super().__init__(TOKEN)
+            self.fail = fail
+
+        def request(self, method: str, path: str, body: Any = None, *, accept: str = "") -> Any:
+            calls.append((method, path))
+            if self.fail:
+                raise ApiError(method, path, 401, "Bad credentials")
+            return body or accept or None
+
+    _openbao.revoke(TOKEN, Fake(False))
+    _openbao.revoke(TOKEN, Fake(True))
+    assert calls == [("DELETE", "/installation/token")] * 2
+
+
+# --- release.connect ----------------------------------------------------------
+
+
+def test_connect_mints_for_origins_repo_and_reads_no_github_file() -> None:
+    asked: list[str] = []
+    saved = (release._hosts.load, release.origin_repo, release._openbao.mint)
+    try:
+        release._hosts.load = lambda: _hosts.Hosts(openbao="vault")
+        release.origin_repo = lambda: "crunchtools/demo"
+
+        def mint(_run: _runner.Run, _hosts: _hosts.Hosts, repo: str) -> str:
+            asked.append(repo)
+            return TOKEN
+
+        release._openbao.mint = mint
+        run = _runner.Run("release", [])
+        run.current, run.declared = "identify", ("ssh",)  # no github: a file read would 2
+        api = release.connect(run)
+    finally:
+        release._hosts.load, release.origin_repo, release._openbao.mint = saved
+    assert asked == ["crunchtools/demo"]
+    assert vars(api)["_token"] == TOKEN
+
+
+def main() -> int:
+    tests = {
+        n: f
+        for n, f in globals().items()
+        if n.startswith("test_") and isinstance(f, types.FunctionType)
+    }
+    failed = 0
+    for name, fn in tests.items():
+        try:
+            fn()
+        except Exception as exc:
+            failed += 1
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        else:
+            print(f"ok   {name}")
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
