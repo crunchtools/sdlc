@@ -587,10 +587,15 @@ def the_run(run: Run, rel: Release, which: tuple[str, str, set[object], str], wh
 
     `which` is (event, sha, before, after): a run of ci.yml for `event` on
     `sha`, not among the ids `before`, created no earlier than `after` (UTC,
-    ISO 8601; "" for any). Two that could be it is a 2: nothing says which one
-    is this release's.
+    ISO 8601; "" for any). A run on another ref, such as the tag push of the
+    release's own vX.Y.Z on the same commit, or one that skipped every job,
+    publishes nothing and is not it. Two that could still be it is a 2:
+    nothing says which one is this release's.
     """
     event, sha, before, after = which
+
+    def ours(r: dict[str, Any]) -> bool:
+        return r.get("head_branch") in (None, rel.default) and r.get("conclusion") != "skipped"
 
     def probe() -> dict[str, Any] | None:
         new = [
@@ -601,6 +606,7 @@ def the_run(run: Run, rel: Release, which: tuple[str, str, set[object], str], wh
             and r.get("head_sha") == sha
             and str(r.get("path", WORKFLOW)).endswith(WORKFLOW)
             and str(r.get("created_at", "")) >= after
+            and ours(r)
         ]
         if len(new) > 1:
             urls = ", ".join(str(r.get("html_url", r.get("id"))) for r in new)
