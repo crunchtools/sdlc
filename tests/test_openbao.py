@@ -152,6 +152,47 @@ def test_mint_is_once_per_step() -> None:
     assert NO_EXIT[-1] == (_openbao.revoke, TOKEN)
 
 
+def test_each_step_mints_its_own() -> None:
+    shell = Shell()
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+    _openbao._MINTED.clear()
+    try:
+        for run in (a_run(), a_run()):
+            _openbao.mint(run, hosts, "crunchtools/demo", shell, at_exit=on_exit)
+    finally:
+        _openbao._MINTED.clear()
+    assert len(shell.calls) == 2
+
+
+def test_mint_reaches_the_host_by_its_pinned_key_and_the_ssh_credential() -> None:
+    made: list[tuple[tuple[object, ...], Shell]] = []
+
+    class Ssh(Shell):
+        def __init__(self, *args: object) -> None:
+            super().__init__()
+            made.append((args, self))
+
+    vault = VAULT.replace('srv = "/srv"', 'srv = "/srv"\nport = 2222')
+    hosts = load(vault + '[openbao]\nhost = "vault"\n')
+    module = vars(_openbao._remote)
+    saved = module["Ssh"]
+    _openbao._MINTED.clear()
+    try:
+        module["Ssh"] = Ssh
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "ssh").write_text("ssh-key-FAKE\n")
+            run = a_run()
+            run.secrets_root = Path(d)
+            assert _openbao.mint(run, hosts, "crunchtools/demo", at_exit=on_exit) == TOKEN
+    finally:
+        module["Ssh"] = saved
+        _openbao._MINTED.clear()
+    ((args, shell),) = made
+    assert args == ("root@vault.example.org", 2222, "ssh-key-FAKE", HOSTKEY, "vault")
+    assert shell.calls == [["sh", "-c", _openbao.SCRIPT.read_text(), "sh", "crunchtools/demo"]]
+    assert shell.timeouts == [_openbao.MINT_TIMEOUT]
+
+
 def test_a_host_that_mints_nothing_is_a_2_naming_its_last_line() -> None:
     err = "openbao-token: the Ashigaru App is not installed on crunchtools/demo\n"
     msg = raises(CannotRunError, lambda: minted(Shell(2, "", err)))

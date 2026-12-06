@@ -29,7 +29,8 @@ MINT_TIMEOUT = 60
 # An installation token as GitHub issues it.
 _TOKEN = re.compile(r"ghs_[A-Za-z0-9]{20,255}")
 
-_MINTED: dict[str, str] = {}
+# By run and repo: a Run is one step, so a token never outlives the step that minted it.
+_MINTED: dict[tuple[int, str], str] = {}
 
 
 def mint(
@@ -40,8 +41,8 @@ def mint(
     at_exit: Callable[..., object] = atexit.register,
 ) -> str:
     """A token for `repo` from hosts.openbao's OpenBao, once per step; a 2 when there is none."""
-    if repo in _MINTED:
-        return _MINTED[repo]
+    if (id(run), repo) in _MINTED:
+        return _MINTED[id(run), repo]
     role = hosts.openbao
     if role is None:
         raise CannotRunError(f"{hosts.where} names no [openbao] host to mint github")
@@ -57,7 +58,7 @@ def mint(
         err = (done.stderr or "").strip().splitlines()
         why = err[-1] if err else f"exit {done.returncode}, and no token"
         raise CannotRunError(f"step {run.current}: [openbao] {role} minted no github token: {why}")
-    _MINTED[repo] = token
+    _MINTED[id(run), repo] = token
     at_exit(revoke, token)
     return token
 
