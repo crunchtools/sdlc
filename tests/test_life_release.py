@@ -913,7 +913,7 @@ def test_image_two_push_runs_on_the_merge_are_ambiguous() -> None:
 
 def test_image_tag_push_run_on_the_merge_is_not_the_landing_run() -> None:
     api = landed()
-    tag = ci_run(201, "push", MERGE) | {"head_branch": "v1.2.4", "conclusion": "skipped"}
+    tag = ci_run(201, "push", MERGE) | {"head_branch": "v1.2.4", "conclusion": "success"}
     main = ci_run(200, "push", MERGE) | {"head_branch": "main"}
     pushes = {"workflow_runs": [tag, main]}
     api.routes[("GET", f"{R}/actions/workflows/ci.yml/runs?event=push*")] = pushes
