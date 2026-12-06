@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-06
+
+### Fixed
+
+- `sdlc release` with an `[openbao]` hosts file no longer stops at "the image named a credential sdlc does not know: openbao". The launcher's list of credentials it will mount now includes `openbao`, the key the image already asks for, and a test runs the launcher's own check against every name the image knows so the two cannot drift apart again (a2423).
+
 ## [0.32.0] - 2026-12-06
 
 ### Security
