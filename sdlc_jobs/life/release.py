@@ -7,8 +7,9 @@ when it is, so running the command again is how it resumes.
 
     identify   origin's URL, parsed strictly, confirmed by GET /repos
     preflight  the default branch at origin's head, a non-empty Unreleased or a
-               changelog.d fragment, a version newer than the newest tag, and
-               `_bump.release_edits`' refusal seen here before anything is
+               changelog.d fragment, a version newer than the newest tag,
+               `_bump.release_edits`' refusal, and the constitution's R4 on the
+               CHANGELOG the release would write, seen here before anything is
                dispatched
     lease      the Desk's release lease, the one its own cuts take
     dispatch   ci.yml with version, item and includes; the one run it started
@@ -27,7 +28,8 @@ Nothing passes from one step to the next but the forge. The version is the
 same in every step because it is worked out the same way: `--version`; else
 the release PR `--resume` names; else the Conventional Commits from the newest
 vX.Y.Z tag behind this clone's HEAD to HEAD, which a tag made on the release's
-own merge commit is never behind.
+own merge commit is never behind, raised to what the pending notes ask: MAJOR
+for a Removed entry or one marked BREAKING (R4), MINOR for an Added one.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from sdlc_jobs import _bump, _prs
+from sdlc_jobs import _bump, _prs, constitution
 from sdlc_jobs._core import (
     FLEET_PUBLIC_KEY,
     ITEM,
@@ -81,6 +83,8 @@ _TAG = re.compile(rf"v({SEMVER.pattern})")
 # A Conventional Commit subject: type, optional scope, optional `!`, colon.
 _SUBJECT = re.compile(r"(?P<type>[A-Za-z]+)(?:\([^)]*\))?(?P<bang>!)?:\s")
 _BREAKING = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
+# A release note that marks itself breaking, as a commit's footer does.
+_BREAKING_NOTE = re.compile(r"\bBREAKING\b")
 # What a commit asks of the version, least to most.
 _PATCH, _FEATURE, _BREAKS = 0, 1, 2
 SKOPEO_SECONDS = 120
@@ -261,14 +265,13 @@ def tags(api: Api, repo: str) -> list[str]:
     return sorted(set(found), key=triple, reverse=True)
 
 
-def bump(version: str, messages: Sequence[str]) -> str:
+def bump(version: str, messages: Sequence[str], level: int = _PATCH) -> str:
     """The next version after `version` for these commit messages (constitution R1).
 
     A breaking change bumps MAJOR, or MINOR before 1.0.0; a feat bumps MINOR;
-    anything else PATCH.
+    anything else PATCH. `level` is the least the release notes already ask.
     """
     major, minor, patch = triple(version)
-    level = _PATCH
     for message in messages:
         m = _SUBJECT.match(message)
         if (m and m["bang"]) or _BREAKING.search(message):
@@ -292,6 +295,36 @@ def behind_head(api: Api, repo: str, head: str) -> tuple[str, list[str]] | None:
     return None
 
 
+def noted(sections: Mapping[str, Sequence[str]]) -> int:
+    """What the pending release notes ask of the version (constitution R4).
+
+    A Removed entry, or one marked BREAKING, breaks; an Added entry is a feature.
+    """
+    if sections.get("Removed") or any(
+        _BREAKING_NOTE.search(e) for entries in sections.values() for e in entries
+    ):
+        return _BREAKS
+    return _FEATURE if sections.get("Added") else _PATCH
+
+
+def notes_at_head() -> dict[str, list[str]]:
+    """The entries the release would ship, read from this clone's HEAD."""
+    paths = (git("ls-tree", "--name-only", "HEAD", f"{_bump.FRAGMENTS}/") or "").splitlines()
+    try:
+        return _bump.pending(lambda path: git("show", f"HEAD:{path}"), paths)
+    except _bump.ReleaseError as err:
+        raise RefusedError(f"the release commit cannot be made: {err}") from err
+
+
+def r4(changelog: str) -> list[str]:
+    """The constitution's R4 findings on `changelog`, by its own check, not a copy of it."""
+    report = constitution.Report()
+    with tempfile.TemporaryDirectory() as root:
+        (Path(root) / _bump._CHANGELOG).write_text(changelog)
+        constitution.check_release(Path(root), report)
+    return report.findings
+
+
 def derived(api: Api, repo: str, head: str) -> str:
     since = behind_head(api, repo, head)
     if since is None:
@@ -302,7 +335,7 @@ def derived(api: Api, repo: str, head: str) -> str:
     base, messages = since
     if not messages:
         raise RefusedError(f"nothing has landed since v{base}: there is nothing to release")
-    return bump(base, messages)
+    return bump(base, messages, noted(notes_at_head()))
 
 
 def release_pull(api: Api, repo: str, number: int) -> dict[str, Any]:
@@ -625,6 +658,18 @@ def step_preflight(run: Run) -> None:
         edits = _bump.release_edits(read, rel.version, today(), paths)
     except _bump.ReleaseError as err:
         raise RefusedError(f"the release commit cannot be made: {err}") from err
+    log = read(_bump._CHANGELOG) or ""
+    findings = r4(edits.get(_bump._CHANGELOG) or log)
+    if findings:
+        before = _bump.released(log)
+        asks = noted(_bump.pending(read, paths))
+        breaking = bump(before, [], _BREAKS) if before and asks == _BREAKS else None
+        passes = (
+            f"; release {breaking} instead (--version {breaking})"
+            if breaking and triple(rel.version) < triple(breaking)
+            else ""
+        )
+        raise RefusedError(f"the constitution refuses {rel.version}: {'; '.join(findings)}{passes}")
     run.say(f"{rel.version} moves {', '.join(sorted(edits)) or 'nothing'}")
 
 
@@ -927,7 +972,10 @@ STEPS = [
 
 def parser() -> argparse.ArgumentParser:
     p = _runner.parser(COMMAND, STEPS)
-    p.add_argument("--version", help="X.Y.Z (default: derived from the Conventional Commits)")
+    p.add_argument(
+        "--version",
+        help="X.Y.Z (default: derived from the Conventional Commits and the pending notes)",
+    )
     p.add_argument("--item", help="the work item this release is filed under, aN")
     p.add_argument("--includes", default="", help="the work items it ships, aX,aY")
     return p

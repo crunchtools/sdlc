@@ -261,6 +261,8 @@ def fake_git(knobs: dict[str, Any]) -> Callable[..., str | None]:
             return branch + "\n"
         if args[0] == "show":
             return texts.get(args[1].removeprefix("HEAD:"))
+        if args[:3] == ("ls-tree", "--name-only", "HEAD"):
+            return "".join(f"{p}\n" for p in sorted(texts) if p.startswith(args[3]))
         return None
 
     return git
@@ -359,6 +361,47 @@ def test_bump_breaking_below_one_is_minor() -> None:
     assert release.bump("0.3.1", ["fix: x\n\nBREAKING CHANGE: gone"]) == "0.4.0"
     assert release.bump("0.3.1", ["feat: x"]) == "0.4.0"
     assert release.bump("0.3.1", ["fix: x"]) == "0.3.2"
+
+
+def test_bump_never_below_what_the_notes_ask() -> None:
+    assert release.bump("1.2.3", ["fix: x"], release._BREAKS) == "2.0.0"
+    assert release.bump("1.2.3", ["fix: x"], release._FEATURE) == "1.3.0"
+    assert release.bump("0.3.1", ["fix: x"], release._BREAKS) == "0.4.0"
+    assert release.bump("1.2.3", ["feat!: x"], release._PATCH) == "2.0.0"
+
+
+def test_notes_ask_major_for_removed_or_breaking_and_minor_for_added() -> None:
+    assert release.noted({"Removed": ["- the --old flag"]}) == release._BREAKS
+    assert release.noted({"Changed": ["- **BREAKING**: config moved"]}) == release._BREAKS
+    assert release.noted({"Added": ["- a flag"], "Fixed": ["- x"]}) == release._FEATURE
+    assert release.noted({"Fixed": ["- x"], "Removed": []}) == release._PATCH
+
+
+def notes(*sections: str) -> dict[str, str]:
+    """FILES with these `### Section` entries under Unreleased."""
+    body = "".join(f"### {k}\n- {k.lower()} entry\n\n" for k in sections)
+    log = f"# Changelog\n\n## [Unreleased]\n\n{body}## [1.2.3] - 2026-01-01\n\n- old\n"
+    return {**FILES, "CHANGELOG.md": log}
+
+
+def test_derived_version_is_major_for_a_pending_removed_entry() -> None:
+    expect(drive(forge(), only="identify", files=notes("Fixed", "Removed")), 0, "demo 2.0.0")
+
+
+def test_derived_version_is_major_for_a_removed_fragment() -> None:
+    files = {**FILES, "changelog.d/a1.md": "Removed\nThe --old flag; use --new.\n"}
+    expect(drive(forge(), only="identify", files=files), 0, "demo 2.0.0")
+
+
+def test_derived_version_is_minor_for_a_pending_added_entry() -> None:
+    expect(drive(forge(), only="identify", files=notes("Added")), 0, "demo 1.3.0")
+
+
+def test_derived_version_is_minor_for_a_removal_before_one() -> None:
+    files = notes("Removed")
+    files["CHANGELOG.md"] = files["CHANGELOG.md"].replace("1.2.3", "0.3.1")
+    api = forge(tags={"v0.3.1": ("ahead", ["fix: x"])})
+    expect(drive(api, only="identify", files=files), 0, "demo 0.4.0")
 
 
 def test_derived_version_skips_a_tag_head_is_not_ahead_of() -> None:
@@ -468,6 +511,39 @@ def test_preflight_without_a_changelog() -> None:
     expect(
         drive(forge(), only="preflight", files={"pyproject.toml": PYPROJECT}), 1, "no CHANGELOG.md"
     )
+
+
+def test_preflight_refuses_a_minor_that_removes_before_dispatch() -> None:
+    api = forge()
+    text = expect(
+        drive(api, ["--version", "1.3.0"], files=notes("Removed")),
+        1,
+        "R4: 1.3.0 removes something but is not a breaking release after 1.2.3",
+        "release 2.0.0 instead",
+    )
+    assert "== lease" not in text and "== dispatch" not in text, text
+    assert api.st["posts"] == [], api.st["posts"]
+
+
+def test_preflight_passes_the_major_it_derives_for_a_removal() -> None:
+    expect(drive(forge(), only="preflight", files=notes("Removed")), 0, "2.0.0 moves CHANGELOG.md")
+
+
+def test_preflight_refuses_a_removed_fragment_on_a_minor() -> None:
+    files = {**FILES, "changelog.d/a1.md": "Removed\nThe --old flag; use --new.\n"}
+    expect(
+        drive(forge(), ["--version", "1.3.0"], only="preflight", files=files),
+        1,
+        "R4:",
+        "--version 2.0.0",
+    )
+
+
+def test_preflight_refuses_an_unending_deprecation_without_a_version_to_try() -> None:
+    files = {**FILES}
+    files["CHANGELOG.md"] = CHANGELOG.replace("### Fixed\n- x", "### Deprecated\n- the --old flag")
+    text = expect(drive(forge(), only="preflight", files=files), 1, "R4: deprecation names no")
+    assert "instead" not in text, text
 
 
 def test_agent_without_an_item_is_refused() -> None:
