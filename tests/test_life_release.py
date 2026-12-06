@@ -105,7 +105,7 @@ def forge(**knobs: Any) -> Forge:
     checks: the release PR head's check-runs; spawn: runs a dispatch starts; late: subjects
     on main that the release PR lacks; merge_status: the PUT merge's refusal, if any;
     conclusion: how the dispatch's run ends; who, committer, seal: the release PR head's
-    author, committer and signature verification.
+    author, committer and signature verification; parent_on: how its parent compares to main.
     """
     tags = knobs.get("tags")
     pulls = knobs.get("pulls")
@@ -207,6 +207,7 @@ def forge(**knobs: Any) -> Forge:
         ("GET", f"{R}/actions/runs/200"): {"status": "completed", "conclusion": "success"},
         ("GET", f"{R}/git/ref/tags/v1.2.4"): tag_ref,
         ("GET", f"{R}/releases/tags/v1.2.4"): {"tag_name": "v1.2.4"},
+        ("GET", f"{R}/compare/main...{PARENT}"): {"status": knobs.get("parent_on", "identical")},
         ("GET", f"{R}/compare/main...{PR_HEAD}"): {"status": "diverged" if late else "ahead"},
         ("GET", f"{R}/compare/{PR_HEAD}...main"): {
             "status": "behind",
@@ -966,6 +967,20 @@ def test_head_without_a_valid_signature_is_refused() -> None:
                 api = forge(pulls=[pull()], committer=committer, seal=seal)
                 expect(drive(api, only=step), 1, "no valid signature")
                 assert not api.made("PUT")
+
+
+def test_cut_on_a_commit_off_main_is_refused() -> None:
+    # An exact cut on an unreviewed commit would squash that commit into the release.
+    for status in ("ahead", "diverged"):
+        for step in ("pr", "merged"):
+            api = forge(pulls=[pull()], committer="web-flow", parent_on=status)
+            expect(drive(api, only=step), 1, f"sits on {PARENT[:12]}", "not on main")
+            assert not api.made("PUT")
+
+
+def test_cut_on_a_parent_main_has_moved_past_passes_the_cut_check() -> None:
+    # main moving after the cut is `moved`'s refusal, with its own message.
+    expect(drive(forge(pulls=[pull()], parent_on="behind"), only="pr"), 0, "passed on")
 
 
 def test_head_that_is_not_exactly_the_cut_is_refused() -> None:

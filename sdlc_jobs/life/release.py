@@ -811,9 +811,17 @@ def the_apps_cut(rel: Release, head: str) -> None:
             f"({seal.get('reason') or 'unsigned'}), so it is not provably the App's"
         )
     # _prs prints its own "gates:" line saying why; it stays on the output as it is.
-    if _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version) is None:
+    parent = _prs.release_of(ForgeTools(rel.api), {}, rel.repo, head, rel.version)
+    if parent is None:
         raise RefusedError(
             f"the release PR is not exactly the App's cut of {rel.version}; the line above says why"
+        )
+    # Who made the commit is only as good as its email; what it holds is not. The
+    # cut must sit on reviewed code, so its parent is on the default branch already.
+    on = rel.api.request("GET", f"/repos/{rel.repo}/compare/{rel.default}...{parent}") or {}
+    if on.get("status") not in ("identical", "behind"):
+        raise RefusedError(
+            f"the release PR's cut sits on {parent[:12]}, which is not on {rel.default}"
         )
 
 
