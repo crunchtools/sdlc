@@ -6,8 +6,9 @@ handed the openbao key only when OpenBao mints github and never the deploy key,
 that the host is asked for the repo alone (its forced command does the rest),
 that `release.connect` asks the OpenBao host for the clone's own repo and never
 reads a github file, that the token is minted once per step and revoked at its
-end, and that a host that mints nothing is a 2 naming its own last line and
-never its stdout. The host is a fake shell; nothing reaches ssh or the network.
+end, that a host that mints nothing is a 2 naming its own last line and never
+its stdout, and that bin/sdlc's own check knows every credential the image may
+name. The host is a fake shell; nothing reaches ssh or the network.
 
 Run: tests/test_openbao.py   (needs python3 only)
 """
@@ -268,6 +269,25 @@ def test_connect_mints_for_origins_repo_and_reads_no_github_file() -> None:
         release._hosts.load, release.origin_repo, release._openbao.mint = saved
     assert asked == ["crunchtools/demo"]
     assert vars(api)["_token"] == TOKEN
+
+
+def launcher_names_ok(names: str) -> int:
+    """bin/sdlc's own life_names_ok, lifted out of the launcher and run by sh."""
+    text = (Path(__file__).resolve().parent.parent / "bin" / "sdlc").read_text()
+    start = text.index("life_names_ok() {")
+    body = text[start : text.index("\n}\n", start) + 3]
+    return subprocess.run(
+        ["sh", "-c", body + 'life_names_ok "$1"', "sh", names], check=False
+    ).returncode
+
+
+def test_the_launcher_knows_every_credential_the_image_names() -> None:
+    # The image's life-mounts names openbao; a launcher that does not know it
+    # refuses every release before a step runs.
+    for name in _hosts.SECRET_NAMES:
+        assert launcher_names_ok(name) == 0, name
+    assert launcher_names_ok(",".join(_hosts.SECRET_NAMES)) == 0
+    assert launcher_names_ok("github,vault") == 1
 
 
 def main() -> int:
