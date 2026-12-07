@@ -300,6 +300,7 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
         "today": lambda: "2026-12-04",
         "now": lambda: NOW,
         "images": lambda _root, _repo: knobs.get("imgs") or [],
+        "RETRY": release.Retry(sleep=sleep),
     }
     saved = {name: getattr(release, name) for name in fakes}
     saved_load = release._hosts.load
