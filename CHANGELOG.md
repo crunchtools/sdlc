@@ -6,6 +6,16 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.3] - 2026-12-07
+
+### Changed
+
+- A pull request now test-builds an extra image only when its own files changed: its Containerfile, its context directory, or, when its context is the whole repo, the files its Containerfile copies in. A trentina pull request that leaves the OpenCV build alone no longer spends eight minutes compiling it. Releases still build every image.
+
+### Fixed
+
+- `sdlc deploy` and the image job's parent check verify quay.io/crunchtools/sdlc against sdlc's own key, as `sdlc release` already does, instead of wrongly refusing it for lacking the fleet key.
+
 ## [0.33.2] - 2026-12-07
 
 ### Fixed
