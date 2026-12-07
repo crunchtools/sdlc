@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.4] - 2026-12-07
+
+### Fixed
+
+- Every scheduled CI run now audits Python dependencies, not just the weekly one, which GitHub often drops; a vulnerable dependency on the default branch now fails that run after the alert issue is kept, so the default branch shows red instead of green while pull requests fail on what it carries.
+
 ## [0.33.3] - 2026-12-07
 
 ### Changed
