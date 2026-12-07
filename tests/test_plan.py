@@ -1356,6 +1356,18 @@ check(
     msg is not None and "KEY=VALUE" in msg,
     str(msg),
 )
+msg = cannot_run(
+    lambda: container_plan(
+        "ci",
+        IMG_TOML.replace('build-args = "A=1\\nB=two words"', "build-args = [1]"),
+        files=IMG_FILES,
+    )
+)
+check(
+    "build-args that is not a string is refused",
+    msg is not None and "must be a string of KEY=VALUE lines" in msg,
+    str(msg),
+)
 
 
 # ------------------------------------------------------- image reference injection
