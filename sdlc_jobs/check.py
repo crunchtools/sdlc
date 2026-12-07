@@ -18,7 +18,7 @@ It does four things, in this order, because a failed check still prints its plan
 3. Scan for code scanning on a default-branch push and the weekly run: `sdlc sarif`
    reruns CodeQL and semgrep with an output directory mounted, and this job uploads
    what they wrote (see `scan`).
-4. The weekly run also audits dependencies and keeps the schedule alive.
+4. Every scheduled run audits dependencies, and the weekly one keeps the schedule alive.
 
 One build per release: the plan says `image` on the release merge, and on the weekly
 or parent rebuild only when a release tagged the commit being rebuilt, so unreleased
@@ -670,11 +670,16 @@ def make_plan(
         out["image"] = has_image and out["release"] is not None
     elif out["weekly"]:
         out["image"] = has_image and released_here(tools, env, root)
-        step("weekly: audit and keepalive")
-        out["audit"] = audit(tools, env, root)
+        step("weekly: keepalive")
         api(tools, env, "PUT", f"/repos/{repo}/actions/workflows/ci.yml/enable")
     elif cron == POLL and has_image:
         out["image"] = released_here(tools, env, root) and parent_moved(tools, root, repo)
+    # Every scheduled run audits, not the weekly one alone: GitHub drops scheduled
+    # runs under load, and a dropped Monday left master unaudited for a week or more
+    # while each Dependabot PR's own audit went red on what master carried (a2481).
+    if cron in (WEEKLY, POLL):
+        step("scheduled: dependency audit")
+        out["audit"] = audit(tools, env, root)
     out["assets"] = bool(out["release"]) and "assets" in tool_sdlc(root)
     # A clean report goes to `write` too: it is what closes the alert issue.
     out["write"] = bool(out["release"]) or out["audit"] is not None
@@ -1082,7 +1087,7 @@ def release_plan(tools: Tools, env: Mapping[str, str], root: Path, repo: str) ->
 
 
 def audit(tools: Tools, env: Mapping[str, str], root: Path) -> dict | None:
-    """The weekly dependency audit: pip-audit's JSON report, from the image's own gate.
+    """The scheduled dependency audit: pip-audit's JSON report, from the image's own gate.
 
     `write` hands it to sdlc's `_audit_alert`, which opens, rewrites or
     closes the one alert issue, so a clean report is handed on as well. None when

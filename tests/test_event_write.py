@@ -945,6 +945,16 @@ check(
 mock_audit.return_value = 1
 check("schedule: audit_issue's exit passes through", rig.route("schedule", {}, sched_env) == 1)
 mock_audit.return_value = 0
+vulnerable = {
+    "dependencies": [{"name": "filelock", "version": "4.2.9", "vulns": [{"id": "GHSA-x"}]}]
+}
+mock_audit.reset_mock()
+code = rig.route("schedule", {}, {**sched_env, "SDLC_CHECK": json.dumps({"audit": vulnerable})})
+check(
+    "schedule: a vulnerable dependency fails the run once the alert is kept",
+    code == 1 and mock_audit.call_count == 1,
+)
+mock_audit.return_value = 0
 mock_audit.reset_mock()
 rig = Rig()
 rig.route("schedule", {}, {**sched_env, "SDLC_CHECK": json.dumps({"audit": {}})})
