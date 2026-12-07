@@ -12,7 +12,8 @@ that step needs, and revoked after it:
   push                 on a merge `check` planned as a release, once `image`
                        and `boot` passed: verifies it from the API, tags it,
                        publishes the GitHub Release
-  schedule             when `check` planned it: keeps the audit alert issue
+  schedule             when `check` planned it: keeps the audit alert issue,
+                       and fails while a dependency is vulnerable
 
 A dispatch carrying DIGEST is sdlc's rollback. `write` has nothing to do
 there and exits before it reads anything else: a rollback must never open a
@@ -380,13 +381,29 @@ class Job:
         return code
 
     def audit(self, report: Mapping[str, Any]) -> int:
-        """The weekly audit `check` planned: keep the one alert issue in step with the scan."""
+        """The audit `check` planned: keep the one alert issue in step with the scan.
+
+        A vulnerable dependency then fails the run, so master goes red where it
+        carries one, as a pull request's own audit does, rather than staying green
+        while the alert issue is the only sign (a2481).
+        """
         run_url = (
             f"{self.env.get('GITHUB_SERVER_URL', 'https://github.com')}/{self.repo}"
             f"/actions/runs/{self.env.get('GITHUB_RUN_ID', '')}"
         )
         with self.mint(AUDIT) as token:
-            return _release.audit_issue(self.site, report, token, run_url)
+            code = _release.audit_issue(self.site, report, token, run_url)
+        if code != OK:
+            return code
+        found = sorted(
+            f"{dep.get('name')} {dep.get('version')}"
+            for dep in report.get("dependencies", [])
+            if dep.get("vulns")
+        )
+        if found:
+            print(f"::error::{self.repo}: vulnerable on the default branch: {', '.join(found)}")
+            return FOUND
+        return OK
 
     # -- shared ------------------------------------------------------------------------------
 

@@ -703,6 +703,16 @@ def test_weekly() -> None:
     assert not gated(t)
 
 
+def test_poll_audits() -> None:
+    """The 6-hourly run audits too: the weekly one alone is lost when GitHub drops it."""
+    t = FakeTools()
+    t.audit_rc = 1
+    rc, plan = go("schedule", t, files=PYPI, cron=check.POLL)
+    assert rc == 0 and plan["weekly"] is False and plan["write"] is True
+    assert plan["audit"]["dependencies"][0]["vulns"][0]["id"] == "CVE-1"
+    assert not any(c[0] == "PUT" for c in t.calls), "the keepalive stays weekly"
+
+
 def test_weekly_audit_found() -> None:
     t = FakeTools()
     t.audit_rc = 1
