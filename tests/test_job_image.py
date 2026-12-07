@@ -101,6 +101,8 @@ def plan_text(*, bootc: bool = False) -> str:
 
 
 class FakeTools(Tools):
+    signer: str | None = None  # the key a quay parent verifies with; None, any key
+
     def __init__(self) -> None:
         self.argvs: list[list[str]] = []
         self.envs: list[dict[str, str]] = []
@@ -172,7 +174,7 @@ class FakeTools(Tools):
         if argv[0] == "skopeo":
             return self.skopeo(argv)
         if argv[0] == "cosign":
-            return cp(self.verify_rc)
+            return self.cosign(argv)
         if argv[0] == "git":  # rev-parse names the tree, ls-remote the release tags
             return cp(0, TREE + "\n" if argv[1] == "rev-parse" else self.tags)
         if argv[:2] == ["sdlc", "plan"]:
@@ -187,6 +189,13 @@ class FakeTools(Tools):
             return cp(self.lint_rc if argv[1:] == ["containerfile-lint"] else 0)
         assert argv[:3] == ["podman", "--remote", "--url"], argv
         return self.podman(argv[4:], cwd or ".")
+
+    def cosign(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        """verify_rc, or a 1 when `signer` is set and the --key given is not it."""
+        if "--key" in argv and self.signer is not None:
+            key = Path(argv[argv.index("--key") + 1]).read_text()
+            return cp(self.verify_rc if key == self.signer else 1)
+        return cp(self.verify_rc)
 
     def converse(
         self,
@@ -478,6 +487,31 @@ def test_crunchtools_parent_verified() -> None:
     pinned = f"quay.io/crunchtools/ubi10-core@{PARENT}"
     assert verify[-1] == pinned and "--insecure-ignore-tlog" in verify
     assert verify[verify.index("-a") + 1] == "repo=crunchtools/ubi10-core"
+
+
+def test_sdlc_parent_verified_against_sdlc_key() -> None:
+    # quay.io/crunchtools/sdlc is signed by sdlc's own key (scripts/self.sh), never the fleet's.
+    sdlc_parent = f"FROM {_core.SDLC_IMAGE}:latest\nRUN true\n"
+    t = FakeTools()
+    t.signer = _core.SDLC_PUBLIC_KEY
+    assert go(t, sdlc_parent)[0] == 0, t.log
+    verify = next(a for a in t.argvs if a[:2] == ["cosign", "verify"])
+    assert verify[-1] == f"{_core.SDLC_IMAGE}@{PARENT}"
+    assert verify[verify.index("-a") + 1] == "repo=crunchtools/sdlc"
+    t = FakeTools()
+    t.signer = _core.FLEET_PUBLIC_KEY
+    assert "cosign verify" in refused(t, sdlc_parent)
+    assert not t.built()
+
+
+def test_crunchtools_parent_never_takes_sdlc_key() -> None:
+    t = FakeTools()
+    t.signer = _core.SDLC_PUBLIC_KEY
+    assert "cosign verify" in refused(t, QUAY_PARENT)
+    assert not t.built()
+    t = FakeTools()
+    t.signer = _core.FLEET_PUBLIC_KEY
+    assert go(t, QUAY_PARENT)[0] == 0, t.log
 
 
 def test_a_local_release_build_overrides_its_parents_run_and_earns_provenance() -> None:

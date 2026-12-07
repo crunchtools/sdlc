@@ -89,11 +89,11 @@ from tempfile import TemporaryDirectory
 
 from sdlc_jobs._core import (
     DIGEST,
-    FLEET_PUBLIC_KEY,
     SEMVER,
     CannotRunError,
     Response,
     Tools,
+    release_key,
     tool_sdlc,
 )
 from sdlc_jobs.life import _hosts, _nagios, _remote
@@ -339,16 +339,17 @@ def platforms(reg: Registry, art: Artifact) -> set[str]:
 
 
 def verify(reg: Registry, art: Artifact, labels: Mapping[str, str]) -> None:
-    """The digest is the release's: labelled with the tag's commit, signed by the fleet key."""
+    """The digest is the release's: labelled with the tag's commit, signed by its release key."""
     revision = labels.get(REVISION, "")
     if revision != art.commit:
         raise RefusedError(
             f"{art.image}:{art.version} is labelled revision {revision or 'none'}, "
             f"and v{art.version} tags {art.commit}: it is not that release's image"
         )
+    pem, whose = release_key(art.image)
     with TemporaryDirectory() as key_dir:
-        key = Path(key_dir) / "fleet.pub"
-        key.write_text(FLEET_PUBLIC_KEY)
+        key = Path(key_dir) / "release.pub"
+        key.write_text(pem)
         proc = reg.run(
             [
                 "cosign",
@@ -368,8 +369,8 @@ def verify(reg: Registry, art: Artifact, labels: Mapping[str, str]) -> None:
         re.IGNORECASE,
     ):
         raise RefusedError(
-            f"{art.image}@{art.digest} is not signed by the fleet's release key: only a "
-            f"digest `promote` signed is ever deployed"
+            f"{art.image}@{art.digest} does not verify against {whose}: only a signed "
+            f"release digest is ever deployed"
         )
     raise CannotRunError(f"cosign could not verify {art.image}@{art.digest}: {err[-400:]}")
 

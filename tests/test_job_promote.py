@@ -27,9 +27,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _core, _disk, promote
-from sdlc_jobs._core import CannotRunError, Response, Tools
+from sdlc_jobs._core import FLEET_PUBLIC_KEY, CannotRunError, Response, Tools
 from sdlc_jobs._github import APP_LOGIN
-from sdlc_jobs.image import FLEET_PUBLIC_KEY
 
 REPO = "crunchtools/demo"
 REF = "quay.io/crunchtools/demo"

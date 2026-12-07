@@ -59,7 +59,6 @@ from sdlc_jobs._core import (
     BOOT_JOB,
     CLEAN,
     DIGEST,
-    FLEET_PUBLIC_KEY,
     FOUND,
     FROM_AS_WORDS,
     NNP,
@@ -86,6 +85,7 @@ from sdlc_jobs._core import (
     plain_text,
     plan,
     podman,
+    release_key,
     release_tags_here,
     set_output,
     show,
@@ -763,8 +763,8 @@ def verify_parent(job: Job, parent: Parent) -> None:
         cannot(f"{image} resolved to {digest!r}, not a sha256 digest")
     pinned = f"{name}@{digest}"
     if host == QUAY and path.startswith(f"{ORG}/") and path.count("/") == 1:
-        key = job.scratch / "fleet.pub"
-        key.write_text(FLEET_PUBLIC_KEY)
+        key = job.scratch / "release.pub"
+        key.write_text(release_key(name)[0])
         argv = ["cosign", "verify", "--insecure-ignore-tlog", "--key", str(key)]
         # Signed by the repo that publishes it: its own, or the one EXTRA_IMAGES names.
         job.must([*argv, "-a", f"repo={image_owner(path)}", pinned])
