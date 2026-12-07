@@ -55,6 +55,13 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5TlIf0f5VMBaCLJGtmh9fL3C/xYM
 nHVNg0KnBqqs/x+WThX8zEKaGmiZ2SM5336mPfJKZl68/lXBnoWlU0E9Tg==
 -----END PUBLIC KEY-----
 """
+# sdlc's own key, public half: what scripts/self.sh signs quay.io/crunchtools/sdlc with,
+# never the fleet's. boot/keys/sdlc.pub byte for byte, as bin/sdlc-bootstrap inlines it.
+SDLC_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIGts5za2uZSNyzQshbiqzKvyj0m0
+aZrLhD5a78Iqn3JzcWT/Oqz0QDLHy40QgB9J4tn9Nj5LlTPBxng0j4NL+w==
+-----END PUBLIC KEY-----
+"""
 
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # A release dispatch's optional `item`: a work-item id (aN) its PR carries as text.

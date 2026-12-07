@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fake_github import FakeGitHub
 
-from sdlc_jobs._core import CannotRunError
+from sdlc_jobs._core import FLEET_PUBLIC_KEY, CannotRunError
 from sdlc_jobs._github import ApiError, GitHub, persist
 from sdlc_jobs._retry import Retry, transient_status
 from sdlc_jobs.life import release
@@ -239,19 +239,30 @@ def test_verify_on_a_network_error_is_retried() -> None:
         (1, "", "Error: GET https://quay.io/v2/o/r/manifests/sha256-x.sig: 502 Bad Gateway"),
         (0, "", ""),
     )
-    assert quiet(lambda: with_tools(run, lambda: release.signed("quay.io/o/r@sha256:x"))) is True
+    assert (
+        quiet(
+            lambda: with_tools(
+                run, lambda: release.signed("quay.io/o/r@sha256:x", FLEET_PUBLIC_KEY)
+            )
+        )
+        is True
+    )
     assert len(ran) == TWICE
 
 
 def test_unsigned_is_refused_at_once() -> None:
     run, ran = tools((1, "", "Error: no matching signatures: invalid signature"))
-    assert with_tools(run, lambda: release.signed("quay.io/o/r@sha256:x")) is False
+    assert (
+        with_tools(run, lambda: release.signed("quay.io/o/r@sha256:x", FLEET_PUBLIC_KEY)) is False
+    )
     assert len(ran) == 1
 
 
 def test_verify_spent_is_a_2_not_unsigned() -> None:
     run, ran = tools(*[(1, "", "dial tcp: i/o timeout")] * TRIES)
-    err = raised(lambda: with_tools(run, lambda: release.signed("quay.io/o/r@sha256:x")))
+    err = raised(
+        lambda: with_tools(run, lambda: release.signed("quay.io/o/r@sha256:x", FLEET_PUBLIC_KEY))
+    )
     assert isinstance(err, CannotRunError) and "network failure" in str(err) and "safe" in str(err)
     assert len(ran) == TRIES
 

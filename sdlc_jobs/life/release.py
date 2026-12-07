@@ -52,6 +52,7 @@ from sdlc_jobs import _bump, _prs, constitution
 from sdlc_jobs._core import (
     FLEET_PUBLIC_KEY,
     ITEM,
+    SDLC_PUBLIC_KEY,
     SEMVER,
     CannotRunError,
     Response,
@@ -68,6 +69,8 @@ COMMAND = "release"
 WORKFLOW = "ci.yml"
 BRANCH = "ashigaru/release-"
 REPO_ROOT = Path("/repo")
+# The one image sdlc's own key signs (scripts/self.sh); every other image is the fleet key's.
+SDLC_IMAGE = "quay.io/crunchtools/sdlc"
 # A check passes as the Desk's cuts judge it (ashigaru automerge.PASSING).
 PASSING = ("success", "skipped", "neutral")
 # A label that leaves a release PR to a person (ashigaru automerge.FLAGS).
@@ -183,15 +186,15 @@ def digest_of(ref: str) -> str | None:
     raise CannotRunError(f"skopeo could not read {ref}: {proc.stderr.strip()[:300]}")
 
 
-def signed(ref: str) -> bool:
-    """Does `ref` (by digest) carry the fleet key's signature, as promote verifies it?
+def signed(ref: str, key: str) -> bool:
+    """Does `ref` (by digest) carry `key`'s signature, as promote verifies it?
 
     A verify that could not reach the registry is not an unsigned image: it is
     tried again, and spent it is a 2, never a refusal.
     """
     with tempfile.TemporaryDirectory() as scratch:
-        pub = Path(scratch) / "fleet.pub"
-        pub.write_text(FLEET_PUBLIC_KEY)
+        pub = Path(scratch) / "key.pub"
+        pub.write_text(key)
         argv = ["cosign", "verify", "--insecure-ignore-tlog", "--key", str(pub), ref]
         proc = tool(argv, COSIGN_SECONDS)
     return proc.returncode == 0
@@ -1019,8 +1022,13 @@ def published(ref: str, version: str) -> str:
         raise RefusedError(f"{ref}:{version} was never pushed")
     if latest != exact:
         raise RefusedError(f"{ref}:latest is {latest}, not {version}'s {exact}")
-    if not signed(f"{ref}@{exact}"):
-        raise RefusedError(f"{ref}@{exact} does not verify against the fleet key")
+    key, whose = (
+        (SDLC_PUBLIC_KEY, "sdlc's key")
+        if ref == SDLC_IMAGE
+        else (FLEET_PUBLIC_KEY, "the fleet key")
+    )
+    if not signed(f"{ref}@{exact}", key):
+        raise RefusedError(f"{ref}@{exact} does not verify against {whose}")
     return exact
 
 
