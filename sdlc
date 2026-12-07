@@ -1399,13 +1399,19 @@ def check_container_build_images(cfg: dict, name: str, s: dict) -> list[tuple[st
     trentina-opencv). Each is built here as the image job builds it: its own
     containerfile, context and build-args, at localhost/<name>:sdlc. One that needs
     a secret (SECRET_BUILDS) is left to the image job, and says so on stderr,
-    because stdout is the plan. No entries plan nothing.
+    because stdout is the plan. So is one SDLC_SKIP_IMAGES names: check's job sets
+    it on a pull request that changed none of that image's inputs. No entries plan
+    nothing.
     """
     steps = []
+    unchanged = {s.strip() for s in os.environ.get("SDLC_SKIP_IMAGES", "").split(",")}
     for entry in image_entries():
         image = entry.get("name")
         if any(entry.get(key) for key in SECRET_BUILDS):
             print(f"{name}: {image} builds with a secret; the image job builds it", file=sys.stderr)
+            continue
+        if image in unchanged:
+            print(f"{name}: {image}'s inputs did not change; it builds at release", file=sys.stderr)
             continue
         cf = in_repo(name, "containerfile", entry.get("containerfile", "Containerfile"))
         context = in_repo(name, "context", entry.get("context", "."))
