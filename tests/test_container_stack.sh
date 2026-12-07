@@ -134,6 +134,31 @@ else
   tail -10 "$WORK/volume.out" | sed 's/^/       /'
 fi
 
+# An extra image's broken Containerfile fails the check that builds it, not the
+# release (a2449): container-build builds only the root one.
+fixture extras '["python3", "-m", "http.server", "8080"]'
+mkdir -p "$WORK/extras/extra"
+printf 'FROM quay.io/hummingbird/python:3.14\nRUN ["python3", "-c", "raise SystemExit(3)"]\n' \
+  > "$WORK/extras/extra/Containerfile"
+printf '[[tool.sdlc.images]]\nname = "extras-broken"\ncontainerfile = "extra/Containerfile"\ncontext = "extra"\n' \
+  >> "$WORK/extras/sdlc.toml"
+git -C "$WORK/extras" add -A
+git -C "$WORK/extras" -c user.email=t@t -c user.name=t commit -qm extras
+rc=0
+(cd "$WORK/extras" && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" container-build-images) > "$WORK/extras.out" 2>&1 || rc=$?
+# The build's own output is in the check's log, not on the console. Its RUN's
+# status is the proof; how podman quotes the step differs between versions.
+if [ "$rc" -eq 1 ] \
+   && cat "$WORK"/extras/.git/sdlc/logs-container-build-images/*.log 2> /dev/null \
+      | grep -q 'exit status 3'; then
+  ok "container-build-images fails on an extra image's broken Containerfile (exit 1)"
+else
+  bad "container-build-images on a broken extra image exited $rc, want 1 and its RUN's exit status 3"
+  tail -10 "$WORK/extras.out" | sed 's/^/       /'
+  cat "$WORK"/extras/.git/sdlc/logs-container-build-images/*.log 2> /dev/null | tail -10 | sed 's/^/       /'
+fi
+podman rmi -f localhost/extras-broken:sdlc > /dev/null 2>&1 || true
+
 printf '\n'
 [ "$FAILED" -eq 0 ] && { printf 'container stack PASSED\n'; exit 0; }
 printf 'container stack FAILED: %s check(s)\n' "$FAILED"; exit 1

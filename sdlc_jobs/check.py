@@ -107,7 +107,13 @@ EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 PLAN_LIMIT = 900_000
 RELEASE_REF = "ashigaru/release-"
 CHANGELOG = "CHANGELOG.md"
-CONTAINER_GATES = ("container-build", "container-smoke", "container-scan", "bootc-lint")
+CONTAINER_GATES = (
+    "container-build",
+    "container-build-images",
+    "container-smoke",
+    "container-scan",
+    "bootc-lint",
+)
 # The push verdict `sdlc ci` leaves out (its CI_EXCLUDES) that this job renders itself.
 # Gourmand reads the tree and needs no secret and no model, so after the cutover deleted
 # every repo's gourmand.yml this is where it runs (#177). Gatehouse, the other
@@ -925,8 +931,19 @@ def pr_gates(
     repo = env.get("GITHUB_REPOSITORY", "")
     if release_reused(tools, env, repo, event):
         return True, ()
-    extra = pr_build_paths(image_settings(root, repo))
+    extra = [*pr_build_paths(image_settings(root, repo)), *extra_contexts(root, repo)]
     return False, (() if touches_image(tools, env, repo, event, extra) else CONTAINER_GATES)
+
+
+def extra_contexts(root: Path, repo: str) -> list[re.Pattern[str]]:
+    """Each [[tool.sdlc.images]] entry's own build context, as a path pattern.
+
+    Its Containerfile is an IMAGE_INPUTS match already; what it copies in from a
+    context of its own (scripts/l2-model/) is an input too. A context of `.` is the
+    whole repo, which would build on every pull request, so it adds nothing here.
+    """
+    dirs = {Path(img.context).as_posix() for img in images(root, repo) if img.context}
+    return [re.compile(re.escape(d) + "/") for d in sorted(dirs - {"."})]
 
 
 def release_reused(

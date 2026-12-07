@@ -430,6 +430,41 @@ def test_pr_build_paths_add_to_the_image_inputs() -> None:
     assert not skipped(t), "a file renamed out of deps/ is a change to deps/"
 
 
+EXTRAS = {
+    **IMAGE,
+    "scripts/opencv/Containerfile": "FROM quay.io/ubi/ubi10:latest\n",
+    "scripts/model/Containerfile": "FROM scratch\n",
+    "scripts/model/export.json": "{}\n",
+    "sdlc.toml": (
+        '[[tool.sdlc.images]]\nname = "demo-opencv"\n'
+        'containerfile = "scripts/opencv/Containerfile"\n'
+        '[[tool.sdlc.images]]\nname = "demo-model"\n'
+        'containerfile = "scripts/model/Containerfile"\ncontext = "./scripts/model"\n'
+    ),
+}
+
+
+def test_pull_request_test_builds_the_extra_images_when_their_inputs_change() -> None:
+    """a2449: trentina 6.44.0's trentina-opencv Containerfile was first built at
+    release. A PR that changes an extra image's Containerfile, or a file in its own
+    context, runs container-build-images; one that changes neither leaves it to release."""
+    extras = {REPO: ("demo-opencv", "demo-model")}
+    with mock.patch.dict(_core.EXTRA_IMAGES, extras):
+        for changed, builds in (
+            ("scripts/opencv/Containerfile", True),
+            ("scripts/model/Containerfile", True),
+            ("scripts/model/export.json", True),
+            ("scripts/opencv/notes.md", False),
+            ("scripts/modelx/a.json", False),
+            ("src/app.py", False),
+        ):
+            t = FakeTools()
+            t.pr_files = [{"filename": "README.md"}, {"filename": changed}]
+            go("pull_request", t, files=EXTRAS, ref="refs/pull/1/merge")
+            assert ("container-build-images" not in skipped(t)) is builds, changed
+            assert (not skipped(t)) is builds, changed
+
+
 def test_pr_build_paths_must_be_globs_inside_the_repo() -> None:
     for toml in (
         'pr-build-paths = "deps/**"',
