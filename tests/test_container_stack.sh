@@ -146,14 +146,16 @@ git -C "$WORK/extras" add -A
 git -C "$WORK/extras" -c user.email=t@t -c user.name=t commit -qm extras
 rc=0
 (cd "$WORK/extras" && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" container-build-images) > "$WORK/extras.out" 2>&1 || rc=$?
-# The build's own output is in the check's log, not on the console.
+# The build's own output is in the check's log, not on the console. Its RUN's
+# status is the proof; how podman quotes the step differs between versions.
 if [ "$rc" -eq 1 ] \
    && cat "$WORK"/extras/.git/sdlc/logs-container-build-images/*.log 2> /dev/null \
-      | grep -q 'RUN python3 -c raise SystemExit(3)": exit status 3'; then
+      | grep -q 'exit status 3'; then
   ok "container-build-images fails on an extra image's broken Containerfile (exit 1)"
 else
-  bad "container-build-images on a broken extra image exited $rc, want 1"
+  bad "container-build-images on a broken extra image exited $rc, want 1 and its RUN's exit status 3"
   tail -10 "$WORK/extras.out" | sed 's/^/       /'
+  cat "$WORK"/extras/.git/sdlc/logs-container-build-images/*.log 2> /dev/null | tail -10 | sed 's/^/       /'
 fi
 podman rmi -f localhost/extras-broken:sdlc > /dev/null 2>&1 || true
 
