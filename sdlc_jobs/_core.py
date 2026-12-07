@@ -27,7 +27,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import IO, NoReturn, Protocol, TypedDict, Unpack
 
-from sdlc_jobs._github import OPENER
+# One CannotRunError for both import paths: _github's, which ApiError subclasses,
+# so an except or isinstance written against either catches every refusal to run.
+from sdlc_jobs._github import OPENER, CannotRunError
 from sdlc_jobs._tools import git_env
 
 CLEAN = 0
@@ -76,10 +78,6 @@ BUILD_ARG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\x00-\x1f]*")
 BUILD_VAR = re.compile(
     r"\$(?:\{(?P<braced>\w+)(?::?-(?P<default>[^}]*))?\}|(?P<bare>\w+))", re.ASCII
 )
-
-
-class CannotRunError(Exception):
-    """Anything that is not a verdict. `sdlc event` turns it into exit 2."""
 
 
 def cannot(msg: str) -> NoReturn:
