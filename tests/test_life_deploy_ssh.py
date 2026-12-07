@@ -661,7 +661,7 @@ def _mislabelled(w: World) -> None:
 
 REFUSALS: dict[str, tuple[Opts, Callable[[World], None], str]] = {
     "no deploy table": (Opts(pyproject=""), lambda _w: None, "declares no [tool.sdlc.deploy]"),
-    "unsigned": (Opts(), _unsigned, "not signed by the fleet's release key"),
+    "unsigned": (Opts(), _unsigned, "does not verify against the fleet key"),
     "revision mismatch": (Opts(), _mislabelled, "is not that release's image"),
     "robot's service": (Opts(registry=ROBOTS), lambda _w: None, "one deployer per service"),
     "carries the connection": (Opts(carries=(SERVICE,)), lambda _w: None, "carries this machine"),
