@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fake_github import FakeGitHub
 
-from sdlc_jobs import _bump, _prs
+from sdlc_jobs import _bump, _core, _prs
 from sdlc_jobs._github import APP_LOGIN, Api, ApiError
 from sdlc_jobs.life import _hosts, release
 
@@ -273,7 +273,7 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
     """Run the release's steps (or the one `only`) against the fakes; (exit code, output).
 
     knobs: only, origin, branch, head, files, env, desk_url, desk (a fake_desk), digests,
-    is_signed, imgs.
+    is_signed, signer (the one key that verifies), imgs.
     """
     argv = [] if argv is None else argv
     only = knobs.get("only")
@@ -294,7 +294,9 @@ def drive(api: FakeGitHub, argv: list[str] | None = None, **knobs: Any) -> tuple
         "git": fake_git(knobs),
         "desk": desk,
         "digest_of": lambda ref: seen.get(ref, DIGEST),
-        "signed": lambda _ref: knobs.get("is_signed", True),
+        "signed": lambda _ref, key: (
+            knobs.get("is_signed", True) and key == knobs.get("signer", key)
+        ),
         "ENV": knobs.get("env") or {},
         "TIMER": (lambda: now[0], sleep),
         "today": lambda: "2026-12-04",
@@ -1007,6 +1009,30 @@ def test_image_unsigned() -> None:
         1,
         "does not verify against the fleet key",
     )
+
+
+def test_image_sdlc_verifies_against_sdlc_key() -> None:
+    # quay.io/crunchtools/sdlc is signed by sdlc's own key (scripts/self.sh), never the fleet's.
+    ref = release.SDLC_IMAGE
+    expect(image(landed(), imgs=[Img(ref)], signer=_core.SDLC_PUBLIC_KEY), 0, "signed")
+    expect(
+        image(landed(), imgs=[Img(ref)], signer=_core.FLEET_PUBLIC_KEY),
+        1,
+        "does not verify against sdlc's key",
+    )
+
+
+def test_image_other_repo_never_takes_sdlc_key() -> None:
+    expect(
+        image(landed(), imgs=[Img("quay.io/crunchtools/demo")], signer=_core.SDLC_PUBLIC_KEY),
+        1,
+        "does not verify against the fleet key",
+    )
+
+
+def test_sdlc_key_is_boot_keys() -> None:
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "boot/keys/sdlc.pub").read_text() == _core.SDLC_PUBLIC_KEY
 
 
 def test_image_repo_with_no_images_has_a_null_digest() -> None:
