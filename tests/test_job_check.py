@@ -465,6 +465,80 @@ def test_pull_request_test_builds_the_extra_images_when_their_inputs_change() ->
             assert (not skipped(t)) is builds, changed
 
 
+def unchanged(t: FakeTools) -> set[str]:
+    return set(t.launched[0][1].get("SDLC_SKIP_IMAGES", "").split(",")) - {""}
+
+
+# trentina's shape: an extra image whose context is the whole repo, built from what
+# its Containerfile copies in.
+OPENCV_CF = (
+    "FROM quay.io/hummingbird/python:3.14-builder AS build\n"
+    "COPY container/build-requirements.txt /tmp/\n"
+    "COPY pyproject.toml uv.lock ./\n"
+    "ARG OPENCV_VERSION=5.1.0\n"
+    "COPY scripts/opencv/package_note.py /tmp/package_note.py\n"
+    'COPY ["notes dir/", "/notes/"]\n'
+    "COPY --chmod=0644 static/*.css /css/\n"
+    "ADD https://example.com/opencv.tgz /tmp/\n"
+    "RUN --mount=type=bind,source=vendor/wheels,target=/w --mount=type=cache,target=/c true\n"
+    "FROM scratch\n"
+    "COPY --from=build /usr/lib64/python3.14/site-packages/cv2/ /cv2/\n"
+)
+WHOLE_REPO = {
+    **EXTRAS,
+    "scripts/opencv/Containerfile": OPENCV_CF,
+    "scripts/opencv/package_note.py": "",
+    "sdlc.toml": (
+        '[[tool.sdlc.images]]\nname = "demo-opencv"\n'
+        'containerfile = "scripts/opencv/Containerfile"\ncontext = "."\n'
+        '[[tool.sdlc.images]]\nname = "demo-model"\n'
+        'containerfile = "scripts/model/Containerfile"\ncontext = "./scripts/model"\n'
+    ),
+}
+
+
+def test_pull_request_builds_only_the_extra_images_whose_inputs_changed() -> None:
+    """sdlc#385: a PR that touched any image built every extra one, so each trentina
+    PR compiled OpenCV for eight minutes. Now container-build-images builds an extra
+    image only when its own inputs changed: its Containerfile, its context directory,
+    or, for a context of `.`, what its COPY, ADD and RUN --mount read."""
+    extras = {REPO: ("demo-opencv", "demo-model")}
+    with mock.patch.dict(_core.EXTRA_IMAGES, extras):
+        for changed, gates, skip in (
+            ("Containerfile", True, {"demo-opencv", "demo-model"}),
+            ("scripts/opencv/package_note.py", True, {"demo-model"}),
+            ("scripts/opencv/Containerfile", True, {"demo-model"}),
+            ("uv.lock", True, {"demo-model"}),
+            ("container/build-requirements.txt", True, {"demo-model"}),
+            ("notes dir/a.md", True, {"demo-model"}),
+            ("static/site.css", True, {"demo-model"}),
+            ("vendor/wheels/x.whl", True, {"demo-model"}),
+            ("scripts/model/export.json", True, {"demo-opencv"}),
+            ("src/app.py", False, set()),
+            ("scripts/opencv/README.md", False, set()),
+            ("static.css", False, set()),
+        ):
+            t = FakeTools()
+            t.pr_files = [{"filename": "README.md"}, {"filename": changed}]
+            go("pull_request", t, files=WHOLE_REPO, ref="refs/pull/1/merge")
+            assert (not skipped(t)) is gates, changed
+            assert unchanged(t) == skip, (changed, unchanged(t))
+        t = FakeTools()
+        t.pr_files = [{"filename": "x.py", "previous_filename": "scripts/opencv/package_note.py"}]
+        go("pull_request", t, files=WHOLE_REPO, ref="refs/pull/1/merge")
+        assert unchanged(t) == {"demo-model"}, "a file renamed away is a change to it"
+
+
+def test_extra_image_build_args_count_the_config() -> None:
+    """An entry's build-args are written in the config, so a config change builds it."""
+    entry = WHOLE_REPO["sdlc.toml"].replace('context = "."', 'context = "."\nbuild-args = "A=1"')
+    with mock.patch.dict(_core.EXTRA_IMAGES, {REPO: ("demo-opencv", "demo-model")}):
+        t = FakeTools()
+        t.pr_files = [{"filename": "Containerfile"}, {"filename": "sdlc.toml"}]
+        go("pull_request", t, files={**WHOLE_REPO, "sdlc.toml": entry}, ref="refs/pull/1/merge")
+        assert unchanged(t) == {"demo-model"}, unchanged(t)
+
+
 def test_pr_build_paths_must_be_globs_inside_the_repo() -> None:
     for toml in (
         'pr-build-paths = "deps/**"',

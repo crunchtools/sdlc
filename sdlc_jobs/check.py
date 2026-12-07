@@ -73,6 +73,7 @@ from sdlc_jobs._core import (
     host_mount,
     image_settings,
     images,
+    logical_lines,
     must,
     parse_includes,
     pr_build_paths,
@@ -202,7 +203,7 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     if is_release_dispatch(event_name, event, env, tag) and gated_on_pr(tools, env, repo):
         # `dispatch_refused` already asked the release's own questions of this tree.
         return CLEAN
-    reused, skip = pr_gates(tools, env, root, event_name, event)
+    reused, skip, unchanged = pr_gates(tools, env, root, event_name, event)
     base = diff_base(tools, env, root, event_name, event)
     frozen = landed or (
         event_name == "pull_request"
@@ -215,7 +216,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     stale = event_name in ("pull_request", "push") and not reused and bootstrap_refused(root)
     gate_rc = review_rc = CLEAN
     if not reused:
-        gate_rc = gates(tools, env, root, skip=skip, base=base)
+        # The extra images this pull request left alone: container-build-images skips them.
+        genv = {**env, "SDLC_SKIP_IMAGES": ",".join(unchanged)} if unchanged else env
+        gate_rc = gates(tools, genv, root, skip=skip, base=base)
         review_rc = review(tools, env, root)
     rc = max(gate_rc, review_rc)
     if frozen or drifted or stale:
@@ -702,37 +705,47 @@ def released_here(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
     return False
 
 
-def touches_image(
-    tools: Tools,
-    env: Mapping[str, str],
-    repo: str,
-    event: dict,
-    extra: Sequence[re.Pattern[str]] = (),
-) -> bool:
-    """Does this pull request change a Containerfile or a lockfile (IMAGE_INPUTS), or a
-    path the repo's [tool.sdlc.image] pr-build-paths names (`extra`)?
+def pr_files(tools: Tools, env: Mapping[str, str], repo: str, event: dict) -> list[str] | None:
+    """Every path this pull request changes, a rename's old path too.
 
-    Unreadable, or more files than GitHub lists, is "yes": the gates run.
+    None when unreadable, or when it changes more files than GitHub lists: then
+    every image input counts as changed.
     """
     number = (event.get("pull_request") or {}).get("number")
     if not isinstance(number, int):
-        return True
+        return None
+    names: list[str] = []
     for page in range(1, PR_FILES_PAGES + 1):
         path = f"/repos/{repo}/pulls/{number}/files?per_page={PER_PAGE}&page={page}"
         resp = call(tools, env, "GET", path)
         files = resp.json() if resp.status == OK else None
         if not isinstance(files, list):
-            return True
-        names = [str(f.get("filename", "")) for f in files] + [
+            return None
+        names += [str(f.get("filename", "")) for f in files] + [
             str(f.get("previous_filename", "")) for f in files if f.get("previous_filename")
         ]
-        if any(IMAGE_INPUTS.search(n) or any(p.match(n) for p in extra) for n in names):
-            print("gates: this pull request changes the image's inputs: test-building it")
-            return True
         if len(files) < PER_PAGE:
-            print("gates: no image input changed: the image builds at release")
-            return False
-    return True
+            return names
+    return None
+
+
+def touches(names: Sequence[str], patterns: Sequence[re.Pattern[str]]) -> bool:
+    """Does any of `names` match one of `patterns`?"""
+    return any(p.match(n) for n in names for p in patterns)
+
+
+def touches_image(names: Sequence[str] | None, extra: Sequence[re.Pattern[str]] = ()) -> bool:
+    """Does this pull request change a Containerfile or a lockfile (IMAGE_INPUTS), or a
+    path the repo's [tool.sdlc.image] pr-build-paths or an extra image's inputs name
+    (`extra`)? Unreadable (`names` None) is "yes": the gates run.
+    """
+    if names is None:
+        return True
+    if any(IMAGE_INPUTS.search(n) for n in names) or touches(names, extra):
+        print("gates: this pull request changes the image's inputs: test-building it")
+        return True
+    print("gates: no image input changed: the image builds at release")
+    return False
 
 
 def fit(plan: dict[str, Any]) -> str:
@@ -920,30 +933,98 @@ def record_tested(tools: Tools, env: Mapping[str, str], root: Path, event: Mappi
 
 def pr_gates(
     tools: Tools, env: Mapping[str, str], root: Path, event_name: str, event: dict
-) -> tuple[bool, tuple[str, ...]]:
-    """Whether this run is a release pull request the gates spare, and the gates it skips.
+) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+    """Whether this run is a release pull request the gates spare, the gates it skips,
+    and the extra images it leaves to release.
 
-    A pull request runs the container gates only when it changes an image input.
+    A pull request runs the container gates only when it changes an image input, and
+    test-builds an extra image only when it changes that image's own (`image_inputs`):
+    trentina-opencv took eight minutes on every pull request that touched any image.
     """
     if event_name != "pull_request":
-        return False, ()
+        return False, (), ()
     record_tested(tools, env, root, event)
     repo = env.get("GITHUB_REPOSITORY", "")
     if release_reused(tools, env, repo, event):
-        return True, ()
-    extra = [*pr_build_paths(image_settings(root, repo)), *extra_contexts(root, repo)]
-    return False, (() if touches_image(tools, env, repo, event, extra) else CONTAINER_GATES)
+        return True, (), ()
+    own = {img.name: image_inputs(root, img) for img in images(root, repo) if not img.root}
+    extra = [*pr_build_paths(image_settings(root, repo)), *(p for ps in own.values() for p in ps)]
+    names = pr_files(tools, env, repo, event)
+    if not touches_image(names, extra):
+        return False, CONTAINER_GATES, ()
+    if names is None:
+        return False, (), ()
+    unchanged = tuple(name for name, ps in own.items() if not touches(names, ps))
+    for name in unchanged:
+        print(f"gates: {name}'s inputs did not change: it builds at release")
+    return False, (), unchanged
 
 
-def extra_contexts(root: Path, repo: str) -> list[re.Pattern[str]]:
-    """Each [[tool.sdlc.images]] entry's own build context, as a path pattern.
+# A COPY or ADD source that is no path in the build context.
+NOT_CONTEXT = re.compile(r"<<|[a-z][a-z0-9+.-]*://|git@", re.IGNORECASE)
+GLOB = re.compile(r"[*?\[$]")
 
-    Its Containerfile is an IMAGE_INPUTS match already; what it copies in from a
-    context of its own (scripts/l2-model/) is an input too. A context of `.` is the
-    whole repo, which would build on every pull request, so it adds nothing here.
+
+def image_inputs(root: Path, img: Image) -> list[re.Pattern[str]]:
+    """What one [[tool.sdlc.images]] entry is built from, as path patterns.
+
+    Its Containerfile and the ignore files beside it, and its context directory,
+    unless that is `.`, the whole repo, which would build it on every pull request:
+    then what it takes from there, each COPY or ADD source but a `--from`, and each
+    RUN `--mount` source that names no `from=`. A source with a glob or a variable
+    in it counts from where those start. Build-args live in the config, so an entry
+    with any counts the config as well.
     """
-    dirs = {Path(img.context).as_posix() for img in images(root, repo) if img.context}
-    return [re.compile(re.escape(d) + "/") for d in sorted(dirs - {"."})]
+    cf = Path(img.containerfile or "").as_posix()
+    ctx = Path(img.context or ".").as_posix()
+    out = [exact(cf), exact(f"{cf}.containerignore"), exact(f"{cf}.dockerignore")]
+    if img.settings.get("build-args"):
+        out += [exact("pyproject.toml"), exact("sdlc.toml")]
+    if ctx != ".":
+        return [*out, re.compile(re.escape(ctx) + "/")]
+    out += [exact(".containerignore"), exact(".dockerignore")]
+    text = (root / cf).read_text(encoding="utf-8", errors="replace")
+    return out + [source_pattern(source) for source in context_sources(text)]
+
+
+def exact(path: str) -> re.Pattern[str]:
+    return re.compile(re.escape(path) + "$")
+
+
+def context_sources(text: str) -> list[str]:
+    """The build-context paths a Containerfile's COPY, ADD and RUN --mount read."""
+    found: list[str] = []
+    for line in logical_lines(text):
+        words = line.split()
+        op = words[0].upper() if words else ""
+        flags = [w for w in words[1:] if w.startswith("--")]
+        if op in ("COPY", "ADD") and not any(f.startswith("--from") for f in flags):
+            args = words[1 + len(flags) :]
+            if args[:1] and args[0].startswith("["):
+                try:
+                    args = [str(a) for a in json.loads(" ".join(args))]
+                except ValueError:
+                    args = []
+            found += [a for a in args[:-1] if not NOT_CONTEXT.match(a)]
+        elif op == "RUN":
+            for flag in flags:
+                if not flag.startswith("--mount="):
+                    continue
+                keys = dict(kv.partition("=")[::2] for kv in flag[8:].split(","))
+                if "from" not in keys and keys.get("type", "bind") == "bind":
+                    found.append(keys.get("source") or keys.get("src") or ".")
+    return found
+
+
+def source_pattern(source: str) -> re.Pattern[str]:
+    """A COPY source as a path pattern: the file, or everything under the directory."""
+    glob = GLOB.search(source)
+    path = source[: glob.start()] if glob else source
+    path = path.lstrip("/").removeprefix("./")
+    if glob:
+        return re.compile(re.escape(path))
+    norm = Path(path).as_posix() if path else "."
+    return re.compile("" if norm == "." else re.escape(norm) + "(/|$)")
 
 
 def release_reused(

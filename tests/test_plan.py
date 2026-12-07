@@ -1338,6 +1338,13 @@ check(
     {r[1] for r in extra} == {lane["container-build"]} and lane["container-build"] != S.MAIN_LANE,
     str(lane),
 )
+rows = container_plan("ci", IMG_TOML, files=IMG_FILES, SDLC_SKIP_IMAGES="fx-opencv")
+check(
+    "an image SDLC_SKIP_IMAGES names is left to release; the others still build",
+    [r[3].split(S.UNIT_SEPARATOR)[-2] for r in rows if r[0] == "container-build-images"]
+    == ["localhost/fx-plain:sdlc"],
+    str(rows),
+)
 rows = container_plan(
     "ci",
     '[[tool.sdlc.images]]\nname = "fx-rh"\nrhsm = true\n',
