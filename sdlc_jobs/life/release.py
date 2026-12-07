@@ -50,15 +50,14 @@ from typing import Any, Protocol
 
 from sdlc_jobs import _bump, _prs, constitution
 from sdlc_jobs._core import (
-    FLEET_PUBLIC_KEY,
     ITEM,
-    SDLC_PUBLIC_KEY,
     SEMVER,
     CannotRunError,
     Response,
     Tools,
     images,
     parse_includes,
+    release_key,
 )
 from sdlc_jobs._github import APP_LOGIN, Api, ApiError, GitHub, persist
 from sdlc_jobs._retry import SPENT, Retry, attempt, transient_text
@@ -69,8 +68,6 @@ COMMAND = "release"
 WORKFLOW = "ci.yml"
 BRANCH = "ashigaru/release-"
 REPO_ROOT = Path("/repo")
-# The one image sdlc's own key signs (scripts/self.sh); every other image is the fleet key's.
-SDLC_IMAGE = "quay.io/crunchtools/sdlc"
 # A check passes as the Desk's cuts judge it (ashigaru automerge.PASSING).
 PASSING = ("success", "skipped", "neutral")
 # A label that leaves a release PR to a person (ashigaru automerge.FLAGS).
@@ -1022,11 +1019,7 @@ def published(ref: str, version: str) -> str:
         raise RefusedError(f"{ref}:{version} was never pushed")
     if latest != exact:
         raise RefusedError(f"{ref}:latest is {latest}, not {version}'s {exact}")
-    key, whose = (
-        (SDLC_PUBLIC_KEY, "sdlc's key")
-        if ref == SDLC_IMAGE
-        else (FLEET_PUBLIC_KEY, "the fleet key")
-    )
+    key, whose = release_key(ref)
     if not signed(f"{ref}@{exact}", key):
         raise RefusedError(f"{ref}@{exact} does not verify against {whose}")
     return exact

@@ -1013,7 +1013,7 @@ def test_image_unsigned() -> None:
 
 def test_image_sdlc_verifies_against_sdlc_key() -> None:
     # quay.io/crunchtools/sdlc is signed by sdlc's own key (scripts/self.sh), never the fleet's.
-    ref = release.SDLC_IMAGE
+    ref = _core.SDLC_IMAGE
     expect(image(landed(), imgs=[Img(ref)], signer=_core.SDLC_PUBLIC_KEY), 0, "signed")
     expect(
         image(landed(), imgs=[Img(ref)], signer=_core.FLEET_PUBLIC_KEY),

@@ -62,6 +62,15 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIGts5za2uZSNyzQshbiqzKvyj0m0
 aZrLhD5a78Iqn3JzcWT/Oqz0QDLHy40QgB9J4tn9Nj5LlTPBxng0j4NL+w==
 -----END PUBLIC KEY-----
 """
+SDLC_IMAGE = "quay.io/crunchtools/sdlc"
+
+
+def release_key(image: str) -> tuple[str, str]:
+    """(public key, whose) that signs `image`: sdlc's for SDLC_IMAGE, the fleet's for the rest."""
+    if image == SDLC_IMAGE:
+        return SDLC_PUBLIC_KEY, "sdlc's key"
+    return FLEET_PUBLIC_KEY, "the fleet key"
+
 
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # A release dispatch's optional `item`: a work-item id (aN) its PR carries as text.

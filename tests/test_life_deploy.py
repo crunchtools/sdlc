@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from sdlc_jobs import _core
 from sdlc_jobs._core import CANNOT_RUN, CLEAN, FOUND, CannotRunError, Response
 from sdlc_jobs.life import _hosts, deploy
 from sdlc_jobs.life._journal import Journal
@@ -84,6 +85,7 @@ class FakeRegistry(deploy.Registry):
             f"{OTHER}\trefs/tags/v{VERSION}\n{COMMIT}\trefs/tags/v{VERSION}^{{}}\n"
         )
         self.cosign = proc()
+        self.signer: str | None = None  # the key cosign verifies; None, any key
         self.calls: list[list[str]] = []
         self.forced: subprocess.CompletedProcess[str] | None = None  # every tool's answer
 
@@ -94,7 +96,7 @@ class FakeRegistry(deploy.Registry):
         if argv[0] == "git":
             return proc(out=self.tags)
         if argv[0] == "cosign":
-            return self.cosign
+            return self.verify(argv)
         ref = argv[-1].removeprefix("docker://")
         if "--raw" in argv:
             return proc(out=json.dumps({"manifests": [{"digest": PLATFORM}]}))
@@ -103,6 +105,13 @@ class FakeRegistry(deploy.Registry):
         if found is None:
             return proc(1, err="manifest unknown")
         return proc(out=json.dumps({"Digest": found[0], "Labels": found[1]}))
+
+    def verify(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        """`cosign`, or a refusal when `signer` is set and the --key given is not it."""
+        key = Path(argv[argv.index("--key") + 1]).read_text()
+        if self.signer not in (None, key):
+            return proc(1, err="Error: no matching signatures")
+        return self.cosign
 
 
 class FakeRt:
@@ -552,8 +561,31 @@ def test_an_unsigned_digest_is_refused_before_any_ticket() -> None:
         d, reg, rt, run = setup(tmp)
         reg.cosign = proc(1, err="Error: no matching signatures: invalid signature")
         assert go(d, run) == FOUND
-        assert "not signed by the fleet's release key" in said(run)
+        assert "does not verify against the fleet key" in said(run)
         assert rt.filed == [] and rt.auth == set()
+
+
+def test_sdlc_image_verifies_against_sdlc_key() -> None:
+    # quay.io/crunchtools/sdlc is signed by sdlc's own key (scripts/self.sh), never the fleet's.
+    art = deploy.Artifact("crunchtools/sdlc", VERSION, COMMIT, DIGEST)
+    assert art.image == _core.SDLC_IMAGE
+    labels = {deploy.REVISION: COMMIT}
+    reg = FakeRegistry()
+    reg.signer = _core.SDLC_PUBLIC_KEY
+    deploy.verify(reg, art, labels)
+    reg.signer = _core.FLEET_PUBLIC_KEY
+    assert "does not verify against sdlc's key" in raises(
+        RefusedError, lambda: deploy.verify(reg, art, labels)
+    )
+
+
+def test_other_image_never_takes_sdlc_key() -> None:
+    art = deploy.Artifact(REPO, VERSION, COMMIT, DIGEST)
+    reg = FakeRegistry()
+    reg.signer = _core.SDLC_PUBLIC_KEY
+    assert "does not verify against the fleet key" in raises(
+        RefusedError, lambda: deploy.verify(reg, art, {deploy.REVISION: COMMIT})
+    )
 
 
 def test_the_ticket_step_verifies_the_release_again() -> None:
