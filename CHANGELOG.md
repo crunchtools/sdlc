@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-07
+
+### Fixed
+
+- `sdlc release` verifies sdlc's own image against sdlc's signing key, the one its pipeline signs with, instead of the fleet key it can never match, so releasing sdlc itself no longer stops at the image step (a2462).
+
 ## [0.33.1] - 2026-12-07
 
 ### Fixed
