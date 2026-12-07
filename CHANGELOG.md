@@ -6,6 +6,14 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-07
+
+### Fixed
+
+- A pull request that changes an extra image in [[tool.sdlc.images]] (its Containerfile, or a file in its own build context) now test-builds that image in its check, so a broken one fails the pull request instead of the release. RHSM and Red Hat registry images still build only at release, where the secrets are.
+- `sdlc release` no longer stops on a flaky network. Reads of GitHub and the Desk, `skopeo inspect` and `cosign verify` are tried again with backoff (five tries over about two minutes) on TLS and connect timeouts, HTTP 0, 429 and 5xx, as are the pinned merge and the Desk lease, which are safe to repeat; a 4xx is never retried and the workflow dispatch is never repeated. A signature check that cannot reach the registry now stops with a network failure instead of saying the image does not verify, and every spent retry says running the release again is safe.
+- A GitHub error during `sdlc release`, `sdlc deploy` or `sdlc hotfix` now stops the step as "COULD NOT RUN" with GitHub's own message, instead of being reported as an unexpected `ApiError` crash. sdlc had two separate CannotRunError classes; there is now one, importable from both places it used to live.
+
 ## [0.33.0] - 2026-12-06
 
 ### Added
