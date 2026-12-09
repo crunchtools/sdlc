@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.5] - 2026-12-09
+
+### Fixed
+
+- The scheduled dependency audit skips pip-audit in a repo whose config drops the python stack (skip-stacks = ["python"]), instead of failing every scheduled run on a lockfile that repo never had.
+
 ## [0.33.4] - 2026-12-07
 
 ### Fixed
