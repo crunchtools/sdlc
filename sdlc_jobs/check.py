@@ -1091,9 +1091,12 @@ def audit(tools: Tools, env: Mapping[str, str], root: Path) -> dict | None:
 
     `write` hands it to sdlc's `_audit_alert`, which opens, rewrites or
     closes the one alert issue, so a clean report is handed on as well. None when
-    there is no Python project to audit.
+    there is no Python project to audit, or the repo drops the python stack: a
+    bootc repo's pyproject.toml holds [tool.sdlc] and no lockfile to audit (a2492).
     """
     if not (root / "pyproject.toml").is_file():
+        return None
+    if "python" in (tool_sdlc(root).get("skip-stacks") or []):
         return None
     proc = launch(tools, env, root, "pip-audit", "--report")
     if proc.returncode not in (CLEAN, FOUND):

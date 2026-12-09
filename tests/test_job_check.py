@@ -770,6 +770,16 @@ def test_weekly_no_python_project_audits_nothing() -> None:
     assert plan["audit"] is None and plan["write"] is False and not gated(t, "pip-audit")
 
 
+def test_skip_python_stack_audits_nothing() -> None:
+    """skip-stacks = ["python"] is no Python project to audit, on either scheduled run."""
+    skip = {**IMAGE, "pyproject.toml": '[tool.sdlc]\nskip-stacks = ["python"]\n'}
+    for cron in (check.POLL, check.WEEKLY):
+        t = FakeTools()
+        t.audit_rc = 2  # pip-audit with no uv.lock to read
+        rc, plan = go("schedule", t, files=skip, cron=cron)
+        assert rc == 0 and plan["audit"] is None and not gated(t, "pip-audit"), cron
+
+
 def test_weekly_audit_without_a_report_cannot_run() -> None:
     for out in (
         "Found 1\n",
