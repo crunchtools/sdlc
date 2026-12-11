@@ -370,10 +370,16 @@ def fetch_tree(tools: Tools, env: Mapping[str, str], root: Path, repo: str) -> N
         must(tools, argv, cwd=str(root), env=genv)
 
 
-def release_tags_here(tools: Tools, env: Mapping[str, str], root: Path) -> list[str]:
-    """The X.Y.Z of each release tag (vX.Y.Z) naming GITHUB_SHA, newest first."""
+def release_tags_here(
+    tools: Tools, env: Mapping[str, str], root: Path, token: str = ""
+) -> list[str]:
+    """The X.Y.Z of each release tag (vX.Y.Z) naming GITHUB_SHA, newest first.
+
+    `token`, else env's GITHUB_TOKEN, reaches git only as git_auth's extraheader,
+    so a caller whose env drops the token can still list a private repo's tags.
+    """
     sha = env.get("GITHUB_SHA", "")
-    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    genv = {**env, **git_env(root, token or env.get("GITHUB_TOKEN", ""), env)}
     out = must(
         tools, ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], cwd=str(root), env=genv
     )

@@ -589,6 +589,7 @@ def test_a_rebuilds_tag_lookup_carries_the_job_token() -> None:
     assert rc == 0, t.log
     (env,) = [e for a, e in zip(t.argvs, t.envs, strict=True) if a[:2] == ["git", "ls-remote"]]
     assert git_auth("tok")["GIT_CONFIG_VALUE_0"] in env.values()
+    assert "GITHUB_TOKEN" not in env  # only as the extraheader, as child_env keeps it
 
 
 def test_a_malformed_planned_version_falls_back_to_the_commits_tag() -> None:

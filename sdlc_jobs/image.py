@@ -835,10 +835,9 @@ def release_version(job: Job) -> str:
     version = planned.get("version") if isinstance(planned, dict) else None
     if isinstance(version, str) and SEMVER.fullmatch(version):
         return version
-    # child_env drops GITHUB_TOKEN, and a private repo refuses an anonymous ls-remote;
-    # the token goes to that one git command, as fetch_tree hands it; no registry secret (a2506)
-    token = {"GITHUB_TOKEN": job.env.get("GITHUB_TOKEN", "")}
-    tags = release_tags_here(job.tools, {**job.child_env, **token}, job.root)
+    # child_env drops GITHUB_TOKEN, and a private repo refuses an anonymous ls-remote:
+    # the token goes to that one git command as its extraheader, no registry secret (a2506)
+    tags = release_tags_here(job.tools, job.child_env, job.root, job.env.get("GITHUB_TOKEN", ""))
     return tags[0] if tags else ""
 
 
