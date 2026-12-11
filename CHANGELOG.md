@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.7] - 2026-12-11
+
+### Fixed
+
+- `sdlc release` no longer stops with "HTTP 401 Bad credentials" when a stage waits longer than an hour, such as an image build that takes eighty minutes to land: the GitHub token minted for the release is renewed before its hour is up, or once if GitHub rejects it, and the wait carries on.
+
 ## [0.33.6] - 2026-12-11
 
 ### Fixed

@@ -486,7 +486,7 @@ wheels = [
 
 [[package]]
 name = "sdlc"
-version = "0.33.6"
+version = "0.33.7"
 source = { virtual = "." }
 
 [package.dev-dependencies]
