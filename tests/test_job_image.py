@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _boot, _core, _disk, image, promote
 from sdlc_jobs._core import CannotRunError, Response, RunOptions, Tools
+from sdlc_jobs._tools import git_auth
 
 REPO = "crunchtools/demo"
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -578,6 +579,17 @@ def test_a_rebuild_is_labelled_the_release_its_commit_carries() -> None:
     rc, _ = go(t, QUAY_PARENT, event="schedule")
     assert rc == 0, t.log
     assert stamped(t)["org.opencontainers.image.version"] == "6.40.0"
+
+
+def test_a_rebuilds_tag_lookup_carries_the_job_token() -> None:
+    """A private repo refuses an anonymous ls-remote: the tag lookup authenticates (a2506)."""
+    t = FakeTools()
+    t.tags = f"{SHA}\trefs/tags/v6.40.0\n"
+    rc, _ = go(t, QUAY_PARENT, event="schedule", extra={"GITHUB_TOKEN": "tok"})
+    assert rc == 0, t.log
+    (env,) = [e for a, e in zip(t.argvs, t.envs, strict=True) if a[:2] == ["git", "ls-remote"]]
+    assert git_auth("tok")["GIT_CONFIG_VALUE_0"] in env.values()
+    assert "GITHUB_TOKEN" not in env  # only as the extraheader, as child_env keeps it
 
 
 def test_a_malformed_planned_version_falls_back_to_the_commits_tag() -> None:
