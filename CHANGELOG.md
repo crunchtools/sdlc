@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.33.6] - 2026-12-11
+
+### Fixed
+
+- The image job can now find its release tags on a private repository, so a weekly or parent rebuild of a private image no longer stops at "could not read Username".
+
 ## [0.33.5] - 2026-12-09
 
 ### Fixed
