@@ -6,7 +6,8 @@ handed the openbao key only when OpenBao mints github and never the deploy key,
 that the host is asked for the repo alone (its forced command does the rest),
 that `release.connect` asks the OpenBao host for the clone's own repo and never
 reads a github file, that the token is minted once per step and revoked at its
-end, that a host that mints nothing is a 2 naming its own last line and never
+end, that a wait past the token's hour renews it rather than dying on a 401
+(Renewing), that a host that mints nothing is a 2 naming its own last line and never
 its stdout, and that bin/sdlc's own check knows every credential the image may
 name. The host is a fake shell; nothing reaches ssh or the network.
 
@@ -156,7 +157,33 @@ def test_mint_is_once_per_step() -> None:
     finally:
         _openbao._MINTED.clear()
     assert len(shell.calls) == 1
-    assert NO_EXIT[-1] == (_openbao.revoke, TOKEN)
+    assert NO_EXIT[-1] == (_openbao._revoke_held, (id(run), "crunchtools/demo"))
+
+
+def test_a_renewal_replaces_the_held_token_and_the_step_end_revokes_only_it() -> None:
+    later = "ghs_" + "G" * 36  # gatehouse: allow-secret
+    hosts = load(VAULT + '[openbao]\nhost = "vault"\n')
+    held: list[tuple[int, str]] = []
+    revoked: list[str] = []
+
+    def at_exit(hook: object, key: tuple[int, str]) -> None:
+        assert hook is _openbao._revoke_held
+        held.append(key)
+
+    saved = _openbao.revoke
+    _openbao._MINTED.clear()
+    try:
+        run = a_run()
+        _openbao.mint(run, hosts, "crunchtools/demo", Shell(), at_exit)
+        assert _openbao.renew(run, hosts, "crunchtools/demo", Shell(0, later + "\n"), at_exit)
+        _openbao.revoke = lambda token, _api=None: revoked.append(token)
+        assert held == [(id(run), "crunchtools/demo")] * 2
+        for key in held:  # what atexit runs: each mint's hook, and only the first finds a token
+            _openbao._revoke_held(key)
+    finally:
+        _openbao.revoke = saved
+        _openbao._MINTED.clear()
+    assert revoked == [later]
 
 
 def test_each_step_mints_its_own() -> None:
@@ -248,6 +275,86 @@ def test_revoke_deletes_the_installation_token_and_only_warns() -> None:
 
 
 # --- release.connect ----------------------------------------------------------
+
+
+class Expiring:
+    """GitHub as one token sees it: a 401 once its hour is up or it is revoked."""
+
+    def __init__(self, token: str, clock: Callable[[], float], dead: set[str]) -> None:
+        self.token, self.clock, self.dead, self.born = token, clock, dead, clock()
+
+    def request(self, method: str, path: str, *_args: Any, **_kwargs: Any) -> Any:
+        if self.token in self.dead or self.clock() - self.born >= 3600:
+            raise ApiError(method, path, 401, "Bad credentials")
+        return {"status": "in_progress", "token": self.token}
+
+    def pages(self, path: str, _key: str | None = None) -> list[Any]:
+        return [self.request("GET", path)]
+
+
+def renewing(
+    clock: Callable[[], float], dead: set[str]
+) -> tuple[_openbao.Renewing, list[bool], list[str]]:
+    asked: list[bool] = []
+    dropped: list[str] = []
+
+    def mint(fresh: bool) -> str:
+        asked.append(fresh)
+        return f"ghs_{len(asked):036d}"
+
+    api = _openbao.Renewing(mint, lambda t: Expiring(t, clock, dead), clock, dropped.append)
+    return api, asked, dropped
+
+
+def test_a_landing_wait_past_the_tokens_hour_renews_it_and_never_sees_a_401() -> None:
+    # The image step's 80-minute bootc build, polled every 30s by the real wait loop.
+    now = [0.0]
+    api, asked, dropped = renewing(lambda: now[0], set())
+    seen: list[str] = []
+
+    def probe() -> str | None:
+        got = api.request("GET", "/repos/crunchtools/demo/actions/runs/1")
+        seen.append(got["token"])
+        return "done" if now[0] >= 80 * 60 else None
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    wait = _runner.Wait("the landing run", "https://example.org", 7200.0, 30.0)
+    assert _runner.wait_for(probe, wait, (lambda: now[0], sleep)) == "done"
+    assert asked == [False, True]
+    assert dropped == [seen[0]]  # renewed on time, so the old one was still alive to revoke
+    assert seen[-1] != seen[0] and set(seen) == {seen[0], seen[-1]}
+
+
+def test_a_401_renews_once_and_tries_again_and_a_second_is_the_callers() -> None:
+    dead: set[str] = set()
+    api, asked, dropped = renewing(lambda: 0.0, dead)
+    dead.add("ghs_" + "1".zfill(36))  # revoked under it, well inside the hour
+    assert api.pages("/repos/crunchtools/demo/tags") == [
+        {"status": "in_progress", "token": "ghs_" + "2".zfill(36)}
+    ]
+    assert asked == [False, True] and dropped == []  # a dead token is not revoked again
+    dead.add("ghs_" + "2".zfill(36))
+    dead.add("ghs_" + "3".zfill(36))
+    msg = raises(ApiError, lambda: api.request("GET", "/repos/crunchtools/demo"))
+    assert "401" in msg and asked == [False, True, True]
+
+
+def test_an_error_that_is_not_a_401_is_never_a_renewal() -> None:
+    class Missing(Expiring):
+        def request(self, method: str, path: str, *_args: Any, **_kwargs: Any) -> Any:
+            raise ApiError(method, path, 404, "Not Found")
+
+    asked: list[bool] = []
+    api = _openbao.Renewing(
+        lambda fresh: asked.append(fresh) or TOKEN,
+        lambda t: Missing(t, lambda: 0.0, set()),
+        lambda: 0.0,
+        lambda _t: None,
+    )
+    raises(ApiError, lambda: api.request("GET", "/repos/crunchtools/gone"))
+    assert asked == [False]
 
 
 def test_connect_mints_for_origins_repo_and_reads_no_github_file() -> None:

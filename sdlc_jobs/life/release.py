@@ -114,10 +114,17 @@ RUNNING = 7200.0
 
 
 def connect(run: Run) -> Api:
-    """GitHub as the github credential sees it: the machine's file, or minted by its OpenBao."""
+    """GitHub as the github credential sees it: the machine's file, or minted by its OpenBao.
+
+    A minted token lives an hour, so it is renewed as a long wait needs (_openbao.Renewing).
+    """
     hosts = _hosts.load()
     if hosts.openbao is not None:
-        return GitHub(_openbao.mint(run, hosts, origin_repo()), retry=RETRY)
+        repo = origin_repo()
+        return _openbao.Renewing(
+            lambda fresh: (_openbao.renew if fresh else _openbao.mint)(run, hosts, repo),
+            lambda token: GitHub(token, retry=RETRY),
+        )
     return GitHub(run.credential("github"), retry=RETRY)
 
 
