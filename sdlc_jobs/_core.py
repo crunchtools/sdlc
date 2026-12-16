@@ -655,6 +655,9 @@ def plan(env: Mapping[str, str]) -> dict:
         promote_tag  absent, or {"version": "X.Y.Z", "sha": "<the tag's commit>"} on
                  a `promote_tag` dispatch: the commit check gated in place of the
                  head, which image, boot and promote must find the tag still names
+        rebuild  absent, or {"version": "X.Y.Z", "sha": "<the tag's commit>"} on a
+                 scheduled rebuild whose head no release tag names: the newest
+                 release tag's commit, which image and promote build in its place
         pages    bool  pages runs: a repo with [tool.sdlc.pages], on a
                        default-branch push, a bare dispatch, or a poll that found
                        its products' releases differ from the site's index.json

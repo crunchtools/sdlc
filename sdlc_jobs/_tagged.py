@@ -26,6 +26,16 @@ Refused (check's verdict 1, or promote's 2) when:
 - an image is already promoted as X.Y.Z: image asks the registry before it
   builds, and promote never moves a version tag to another digest;
 - no one trusted made the tag (`untrusted`).
+
+A scheduled run (the weekly rebuild, the parent poll) takes the same path without a
+dispatch (S4, a2539): when no release tag names the default branch's head, which a
+fleet-wide CI-file change leaves past the last release, `scheduled` names the newest
+release tag, check plans it as `rebuild` once `untrusted` finds the App or a
+maintainer made it, and image and promote pin to it through `rebuilt`, refusing when
+the tag no longer names the commit check planned; promote asks `untrusted` again. boot has
+no plan, so it asks `scheduled` itself. The image carries the tag's version and
+promote moves that version and `latest` as a rebuild of the release's own commit:
+unreleased content is never what a schedule publishes.
 """
 
 from __future__ import annotations
@@ -41,6 +51,7 @@ from sdlc_jobs._core import SEMVER, Response, Tools, call, cannot, plan
 from sdlc_jobs._github import APP_LOGIN
 
 INPUT = "promote_tag"  # the dispatch input, and the plan's key
+REBUILD = "rebuild"  # the plan's key for a scheduled rebuild of the newest release tag
 TAG = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 HEADING = re.compile(r"^## \[([^\]]+)\]", re.MULTILINE)
@@ -95,8 +106,69 @@ def pinned(
     ):
         if not ok:
             cannot(f"{why}: refused")
-    print(f"{INPUT}: {tag} is {sha}; this job's commit is that one", flush=True)
-    return {**env, "GITHUB_SHA": sha, "SDLC_DISPATCH_SHA": env.get("GITHUB_SHA", "")}
+    return at(env, INPUT, tag, sha, "SDLC_DISPATCH_SHA")
+
+
+def at(env: Mapping[str, str], why: str, tag: str, sha: str, head: str) -> Mapping[str, str]:
+    """`env` with GITHUB_SHA `tag`'s commit `sha`, the run's own head kept as `head`."""
+    print(f"{why}: {tag} is {sha}; this job's commit is that one", flush=True)
+    return {**env, "GITHUB_SHA": sha, head: env.get("GITHUB_SHA", "")}
+
+
+def scheduled(tools: Tools, env: Mapping[str, str]) -> dict[str, str] | None:
+    """{"version", "sha"} of the newest release tag, which a scheduled run rebuilds in
+    place of its head; None when a release tag names the head, or there is none."""
+    repo, head = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", "")
+    best: tuple[tuple[int, ...], str, object] | None = None
+    for page in range(1, TAG_PAGES + 1):
+        resp = get(tools, env, f"/repos/{repo}/tags?per_page={PER_PAGE}&page={page}")
+        tags = resp.json() if resp.status == OK else None
+        if not isinstance(tags, list):
+            cannot(f"the tags of {repo} cannot be listed: {resp.status}")
+        for one in tags:
+            name = str(one.get("name") or "") if isinstance(one, dict) else ""
+            if not (m := TAG.fullmatch(name)):
+                continue
+            sha = (one.get("commit") or {}).get("sha")
+            if sha == head:
+                print(f"rebuild: {name} names this commit; it is the release rebuilt")
+                return None
+            key = tuple(int(p) for p in m[1].split("."))
+            if best is None or key > best[0]:
+                best = (key, m[1], sha)
+        if len(tags) < PER_PAGE:
+            break
+    else:
+        cannot(f"{repo} has more than {TAG_PAGES * PER_PAGE} tags to find the newest in")
+    if best is None:
+        print("rebuild: no release tag yet; nothing a schedule may publish")
+        return None
+    _, version, sha = best
+    if not isinstance(sha, str) or not COMMIT.fullmatch(sha):
+        cannot(f"v{version} does not name a commit: {sha!r}")
+    print(f"rebuild: the head is past the last release; v{version} ({sha}) is rebuilt")
+    return {"version": version, "sha": sha}
+
+
+def rebuilt(
+    event_name: str, env: Mapping[str, str], tools: Tools, said: object
+) -> Mapping[str, str]:
+    """`env` with GITHUB_SHA the release tag's commit a scheduled rebuild names; else `env`.
+
+    `said` is the plan's `rebuild` (or, for boot, `scheduled`'s answer): None when the
+    head itself is the release. The tag is resolved again, and must still name the
+    commit `said` does. The schedule's own head stays readable as SDLC_SCHEDULED_SHA.
+    """
+    if event_name != "schedule" or said is None:
+        return env
+    planned = said if isinstance(said, dict) else {}
+    tag = f"v{planned.get('version')}"
+    if not TAG.fullmatch(tag):
+        cannot(f"the plan's {REBUILD} is not a release version: {said!r}")
+    sha = tag_commit(tools, env, env.get("GITHUB_REPOSITORY", ""), tag)
+    if planned.get("sha") != sha:
+        cannot(f"{tag} is {sha} now, not the {planned.get('sha')!r} check planned: refused")
+    return at(env, REBUILD, tag, sha, "SDLC_SCHEDULED_SHA")
 
 
 def dispatched(event: Mapping[str, Any], env: Mapping[str, str], tag: str) -> str:

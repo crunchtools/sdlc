@@ -1167,6 +1167,55 @@ def test_promote_tag_only_from_the_default_branch_and_a_strict_tag() -> None:
         assert "not vX.Y.Z" in refused(t, promote_tag=bad), bad
 
 
+# ------------------------------------------------------------------ scheduled rebuild
+
+
+def rebuilding(**extra: Any) -> dict[str, Any]:
+    """A scheduled run whose head is OTHER_SHA; check planned v1.2.3's commit, SHA, instead."""
+    check = {"image": True, "rebuild": {"version": "1.2.3", "sha": SHA}}
+    return {
+        "event_name": "schedule",
+        "GITHUB_SHA": OTHER_SHA,
+        "SDLC_CHECK": json.dumps(check),
+        **extra,
+    }
+
+
+def test_a_scheduled_rebuild_promotes_the_release_tags_commit() -> None:
+    t = tagged_tools()
+    assert go(t, **rebuilding()) == 0  # GITHUB_SHA is the head: only the pin makes SHA this run's
+    assert t.tags == {"1.2.3": NEW, "latest": NEW} and t.copies() == ["1.2.3", "latest"]
+    assert f"/repos/{REPO}/git/ref/tags/v1.2.3" in t.paths
+
+
+def test_a_scheduled_rebuild_refuses_an_image_built_at_the_head() -> None:
+    t = tagged_tools()
+    head = {"ref": REF, "digest": NEW, "sha": OTHER_SHA, "tag": f"gated-{OTHER_SHA}", "parent": ""}
+    msg = refused(t, result=head, **rebuilding())
+    assert OTHER_SHA in msg and not t.tags, msg
+
+
+def test_a_scheduled_rebuild_whose_tag_moved_since_check_is_a_2() -> None:
+    t = tagged_tools()
+    t.release_tags["1.2.3"] = OTHER_SHA  # the plan said SHA; the tag names another commit now
+    assert "check planned" in refused(t, **rebuilding())
+    assert not t.argvs
+
+
+def test_a_scheduled_rebuild_of_a_tag_no_one_trusted_made_is_a_2() -> None:
+    t = tagged_tools()
+    t.activity = [{"after": SHA, "actor": {"login": "a-writer"}}]
+    msg = refused(t, **rebuilding())
+    assert "rebuild v1.2.3 refused" in msg and "a-writer" in msg, msg
+    assert not t.tags, "nothing was signed or moved"
+
+
+def test_a_scheduled_run_without_a_rebuild_is_not_pinned() -> None:
+    t = tagged_tools()
+    assert go(t, event_name="schedule", GITHUB_SHA=SHA) == 0  # the head is the release itself
+    assert t.tags["latest"] == NEW
+
+
 def main() -> int:
     tests: list[Callable[[], None]] = [v for k, v in globals().items() if k.startswith("test_")]
     failed = 0

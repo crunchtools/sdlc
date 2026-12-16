@@ -216,6 +216,8 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         cannot(f"image does not run on {event_name!r}, only on {', '.join(EVENTS)}")
     # A `promote_tag` dispatch builds the tag's commit; event is read for nothing else.
     env = _tagged.pinned(event_name, event, env, tools, planned=True)
+    # A scheduled rebuild past the last release builds that release's commit (S4).
+    env = _tagged.rebuilt(event_name, env, tools, plan(env).get(_tagged.REBUILD))
     tag = _tagged.requested(event_name, event)
     repo = env.get("GITHUB_REPOSITORY", "")
     sha = env.get("GITHUB_SHA", "")

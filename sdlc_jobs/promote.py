@@ -20,6 +20,8 @@ run can arrive after a newer one:
 - anything else (a default-branch push, the weekly or parent rebuild) moves `latest`
   under the same rule, plus the version the image carries when that release's tag is on
   this very commit (a rebuild of the release, not a later commit that inherits the label);
+  a scheduled rebuild whose head is past the last release is pinned to that release's
+  commit first (check's `rebuild`, sdlc_jobs/_tagged.py), so it is such a rebuild;
 - a `promote_tag` dispatch (sdlc_jobs/_tagged.py) is a release of an existing tag's
   commit: the image must be labelled that version, the tag must still be one the App or
   a maintainer made, its version tag is never moved, and `latest` moves only when no
@@ -238,6 +240,8 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
         cannot("GITHUB_TOKEN is required: a tag read without it fails open on a private repo")
     # A `promote_tag` dispatch promotes the tag's commit; event is read for nothing else.
     env = _tagged.pinned(event_name, event, env, tools, planned=True)
+    # A scheduled rebuild past the last release promotes that release's commit (S4).
+    env = rebuilt(event_name, env, tools, repo)
     tag = _tagged.requested(event_name, event)
     built = validate_images(env, repo)
     # The digest's own boot proof (sdlc_jobs/boot.py) passed. A fleet file older than
@@ -273,6 +277,18 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return CLEAN
+
+
+def rebuilt(event_name: str, env: Mapping[str, str], tools: Tools, repo: str) -> Mapping[str, str]:
+    """`_tagged.rebuilt` for check's `rebuild`, whose tag must still be the App's or a
+    maintainer's: its commit may be on no reviewed branch, and this job signs it."""
+    rebuild = plan(env).get(_tagged.REBUILD) if event_name == "schedule" else None
+    env = _tagged.rebuilt(event_name, env, tools, rebuild)
+    if rebuild is not None:
+        tag = f"v{rebuild['version']}"  # `_tagged.rebuilt` refused any other shape
+        if (why := _tagged.untrusted(tools, env, repo, tag)) is not None:
+            cannot(f"{_tagged.REBUILD} {tag} refused: {why}")
+    return env
 
 
 def plan_job(job: Job, version: str | None) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:

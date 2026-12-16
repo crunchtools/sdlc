@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdlc_jobs import _bootstrap, _bump, _core, _tools, check
 from sdlc_jobs._core import CannotRunError, Response, Tools
+from sdlc_jobs._github import APP_LOGIN
 from sdlc_jobs._prs import blob_sha, tested_line
 
 
@@ -110,6 +111,8 @@ class FakeTools(Tools):
         self.head_repo = ""  # a pull request's head repo, in the event
         self.private = False  # the event's repository.private
         self.tags = f"{SHA}\trefs/tags/v1.2.3\n"  # `git ls-remote --tags origin`: a release here
+        self.tag_files: dict[str, str] = {}  # the tree a rebuild fetches beside the head's
+        self.tag_maker = APP_LOGIN  # who pushed each tag, as the activity log records it
         self.base_log: str | None = None  # CHANGELOG.md at the diff base; None: it has none
         self.tag_log: str | None = None  # CHANGELOG.md at the newest tag; None: base_log's
         self.pr_files: list[dict] | None = [{"filename": "src/x.py"}]  # None: the API refuses
@@ -189,6 +192,9 @@ class FakeTools(Tools):
         """Tags, the fetched commit, and the base's CHANGELOG; any other git succeeds."""
         if argv[:2] == ["git", "ls-remote"]:
             return cp(0, self.tags)
+        if argv[:2] == ["git", "checkout"] and "sdlc-rebuild-" in (self.cwds[-1] or ""):
+            for name, text in self.tag_files.items():
+                (Path(self.cwds[-1] or ".") / name).write_text(text)
         if argv[:2] == ["git", "rev-parse"]:
             parsed = {"FETCH_HEAD": DEFAULT_TIP, "HEAD^{tree}": self.checkout_tree}
             return cp(0, parsed.get(argv[2], "") + "\n")
@@ -199,6 +205,16 @@ class FakeTools(Tools):
                 return cp(0, self.tag_log)  # the tag, which FETCH_HEAD names
             return cp(0, self.base_log or "")
         return cp(0)
+
+    def tag_list(self) -> list[dict]:
+        """`tags` as GET /repos/.../tags lists them: an annotated tag by its commit."""
+        named: dict[str, str] = {}
+        for line in self.tags.splitlines():
+            commit, _, ref = line.partition("\t")
+            name = ref.removeprefix("refs/tags/")
+            if name.endswith("^{}") or name not in named:
+                named[name.removesuffix("^{}")] = commit
+        return [{"name": n, "commit": {"sha": c}} for n, c in named.items()]
 
     def report(self) -> str:
         """What `sdlc pip-audit -- --report` prints: its log, then the report line."""
@@ -267,6 +283,29 @@ class FakeTools(Tools):
             text = self.blobs[blob]
             body = {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"}
             return Response(200, json.dumps(self.blob_answers.get(blob, body)).encode())
+        if method == "GET" and f"/repos/{REPO}/tags?" in path:
+            return Response(200, json.dumps(self.tag_list() if "page=1" in path else []).encode())
+        return self.tag_records(method, path) or self.branch_ref(method, path)
+
+    def tag_records(self, method: str, path: str) -> Response | None:
+        """A tag's ref, its pusher in the activity log (`tag_maker`) and a writer's role."""
+        named = {t["name"]: t["commit"]["sha"] for t in self.tag_list()}
+        if method == "GET" and "/git/ref/tags/" in path:
+            sha = named.get(path.rpartition("/")[2])
+            doc = {"object": {"type": "commit", "sha": sha}}
+            return Response(200, json.dumps(doc).encode()) if sha else Response(404, b"")
+        if method == "GET" and "/activity?ref=refs%2Ftags%2F" in path:
+            sha = named.get(path.partition("%2Ftags%2F")[2].partition("&")[0])
+            doc = [{"after": sha, "actor": {"login": self.tag_maker}}]
+            return Response(200, json.dumps(doc).encode())
+        if method == "GET" and "/releases/tags/" in path:
+            return Response(404, b"")
+        if method == "GET" and path.endswith("/permission"):
+            return Response(200, b'{"role_name": "write"}')
+        return None
+
+    def branch_ref(self, method: str, path: str) -> Response:
+        """The rest of `rest`: a branch's ref, the SARIF upload and the other writes."""
         if method == "GET" and "/git/ref/heads/" in path:
             status = self.branches.get(path.partition("/git/ref/heads/")[2], 404)
             return Response(status, b'{"object": {"sha": "c"}}' if status == 200 else b"")
@@ -649,14 +688,69 @@ def test_push_image_repo_builds_only_a_release() -> None:
 
 def test_rebuilds_publish_only_a_release_commit() -> None:
     for cron in (check.WEEKLY, check.POLL):
-        for tags in ("", f"{'f' * 40}\trefs/tags/v1.2.3\n", f"{SHA}\trefs/tags/nightly\n"):
+        for tags in ("", f"{SHA}\trefs/tags/nightly\n", f"{'f' * 40}\trefs/tags/v1.2\n"):
             t = FakeTools()
             t.tags, t.base = tags, DIGEST_B
             plan = go("schedule", t, files=IMAGE, cron=cron)[1]
-            assert plan["image"] is False, (cron, tags)
+            assert plan["image"] is False and check._tagged.REBUILD not in plan, (cron, tags)
         t = FakeTools()
         t.tags, t.base = f"{'f' * 40}\trefs/tags/v1.2.3\n{SHA}\trefs/tags/v1.2.3^{{}}\n", DIGEST_B
-        assert go("schedule", t, files=IMAGE, cron=cron)[1]["image"] is True, "an annotated tag"
+        plan = go("schedule", t, files=IMAGE, cron=cron)[1]
+        assert plan["image"] is True, "an annotated tag"
+        assert check._tagged.REBUILD not in plan, "a tagged head is rebuilt as itself"
+
+
+BOOT = {"pyproject.toml": '[tool.sdlc.image]\ncontract-test = "true"\n'}
+LAST_RELEASE = "f" * 40  # the last release's commit, which the head is past
+PAST = f"{'e' * 40}\trefs/tags/v1.2.2\n{LAST_RELEASE}\trefs/tags/v1.2.3\n{SHA}\trefs/tags/nightly\n"
+
+
+def test_a_schedule_past_the_last_release_rebuilds_that_release() -> None:
+    """S4: the head is past v1.2.3, so the schedule plans v1.2.3's commit, never the head."""
+    for cron in (check.WEEKLY, check.POLL):
+        t = FakeTools()
+        t.tags, t.base, t.tag_files = PAST, DIGEST_B, {**IMAGE, **BOOT}
+        rc, plan = go("schedule", t, files=IMAGE, cron=cron)
+        assert rc == 0 and plan["image"] is True and plan["boot"] is True, cron
+        assert plan[check._tagged.REBUILD] == {"version": "1.2.3", "sha": LAST_RELEASE}, plan
+        fetched = [a for a in t.argvs if a[:2] == ["git", "fetch"]]
+        assert ["git", "fetch", "-q", "--depth=1", "origin", LAST_RELEASE] in fetched, fetched
+
+
+def test_a_poll_past_the_last_release_asks_the_tags_parent() -> None:
+    """The poll reads the tag's Containerfile, not the head's: main may name another base."""
+    t = FakeTools()
+    t.tags, t.tag_files = PAST, {"Containerfile": "FROM quay.io/ubi/ubi9:latest\n"}
+    plan = go("schedule", t, files=IMAGE, cron=check.POLL)[1]
+    assert plan["image"] is False and check._tagged.REBUILD not in plan, "the parent did not move"
+    assert "docker://quay.io/ubi/ubi9:latest" in [a[-1] for a in t.argvs if a[0] == "skopeo"]
+    assert "docker://quay.io/ubi/ubi10:latest" not in [a[-1] for a in t.argvs]
+
+
+def test_a_schedule_past_a_release_with_no_image_plans_none() -> None:
+    t = FakeTools()
+    t.tags, t.base, t.tag_files = PAST, DIGEST_B, {"README.md": "x\n"}
+    plan = go("schedule", t, files=IMAGE, cron=check.WEEKLY)[1]
+    assert plan["image"] is False and check._tagged.REBUILD not in plan
+
+
+def test_a_schedule_refuses_a_last_release_no_one_trusted_tagged() -> None:
+    """The tag's commit may be on no reviewed branch: a writer's tag is never built."""
+    t = FakeTools()
+    t.tags, t.base, t.tag_files, t.tag_maker = PAST, DIGEST_B, IMAGE, "a-writer"
+    msg = refusal("schedule", t, files=IMAGE, cron=check.WEEKLY)
+    assert "rebuild v1.2.3 refused" in msg and "a-writer" in msg, msg
+    fetched = [a[-1] for a in t.argvs if a[:2] == ["git", "fetch"]]
+    assert LAST_RELEASE not in fetched, "its tree was fetched"
+
+
+def test_a_push_past_the_last_release_builds_nothing() -> None:
+    """Only a schedule rebuilds a release: a push with no release merge plans no image."""
+    t = FakeTools()
+    t.tags, t.tag_files = PAST, IMAGE
+    plan = go("push", t, files=IMAGE)[1]
+    assert plan["image"] is False and check._tagged.REBUILD not in plan
+    assert not any(f"/repos/{REPO}/tags?" in c[1] for c in t.calls), "a push lists no tags"
 
 
 def test_push_no_containerfile() -> None:
