@@ -1699,11 +1699,9 @@ def scan_annotations(report: Path, fail_on: str, *, only_fixed: bool) -> list[st
             f"({pkg.get('type', '?')}), fixed in {fixed_in}"
         )
         msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        line = f"::error title=container-scan {severity}::{msg}"
-        if line not in lines:
-            lines.append(line)
+        lines.append(f"::error title=container-scan {severity}::{msg}")
     unnamed = f"grype found a {fail_on} or worse; its JSON report did not say which"
-    return lines or [f"::error title=container-scan::{unnamed}"]
+    return list(dict.fromkeys(lines)) or [f"::error title=container-scan::{unnamed}"]
 
 
 def t_scan_rootfs() -> int:
