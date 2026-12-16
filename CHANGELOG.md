@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-16
+
+### Fixed
+
+- The weekly and six-hourly scheduled runs rebuild and re-promote the last release when the default branch has moved past it, with a fresh base and packages. Until now they built nothing unless a release tag sat on the branch head, so a fleet-wide CI-file change stopped every image repo from rebuilding. Unreleased work is still never published, and pushes and releases are unchanged.
+
 ## [0.33.7] - 2026-12-11
 
 ### Fixed
