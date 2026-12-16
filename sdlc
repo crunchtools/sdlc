@@ -1668,6 +1668,42 @@ GRYPE_DB = CACHE / "grype"
 SCAN_ROOT = Path("/scan")
 
 
+def scan_annotations(report: Path, fail_on: str, *, only_fixed: bool) -> list[str]:
+    """One `::error::` per finding that failed container-scan, from grype's JSON.
+
+    A CI log reader that keeps only error lines otherwise sees that the gate
+    failed and not which package failed it (postiz 0.8.5-0.8.7, a2546). These
+    are the rows the gate counted: grype files what `.grype.yaml` ignores, and
+    with --only-fixed what has no fix, under `ignoredMatches`, so only
+    `matches` is read, and only at or above the threshold. A report that cannot
+    be read still says the scan failed, in one line.
+    """
+    floor = GRYPE_SEVERITIES.index(fail_on)
+    try:
+        doc = json.loads(report.read_text())
+    except OSError, ValueError:
+        doc = {}
+    matches = doc.get("matches") or [] if isinstance(doc, dict) else []
+    lines: list[str] = []
+    for m in matches:
+        vuln, pkg = m.get("vulnerability") or {}, m.get("artifact") or {}
+        severity = str(vuln.get("severity", "")).lower()
+        fix = vuln.get("fix") or {}
+        if severity not in GRYPE_SEVERITIES or GRYPE_SEVERITIES.index(severity) < floor:
+            continue
+        if only_fixed and fix.get("state") != "fixed":
+            continue
+        fixed_in = ", ".join(fix.get("versions") or []) or "no fixed version"
+        msg = (
+            f"{vuln.get('id', '?')}: {pkg.get('name', '?')} {pkg.get('version', '?')} "
+            f"({pkg.get('type', '?')}), fixed in {fixed_in}"
+        )
+        msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        lines.append(f"::error title=container-scan {severity}::{msg}")
+    unnamed = f"grype found a {fail_on} or worse; its JSON report did not say which"
+    return list(dict.fromkeys(lines)) or [f"::error title=container-scan::{unnamed}"]
+
+
 def t_scan_rootfs() -> int:
     """The in-image half of container-scan: grype over the image podman mounted.
 
@@ -1691,7 +1727,8 @@ def t_scan_rootfs() -> int:
         "-o",
         "table",
     ]
-    if os.environ.get("SDLC_SCAN_ONLY_FIXED", "1") == "1":
+    only_fixed = os.environ.get("SDLC_SCAN_ONLY_FIXED", "1") == "1"
+    if only_fixed:
         cmd.append("--only-fixed")
     env = dict(os.environ)
     env.update({"GRYPE_DB_CACHE_DIR": str(GRYPE_DB), "GRYPE_CHECK_FOR_APP_UPDATE": "false"})
@@ -1704,12 +1741,17 @@ def t_scan_rootfs() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX)
     except OSError as exc:
         cannot(f"cannot use grype's database cache at {GRYPE_DB}: {exc}")
-    with lock:
-        rc = run(cmd, env=env)[0]
+    # The same scan, also written as JSON: the table is for a person, the JSON
+    # is what scan_annotations() reads to name each row that failed the gate.
+    with lock, tempfile.TemporaryDirectory(prefix="sdlc-grype-") as tmp:
+        report = Path(tmp, "grype.json")
+        rc = run([*cmd, "-o", f"json={report}"], env=env)[0]
+        if rc == 2:  # noqa: PLR2004 -- grype's own "above the threshold"
+            for line in scan_annotations(report, fail_on, only_fixed=only_fixed):
+                print(line, flush=True)
+            return FOUND
     if rc == 0:
         return CLEAN
-    if rc == 2:  # noqa: PLR2004 -- grype's own "above the threshold"
-        return FOUND
     cannot(
         f"grype could not scan the image (exit {rc}). Its vulnerability database is "
         f"downloaded on first use, so a refused network is the usual cause."

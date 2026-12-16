@@ -30,6 +30,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2155,11 +2156,16 @@ check("workflow-lint: gate must be a boolean", isinstance(got, str) and "gate" i
 
 FAKE_GRYPE = """#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_DIR/argv"
+for a in "$@"; do
+  case "$a" in json=*) [ -f "$FAKE_DIR/report" ] && cp "$FAKE_DIR/report" "${a#json=}" ;; esac
+done
 exit "$(cat "$FAKE_DIR/rc")"
 """
 
 
-def scan_with(grype_rc: int, *, broken_cache: bool = False, **env) -> tuple[int | str, list[str]]:
+def scan_with(
+    grype_rc: int, *, broken_cache: bool = False, report: Path | None = None, **env
+) -> tuple[int | str, list[str], str]:
     with tempfile.TemporaryDirectory() as root:
         bindir = Path(root, "bin")
         bindir.mkdir()
@@ -2167,6 +2173,8 @@ def scan_with(grype_rc: int, *, broken_cache: bool = False, **env) -> tuple[int 
         fake.write_text(FAKE_GRYPE)
         fake.chmod(0o755)
         Path(root, "rc").write_text(str(grype_rc))
+        if report:
+            shutil.copy(report, Path(root, "report"))
         Path(root, "scan").mkdir()
         saved = (dict(os.environ), S.SCAN_ROOT, S.GRYPE_DB, S.REPO)
         os.environ.update({"PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DIR": root, **env})
@@ -2175,8 +2183,9 @@ def scan_with(grype_rc: int, *, broken_cache: bool = False, **env) -> tuple[int 
         if broken_cache:
             Path(root, "cache").write_text("a file where a directory goes")
         S.GRYPE_DB = Path(root, "cache", "grype")
+        shown = io.StringIO()
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(shown):
                 out: int | str = S.t_scan_rootfs()
         except S.CannotRunError as exc:
             out = str(exc)
@@ -2186,10 +2195,10 @@ def scan_with(grype_rc: int, *, broken_cache: bool = False, **env) -> tuple[int 
             S.SCAN_ROOT, S.GRYPE_DB, S.REPO = saved[1:]
         argv_file = Path(root, "argv")
         argv = argv_file.read_text().split("\n") if argv_file.is_file() else []
-    return out, argv
+    return out, argv, shown.getvalue()
 
 
-out, argv = scan_with(0)
+out, argv, _ = scan_with(0)
 check("scan-rootfs: grype 0 is clean", out == S.CLEAN, str(out))
 check(
     "scan-rootfs fails on a fixable critical by default",
@@ -2198,19 +2207,58 @@ check(
     and "--only-fixed" in argv,
     str(argv),
 )
-out, _ = scan_with(2)
+out, _, _ = scan_with(2)
 check("scan-rootfs: grype 2, above the threshold, is a finding", out == S.FOUND, str(out))
-out, _ = scan_with(1)
+out, _, _ = scan_with(1)
 check("scan-rootfs: grype 1 could not scan, which is a 2", isinstance(out, str), str(out))
-out, argv = scan_with(0, SDLC_SCAN_FAIL_ON="high", SDLC_SCAN_ONLY_FIXED="0")
+out, argv, _ = scan_with(0, SDLC_SCAN_FAIL_ON="high", SDLC_SCAN_ONLY_FIXED="0")
 check(
     "scan-rootfs takes its threshold and drops --only-fixed when told",
     argv[argv.index("--fail-on") + 1] == "high" and "--only-fixed" not in argv,
     str(argv),
 )
-out, _ = scan_with(0, SDLC_SCAN_FAIL_ON="severe")
+
+# A failed scan names each row that failed it, one ::error:: apiece, because a
+# log reader that keeps only error lines saw nothing else (a2546). The fixture
+# holds two fixable Criticals (one listed twice), an unfixed Critical, a fixable
+# High, and a Critical that .grype.yaml accepted, which grype files under
+# ignoredMatches: only the two fixable Criticals are annotated.
+FAILING = Path(__file__).parent / "fixtures" / "grype-failing.json"
+out, _, shown = scan_with(2, report=FAILING)
+errors = [ln for ln in shown.splitlines() if ln.startswith("::error")]
+check(
+    "scan-rootfs: a failed scan annotates each fixable Critical, and nothing else",
+    out == S.FOUND
+    and errors
+    == [
+        "::error title=container-scan critical::GHSA-aaaa-bbbb-cccc: lodash 4.17.15 (npm), "
+        "fixed in 4.17.21",
+        "::error title=container-scan critical::CVE-2024-0001: openssl-libs 3.0.7-1.el10 (rpm), "
+        "fixed in 3.0.15-1.el10, 3.2.4-1.el10",
+    ],
+    shown,
+)
+out, _, shown = scan_with(2, report=FAILING, SDLC_SCAN_FAIL_ON="high", SDLC_SCAN_ONLY_FIXED="0")
+errors = [ln for ln in shown.splitlines() if ln.startswith("::error")]
+check(
+    "scan-rootfs: the annotations follow the gate's own threshold and fix rule",
+    len(errors) == 4  # noqa: PLR2004
+    and any("CVE-2024-0002: glibc" in e and "no fixed version" in e for e in errors)
+    and any(e.startswith("::error title=container-scan high::CVE-2024-0003") for e in errors)
+    and not any("accepted-by-grype-yaml" in e for e in errors),
+    shown,
+)
+out, _, shown = scan_with(2)
+check(
+    "scan-rootfs: a failed scan with no readable report still says so as an error",
+    out == S.FOUND and shown.count("::error") == 1,
+    shown,
+)
+out, _, shown = scan_with(0, report=FAILING)
+check("scan-rootfs: a clean scan annotates nothing", "::error" not in shown, shown)
+out, _, _ = scan_with(0, SDLC_SCAN_FAIL_ON="severe")
 check("scan-rootfs refuses an unknown severity", isinstance(out, str) and "severe" in out, str(out))
-out, _ = scan_with(0, broken_cache=True)
+out, _, _ = scan_with(0, broken_cache=True)
 check(
     "scan-rootfs: a cache it cannot write is a 2, not a traceback",
     isinstance(out, str) and "database cache" in out,
