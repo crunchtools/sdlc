@@ -107,6 +107,10 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     # A `promote_tag` dispatch boots the tag's commit; event is read for nothing else.
     # Unplanned: boot gets no plan, and refuses an image result for any other commit.
     env = _tagged.pinned(event_name, event, env, tools, planned=False)
+    # A scheduled rebuild past the last release boots that release's commit (S4); boot
+    # has no plan, so it names the commit itself, as check did.
+    if event_name == "schedule":
+        env = _tagged.rebuilt(event_name, env, tools, _tagged.scheduled(tools, env))
     repo, sha = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", "")
     if repo.count("/") != 1 or not SHA.fullmatch(sha):
         cannot("GITHUB_REPOSITORY and GITHUB_SHA are required, and the SHA is 40 hex digits")

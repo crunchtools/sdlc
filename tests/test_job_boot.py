@@ -75,12 +75,16 @@ class FakeTools(Tools):
         self.loaded = DIGEST  # the digest the engine reports for the loaded image
         self.tag_sha = TAG_SHA  # the commit refs/tags/v1.2.3 names
         self.http_calls: list[str] = []
+        self.tag_list: list[dict] | None = None  # the repo's tags, as /tags lists them
 
     def http(
         self, method: str, url: str, headers: Mapping[str, str], payload: bytes | None = None
     ) -> Response:
         del method, headers, payload
         self.http_calls.append(url)
+        if self.tag_list is not None and f"/repos/{REPO}/tags?per_page=100&page=" in url:
+            page = int(url.rpartition("=")[2])
+            return Response(200, json.dumps(self.tag_list[(page - 1) * 100 :][:100]).encode())
         assert url.endswith(f"/repos/{REPO}/git/ref/tags/v1.2.3"), url
         doc = {"object": {"type": "commit", "sha": self.tag_sha}}
         return Response(200, json.dumps(doc).encode())
@@ -672,6 +676,56 @@ def test_a_promote_tag_dispatch_refuses_an_image_built_at_the_dispatch_head() ->
     )  # fmt: skip
     assert "not this run's commit" in msg and SHA in msg, msg
     assert not t.shells()
+
+
+def scheduled_tools(*tags: tuple[str, str]) -> FakeTools:
+    """A scheduled run whose repo lists `tags` (name, commit) and whose v1.2.3 names TAG_SHA."""
+    t = FakeTools()
+    t.tag_list = [{"name": name, "commit": {"sha": sha}} for name, sha in tags]
+    return t
+
+
+def test_a_scheduled_rebuild_past_the_last_release_boots_the_tags_commit() -> None:
+    t = scheduled_tools(("v1.2.3", TAG_SHA), ("v1.2.2", "1" * 40), ("moving", SHA))
+    result = {**MERGE, "sha": TAG_SHA, "tag": f"gated-{TAG_SHA}"}
+    rc, out, _ = go(t, CONTRACT, event_name="schedule", result=result)
+    assert rc == 0, out
+    assert t.shells() == ["make contract"]
+    assert any("/git/ref/tags/v1.2.3" in u for u in t.http_calls)  # resolved again, not trusted
+
+
+def test_a_scheduled_rebuild_refuses_an_image_built_at_the_head() -> None:
+    t = scheduled_tools(("v1.2.3", TAG_SHA))
+    msg = refused(t, CONTRACT, event_name="schedule", result=MERGE)
+    assert "not this run's commit" in msg and SHA in msg, msg
+    assert not t.shells()
+
+
+def test_a_scheduled_rebuild_whose_tag_moved_since_it_was_listed_is_a_2() -> None:
+    t = scheduled_tools(("v1.2.3", "1" * 40))  # listed at one commit, resolving to TAG_SHA
+    result = {**MERGE, "sha": TAG_SHA, "tag": f"gated-{TAG_SHA}"}
+    msg = refused(t, CONTRACT, event_name="schedule", result=result)
+    assert "refused" in msg and "v1.2.3" in msg, msg
+    assert not t.shells()
+
+
+def test_a_scheduled_run_whose_head_a_release_names_is_not_pinned() -> None:
+    t = scheduled_tools(("v1.2.3", TAG_SHA), ("v1.2.4", SHA))  # the newest-but-one is the head
+    rc, out, _ = go(t, CONTRACT, event_name="schedule")  # MERGE: the image of the head
+    assert rc == 0, out
+    assert t.shells() == ["make contract"]
+    assert not any("/git/ref/" in u for u in t.http_calls)
+    t = scheduled_tools(("v1.2.3", TAG_SHA), ("v1.2.4", SHA))
+    result = {**MERGE, "sha": TAG_SHA, "tag": f"gated-{TAG_SHA}"}
+    msg = refused(t, CONTRACT, event_name="schedule", result=result)
+    assert "not this run's commit" in msg and TAG_SHA in msg, msg
+
+
+def test_a_scheduled_run_of_a_repo_with_no_release_tag_is_not_pinned() -> None:
+    t = scheduled_tools(("moving", TAG_SHA))
+    rc, out, _ = go(t, CONTRACT, event_name="schedule")
+    assert rc == 0, out
+    assert t.shells() == ["make contract"]
 
 
 def main() -> int:

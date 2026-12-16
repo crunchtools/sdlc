@@ -21,8 +21,9 @@ It does four things, in this order, because a failed check still prints its plan
 4. Every scheduled run audits dependencies, and the weekly one keeps the schedule alive.
 
 One build per release: the plan says `image` on the release merge, and on the weekly
-or parent rebuild only when a release tagged the commit being rebuilt, so unreleased
-code is never published. A `promote_tag` dispatch plans it for that tag's commit, which
+or parent rebuild only of a commit a release tagged: the head when a tag names it,
+else the newest release tag's commit, planned as `rebuild` (sdlc_jobs/_tagged.py), so
+unreleased code is never published. A `promote_tag` dispatch plans it for that tag's commit, which
 this job gates in place of the default branch's head (sdlc_jobs/_tagged.py). A pull
 request runs the container gates only when it changes a Containerfile or a lockfile
 (IMAGE_INPUTS); its other changes wait for the release build. A default-branch push
@@ -669,11 +670,11 @@ def make_plan(
         out["release"] = release_plan(tools, env, root, repo)
         out["image"] = has_image and out["release"] is not None
     elif out["weekly"]:
-        out["image"] = has_image and released_here(tools, env, root)
+        out |= rebuild_plan(tools, env, root, repo, poll=False) if has_image else {}
         step("weekly: keepalive")
         api(tools, env, "PUT", f"/repos/{repo}/actions/workflows/ci.yml/enable")
     elif cron == POLL and has_image:
-        out["image"] = released_here(tools, env, root) and parent_moved(tools, root, repo)
+        out |= rebuild_plan(tools, env, root, repo, poll=True)
     # Every scheduled run audits, not the weekly one alone: GitHub drops scheduled
     # runs under load, and a dropped Monday left master unaudited for a week or more
     # while each Dependabot PR's own audit went red on what master carried (a2481).
@@ -706,8 +707,38 @@ def released_here(tools: Tools, env: Mapping[str, str], root: Path) -> bool:
     """Does a release tag (vX.Y.Z) name this very commit? A rebuild publishes only a release."""
     if release_tags_here(tools, env, root):
         return True
-    print("rebuild: no release tags this commit; the next release takes the new parent")
+    print("rebuild: no release tags this commit")
     return False
+
+
+def rebuild_plan(
+    tools: Tools, env: Mapping[str, str], root: Path, repo: str, *, poll: bool
+) -> dict[str, Any]:
+    """A scheduled rebuild's `image` and `boot`, and its `rebuild` when it is not the head.
+
+    The head when a release tag names it; else the newest release tag's commit
+    (`_tagged.scheduled`), when the App or a maintainer made that tag, whose own
+    tree, fetched beside this one, says whether it has an image, a boot job and, for
+    the poll, a parent that moved. Unreleased content is never planned (S4).
+    """
+    if released_here(tools, env, root):
+        return {"image": not poll or parent_moved(tools, root, repo)}
+    pin = _tagged.scheduled(tools, env)
+    if pin is None:
+        return {"image": False}
+    # Unlike the head, the tag's commit may be on no reviewed branch: the tag itself must
+    # be one the App or a maintainer made before its tree is built.
+    if (why := _tagged.untrusted(tools, env, repo, f"v{pin['version']}")) is not None:
+        cannot(f"{_tagged.REBUILD} v{pin['version']} refused: {why}")
+    tree = Path(tempfile.mkdtemp(prefix="sdlc-rebuild-"))
+    try:
+        fetch_tree(tools, {**env, "GITHUB_SHA": pin["sha"]}, tree, repo)
+        own = images(tree, repo)
+        image = bool(own) and (not poll or parent_moved(tools, tree, repo))
+        boot = any(img.settings.get(key) for img in own for key in BOOT_JOB)
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+    return {"image": image, "boot": boot, _tagged.REBUILD: pin} if image else {"image": False}
 
 
 def pr_files(tools: Tools, env: Mapping[str, str], repo: str, event: dict) -> list[str] | None:

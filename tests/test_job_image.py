@@ -2631,6 +2631,58 @@ def test_a_promote_tag_the_plan_gated_at_another_commit_is_refused() -> None:
     assert not t.built() and not t.pushed()
 
 
+def rebuild_go(t: FakeTools, *, said: str = TAG_SHA, plan: bool = True) -> tuple[int, dict | None]:
+    """A scheduled run at the head, check's plan naming `said` as the tag to rebuild."""
+    check: dict = {"image": True}
+    if plan:
+        check["rebuild"] = {"version": "1.2.3", "sha": said}
+    return go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(check)})
+
+
+def test_a_scheduled_rebuild_past_the_last_release_builds_the_tags_commit() -> None:
+    t = FakeTools()
+    t.tag_sha = TAG_SHA
+    t.tags = f"{TAG_SHA}\trefs/tags/v1.2.3\n"  # what ls-remote says of the tag's own commit
+    rc, result = rebuild_go(t)
+    assert rc == 0, t.log
+    assert result is not None
+    assert result["sha"] == TAG_SHA and result["tag"] == f"gated-{TAG_SHA}", result
+    assert SHA not in json.dumps(result)
+    assert t.built() and t.pushed()
+    assert f"org.opencontainers.image.revision={TAG_SHA}" in t.build_argv()
+    assert stamped(t)["org.opencontainers.image.version"] == "1.2.3"
+
+
+def test_a_scheduled_rebuild_whose_tag_moved_since_check_is_refused() -> None:
+    t = FakeTools()
+    t.tag_sha = SHA  # the tag names another commit now than the plan's
+    try:
+        rebuild_go(t)
+    except CannotRunError as exc:
+        msg = str(exc)
+    else:
+        raise AssertionError("expected a refusal (exit 2)")
+    assert "check planned" in msg, msg
+    assert not t.built() and not t.pushed()
+
+
+def test_a_scheduled_run_with_no_rebuild_in_the_plan_builds_the_head() -> None:
+    t = FakeTools()
+    rc, result = rebuild_go(t, plan=False)
+    assert rc == 0, t.log
+    assert result is not None and result["sha"] == SHA, result
+    assert not t.http_calls  # no tag was resolved
+
+
+def test_a_rebuild_in_the_plan_is_ignored_off_a_schedule() -> None:
+    t = FakeTools()
+    check = {"image": True, "rebuild": {"version": "1.2.3", "sha": TAG_SHA}}
+    rc, result = go(t, QUAY_PARENT, extra={"SDLC_CHECK": json.dumps(check)})
+    assert rc == 0, t.log
+    assert result is not None and result["sha"] == SHA, result
+    assert not t.http_calls
+
+
 def main() -> int:
     tests: list[Callable[[], None]] = [v for k, v in globals().items() if k.startswith("test_")]
     failed = 0

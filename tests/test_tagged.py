@@ -414,6 +414,72 @@ def test_newest_a_listing_that_is_not_a_list_cannot_run() -> None:
     assert "cannot be listed" in refusal(lambda: newest(t))
 
 
+HEAD = "a" * 40  # the default branch's head, past the release
+
+
+def listed(*pairs: tuple[str, str]) -> list[dict]:
+    return [{"name": n, "commit": {"sha": c}} for n, c in pairs]
+
+
+def scheduled(t: FakeTools) -> dict | None:
+    return quietly(lambda: _tagged.scheduled(t, {**ENV, "GITHUB_SHA": HEAD}))
+
+
+def test_scheduled_names_the_newest_release_when_the_head_is_past_it() -> None:
+    t = FakeTools()
+    t.pages = {1: listed(("v1.10.0", COMMIT), ("v1.9.9", MOVED), ("v2.0.0-rc1", HEAD))}
+    assert scheduled(t) == {"version": "1.10.0", "sha": COMMIT}
+
+
+def test_scheduled_is_none_on_a_tagged_head_or_with_no_release() -> None:
+    t = FakeTools()
+    t.pages = {1: listed(("v1.2.3", COMMIT), ("v1.0.0", HEAD))}
+    assert scheduled(t) is None, "an older release on the head is still a release here"
+    t.pages = {1: listed(("nightly", HEAD), ("v1.2", COMMIT))}
+    assert scheduled(t) is None
+
+
+def test_scheduled_reads_every_page() -> None:
+    t = FakeTools()
+    t.pages = {1: listed(*[("v0.0.1", MOVED)] * _tagged.PER_PAGE), 2: listed(("v0.1.0", COMMIT))}
+    assert scheduled(t) == {"version": "0.1.0", "sha": COMMIT}
+
+
+def test_scheduled_an_unreadable_listing_or_commit_cannot_run() -> None:
+    t = FakeTools()
+    t.pages = {1: {"message": "nope"}}
+    assert "cannot be listed" in refusal(lambda: scheduled(t))
+    t.pages = {1: [{"name": "v1.2.3", "commit": {}}]}
+    assert "does not name a commit" in refusal(lambda: scheduled(t))
+
+
+def rebuilt(t: FakeTools, said: object, event_name: str = "schedule") -> Any:
+    env = {**ENV, "GITHUB_SHA": HEAD}
+    return quietly(lambda: _tagged.rebuilt(event_name, env, t, said))
+
+
+def test_rebuilt_pins_a_schedule_to_the_tags_commit() -> None:
+    env = rebuilt(FakeTools(), {"version": "1.2.3", "sha": COMMIT})
+    assert env["GITHUB_SHA"] == COMMIT and env["SDLC_SCHEDULED_SHA"] == HEAD
+
+
+def test_rebuilt_leaves_a_tagged_head_and_every_other_event_alone() -> None:
+    t = FakeTools()
+    assert rebuilt(t, None)["GITHUB_SHA"] == HEAD
+    for event_name in ("push", "workflow_dispatch", "pull_request"):
+        assert rebuilt(t, {"version": "1.2.3", "sha": COMMIT}, event_name)["GITHUB_SHA"] == HEAD
+    assert not t.calls, "nothing to resolve"
+
+
+def test_rebuilt_refuses_a_moved_tag_or_a_malformed_plan() -> None:
+    t = FakeTools()
+    assert "check planned: refused" in refusal(
+        lambda: rebuilt(t, {"version": "1.2.3", "sha": MOVED})
+    )
+    for bad in ({"version": "1.2"}, {"sha": COMMIT}, "1.2.3", {"version": "01.2.3"}):
+        assert "not a release version" in refusal(lambda said=bad: rebuilt(t, said)), bad
+
+
 def main() -> int:
     tests = {n: f for n, f in globals().items() if n.startswith("test_") and callable(f)}
     failed = 0
