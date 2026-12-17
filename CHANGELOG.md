@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.34.2] - 2026-12-17
+
+### Fixed
+
+- The boot job's free-disk step no longer fails on a GitHub-hosted runner that has dropped one of the SDK directories it clears (such as /opt/ghc); it mounts their parent directories and skips any that are missing.
+
 ## [0.34.1] - 2026-12-16
 
 ### Fixed
