@@ -301,11 +301,34 @@ def test_free_disk_empties_the_sdks_and_prunes_before_the_pull_on_github_hosted(
         t.verbs()
     )
     run = t.argvs[3]
-    for d in boot.SDK_DIRS:
-        assert any(w.startswith(f"{d}:/free/") for w in run), (d, run)
+    mounts = [run[i + 1] for i, w in enumerate(run) if w == "-v"]
+    assert mounts == [
+        "/opt:/free/opt",
+        "/usr/local/lib:/free/usr/local/lib",
+        "/usr/share:/free/usr/share",
+    ]
     assert SELF in run and "--network=none" in run and run[-1] == boot.EMPTY
     assert t.argvs[4][4:] == ["image", "prune", "--all", "--force"]
     assert t.argvs[5][0] == "skopeo" and t.argvs[5][-2] == f"docker://{REF}@{DIGEST}"
+
+
+def test_free_disk_empties_the_sdks_present_and_skips_one_the_runner_dropped() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        for p in boot.SDK_PARENTS:
+            Path(root + p).mkdir(parents=True)
+        dropped, *kept = boot.SDK_DIRS
+        for d in kept:
+            Path(root + d, "sdk", "bin").mkdir(parents=True)
+            Path(root + d, ".hidden").write_text("x")
+        Path(root, "usr/share/keep").write_text("x")
+        done = subprocess.run(
+            ["sh", "-c", boot.empty(root)], check=False, capture_output=True, text=True
+        )
+        assert done.returncode == 0 and not done.stderr, done
+        assert not Path(root + dropped).exists()
+        for d in kept:
+            assert Path(root + d).is_dir() and not any(Path(root + d).iterdir()), d
+        assert Path(root, "usr/share/keep").exists(), "free-disk touched a parent's other entry"
 
 
 def test_free_disk_with_no_known_image_of_the_job_is_a_2() -> None:
