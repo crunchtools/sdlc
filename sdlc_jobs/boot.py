@@ -34,7 +34,9 @@ an ephemeral VM with its own engine, running one job and gone.
 from __future__ import annotations
 
 import json
+import os
 import secrets
+import shlex
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -88,9 +90,23 @@ PASSED = (
 SOCKET_PATH = "/var/run/docker.sock"  # where the fleet file mounts the runner's socket
 PULL = ".sdlc-boot-pull"  # under the workspace: the pull's policy and archive, gone after
 TMP = ".sdlc-boot-tmp"  # under the workspace: the shell's TMPDIR and HOME, on the runner
-# container-release's free-disk list, on a GitHub-hosted runner.
-EMPTY = "find /free -mindepth 2 -maxdepth 2 -exec rm -rf {} +"
+# container-release's free-disk list, on a GitHub-hosted runner. The runner image drops
+# one now and then (/opt/ghc went), so their parents are what is mounted, always there,
+# and each listed directory is emptied only if it is present.
 SDK_DIRS = ("/usr/share/dotnet", "/usr/local/lib/android", "/opt/ghc", "/opt/hostedtoolcache")
+SDK_PARENTS = tuple(sorted({os.path.dirname(d) for d in SDK_DIRS}))
+
+
+def empty(root: str) -> str:
+    """The shell that empties each SDK directory present under `root`, skipping the rest."""
+    dirs = " ".join(shlex.quote(root + d) for d in SDK_DIRS)
+    return (
+        f'for d in {dirs}; do if [ -d "$d" ]; then '
+        'find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; fi; done'
+    )
+
+
+EMPTY = empty("/free")
 
 
 def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> int:
@@ -339,15 +355,16 @@ def sibling(ctx: Ctx, name: str, image: str, shell: str) -> list[str]:
 def free_disk(ctx: Ctx) -> None:
     """container-release's free-disk: empty the SDK directories, then prune images.
 
-    Only on a GitHub-hosted runner, whose SDKs are root's: each directory is
-    mounted into a container of this job's own image and emptied there. Our runners
+    Only on a GitHub-hosted runner, whose SDKs are root's: their parents are mounted
+    into a container of this job's own image, and each SDK directory present is
+    emptied there; one the runner image no longer ships is skipped. Our runners
     carry no SDKs, so there it is a no-op that says so.
     """
     step("free-disk")
     if ctx.env.get("RUNNER_ENVIRONMENT") != "github-hosted":
         print("free-disk: not a GitHub-hosted runner, which has no SDKs to remove", flush=True)
         return
-    mounts = [w for i, d in enumerate(SDK_DIRS) for w in ("-v", f"{d}:/free/{i}")]
+    mounts = [w for p in SDK_PARENTS for w in ("-v", f"{p}:/free{p}")]
     must(
         ctx.tools,
         [
