@@ -44,7 +44,7 @@ from fake_github import FakeGitHub, FakeRunner, carries_credential, check, finis
 
 from sdlc_jobs import _core as core
 from sdlc_jobs import renovate
-from sdlc_jobs._app_token import org_token
+from sdlc_jobs._app_token import granted, org_token
 from sdlc_jobs._github import CannotRunError
 from sdlc_jobs._tools import Site
 
@@ -213,6 +213,7 @@ def scenario(
     config: dict[str, Any] | None = GLOBAL,
     installed: list[dict[str, Any]] = INSTALLED,
     run: FakeRenovate | None = None,
+    **job: Any,
 ) -> dict[str, Any]:
     work = Path(tempfile.mkdtemp(dir=TMP))
     if config is not None:
@@ -245,7 +246,7 @@ def scenario(
     mint = Minter()
     run = run or FakeRenovate(*rcs)
     sock = FakeSocket()
-    job = renovate.Job(site, mint, sock, run)
+    job = renovate.Job(site, mint, sock, run, **job)
     try:
         out: object = quiet(job.run, real)
     except Exception as err:  # a CannotRunError, or the crash a scenario raises
@@ -390,6 +391,43 @@ check(
     "the write set is never minted for the whole installation",
     all(repo for perms, repo in real["mint"].asked if perms == renovate.WRITE),
 )
+# The installation's grant, read before any token is asked for (a2569): a
+# token asking for one permission more than it grants is a 422 for all of it.
+ALL = {**renovate.WRITE, "metadata": "read"}
+lacking = scenario(
+    real=True, grant=lambda: {k: v for k, v in ALL.items() if k != "vulnerability_alerts"}
+)
+check("a real run without an optional permission still passes", lacking["out"] == 0)
+check(
+    "it asks for the write set less what the installation does not grant",
+    lacking["mint"].asked[1:]
+    == [
+        ({k: v for k, v in renovate.WRITE.items() if k != "vulnerability_alerts"}, r) for r in REPOS
+    ],
+    str(lacking["mint"].asked),
+)
+granted_all = scenario(real=True, grant=lambda: {**ALL, "checks": "write"})
+check(
+    "a grant above the level asked for is enough",
+    granted_all["mint"].asked[1:] == [(renovate.WRITE, r) for r in REPOS],
+)
+short = scenario(real=True, grant=lambda: {**ALL, "statuses": "read"})
+check(
+    "a required permission the installation lacks is a 2 that names it, before any token",
+    isinstance(short["out"], CannotRunError)
+    and "statuses: write (it has read)" in str(short["out"])
+    and short["mint"].asked == [],
+    str(short["out"]),
+)
+dry_short = scenario(
+    real=False, grant=lambda: {"metadata": "read", "contents": "read", "pull_requests": "read"}
+)
+check(
+    "a dry run names what its read set lacks",
+    isinstance(dry_short["out"], CannotRunError)
+    and "issues: read (it has none)" in str(dry_short["out"]),
+)
+
 (_argv, child), _ = real["run"].calls
 check(
     "the real run keeps the window and writes",
@@ -546,6 +584,21 @@ check(
     "org_token named repositories mints for those alone",
     app.made("POST", "/app/installations/*")[-1][2]
     == {"permissions": renovate.WRITE, "repositories": ["a"]},
+)
+check(
+    "granted reads the permissions of the org's installation",
+    granted(
+        FakeGitHub(
+            {
+                ("GET", "/orgs/crunchtools/installation"): {
+                    "id": 77,
+                    "permissions": {"issues": "write"},
+                }
+            }
+        ),
+        "crunchtools",
+    )
+    == {"issues": "write"},
 )
 check("org_token masks the token", "::add-mask::org-tok" in printed.getvalue())
 check("org_token revokes each token on exit", len(app.made("DELETE", "/installation/token")) == 2)

@@ -81,6 +81,13 @@ def org_token(
         yield token, slug
 
 
+def granted(app: Api, org: str) -> dict[str, str]:
+    """What `org`'s installation of the App grants, permission name to level.
+    `app` is the API as the App itself. A token that asks for more is a 422."""
+    perms = app.request("GET", f"/orgs/{org}/installation").get("permissions") or {}
+    return {str(name): str(level) for name, level in perms.items()}
+
+
 @contextmanager
 def minted(
     app: Api, installation: int, body: Mapping[str, object], api_for: Callable[[str], Api]

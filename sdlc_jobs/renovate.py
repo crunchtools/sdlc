@@ -62,7 +62,7 @@ from typing import Any
 
 from sdlc_jobs import _core as core
 from sdlc_jobs import _tools as tools
-from sdlc_jobs._app_token import app_jwt, org_token
+from sdlc_jobs._app_token import app_jwt, granted, org_token
 from sdlc_jobs._github import OK, CannotRunError, GitHub, contract, default_branch, repo_of
 from sdlc_jobs._tools import Site
 
@@ -95,6 +95,12 @@ WRITE = {
     "checks": "read",
     "vulnerability_alerts": "read",
 }
+# Renovate gets by without these, warning of it itself, so the job asks for
+# them only when the installation grants them: asking for one it does not is a
+# 422 for the whole token, and no repository is renovated (a2569).
+OPTIONAL = ("checks", "vulnerability_alerts")
+RANK = {"read": 1, "write": 2, "admin": 3}
+INSTALLATIONS = f"https://github.com/organizations/{ORG}/settings/installations"
 # Renovate's working tree in the nested container: an anonymous volume, on disk.
 WORK = "/work"
 # node at mode 0111 (the Containerfile), so the Renovate it runs is not dumpable.
@@ -127,6 +133,8 @@ COUNTS = (
 
 # (permissions, a repository or None for the whole installation) -> (token, slug)
 Mint = Callable[[Mapping[str, str], str | None], AbstractContextManager[tuple[str, str]]]
+# What the installation grants, permission name to level.
+Grant = Callable[[], Mapping[str, str]]
 Stream = Callable[[Sequence[str], Mapping[str, str], Path], int]
 
 
@@ -158,7 +166,10 @@ def main(event_name: str, event: dict[str, Any], env: Mapping[str, str]) -> int:
             app = GitHub(app_jwt(CLIENT_ID, key, time.time()))
             return org_token(app, ORG, perms, repositories=names)
 
-        return Job(site, mint, core.Tools()).run(real)
+        def grant() -> Mapping[str, str]:
+            return granted(GitHub(app_jwt(CLIENT_ID, key, time.time())), ORG)
+
+        return Job(site, mint, core.Tools(), grant=grant).run(real)
 
 
 def is_real(event_name: str, event: Mapping[str, Any], env: Mapping[str, str]) -> bool:
@@ -174,6 +185,15 @@ def is_real(event_name: str, event: Mapping[str, Any], env: Mapping[str, str]) -
             raise CannotRunError("a renovate dry run starts from the default branch only")
         return False
     raise CannotRunError(f"renovate runs on schedule and workflow_dispatch, not {event_name!r}")
+
+
+def shortfall(wanted: Mapping[str, str], has: Mapping[str, str]) -> dict[str, str]:
+    """Each permission of `wanted` that `has` falls short of, with what it has."""
+    return {
+        name: f"{name}: {level} (it has {has.get(name, 'none')})"
+        for name, level in wanted.items()
+        if RANK.get(has.get(name, ""), 0) < RANK[level]
+    }
 
 
 @contextmanager
@@ -226,6 +246,7 @@ class Walk:
     settings: Mapping[str, Any]
     author: str
     real: bool
+    perms: Mapping[str, str]
     log: Path
 
 
@@ -238,6 +259,7 @@ class Job:
     mint: Mint
     tools: core.Tools
     runner: Stream = field(default=stream)
+    grant: Grant | None = None  # None: ask for the set as it stands
     lockdown: list[str] | None = None  # no_new_privileges's answer, asked once
 
     def nnp(self) -> list[str]:
@@ -252,13 +274,14 @@ class Job:
         settings, image = self.settings(self.config()), self.image()
         log = self.site.work / "renovate.log"
         print(f"renovate: {'a real run' if real else 'a dry run'} of {ORG}/*, config {CONFIG}")
+        perms = self.fit(WRITE if real else READ)
         deadline = time.monotonic() + CONTAINER_SECONDS
         with interruptible():
             with self.mint(DISCOVER, None) as (token, slug):
                 repos = self.discover(token, settings)
                 author = self.author(token, slug)
             print(f"renovate: {len(repos)} repositories, each with a token for it alone")
-            failed = self.each(Walk(image, settings, author, real, log), repos, deadline)
+            failed = self.each(Walk(image, settings, author, real, perms, log), repos, deadline)
         self.summarise(log)
         if failed:
             raise CannotRunError(
@@ -286,12 +309,27 @@ class Job:
         alone = {**walk.settings, "autodiscover": False, "repositories": [repo]}
         # Inner to outer on every path, a signal included: the container goes,
         # then the token is revoked as the mint's context exits.
-        with self.mint(WRITE if walk.real else READ, repo) as (token, _slug):
+        with self.mint(walk.perms, repo) as (token, _slug):
             env = self.child(token, walk.author, alone, walk.real)
             try:
                 return self.runner(self.nested(walk.image, name, seconds), env, walk.log)
             finally:
                 self.remove(name)
+
+    def fit(self, wanted: Mapping[str, str]) -> dict[str, str]:
+        """`wanted` less the OPTIONAL permissions the installation does not grant,
+        each one warned of; CannotRunError naming any other it does not grant."""
+        if self.grant is None:
+            return dict(wanted)
+        gaps = shortfall(wanted, self.grant())
+        if must := [gap for name, gap in gaps.items() if name not in OPTIONAL]:
+            raise CannotRunError(
+                f"the Renovate App's installation on {ORG} does not grant {', '.join(must)}; "
+                f"an org owner grants it in the App's settings and approves it at {INSTALLATIONS}"
+            )
+        for gap in gaps.values():
+            print(f"::warning::renovate runs without {gap}: the installation does not grant it")
+        return {name: level for name, level in wanted.items() if name not in gaps}
 
     def config(self) -> Path:
         """renovate/self-hosted.json from this run's commit of the constitution."""
