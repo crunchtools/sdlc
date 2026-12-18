@@ -73,7 +73,7 @@ tree_version() {
 
 SHELL_FILES='bin/sdlc bin/sdlc-bootstrap boot/sdlc scripts/self.sh scripts/release-version.sh
   scripts/break-glass.sh scripts/revision-of.sh scripts/sign-digest.sh scripts/attest-digest.sh
-  scripts/mirror-parent.sh tests/test_mirror_parent.sh tests/contract.sh
+  scripts/mirror-parent.sh tests/test_mirror_parent.sh scripts/mirror-bases.sh tests/test_mirror_bases.sh tests/contract.sh
   tests/test_host_contract.sh tests/test_container_stack.sh tests/test_node_stack.sh
   tests/test_bootc_stack.sh tests/test_docs_stack.sh tests/test_revision_of.sh
   tests/test_bootstrap.sh tests/test_sign_digest.sh tests/test_attest_digest.sh
@@ -119,7 +119,7 @@ test_all() {
   for t in tests/test_host_contract.sh tests/test_bootstrap.sh tests/test_sign_digest.sh \
            tests/test_attest_digest.sh tests/test_provenance.py tests/test_revision_of.sh \
            tests/test_release_version.py tests/test_boot.sh tests/test_self.sh \
-           tests/test_hotfix.sh tests/test_mirror_parent.sh tests/test_vibe.sh tests/test_life_hotfix.sh; do
+           tests/test_hotfix.sh tests/test_mirror_parent.sh tests/test_mirror_bases.sh tests/test_vibe.sh tests/test_life_hotfix.sh; do
     "$t"
   done
   # `sdlc deploy` via ssh against a container of the image just built standing
