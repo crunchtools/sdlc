@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-20
+
+### Fixed
+
+- An image built on a Hummingbird base no longer stops when the quay.io mirror's tag lags Red Hat's signed hi/ tag: the build follows the signed digest, which the mirror still serves.
+
 ## [0.35.0] - 2026-12-20
 
 ### Added
