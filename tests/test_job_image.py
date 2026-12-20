@@ -104,6 +104,7 @@ def plan_text(*, bootc: bool = False) -> str:
 class FakeTools(Tools):
     signer: str | None = None  # the key a quay parent verifies with; None, any key
     built_on: str = PARENT  # the base.digest the published :latest carries, for the poll
+    mirror_held: str = ""  # what the Hummingbird mirror answers for a digest; "" echoes it
 
     def __init__(self) -> None:
         self.argvs: list[list[str]] = []
@@ -322,7 +323,14 @@ class FakeTools(Tools):
                 labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
                 out = json.dumps({"Labels": labels})
             case "inspect":
-                out = self.signed_tag if "registry.access.redhat.com/hi/" in argv[-1] else PARENT
+                ref = argv[-1]
+                out = (
+                    self.signed_tag
+                    if "registry.access.redhat.com/hi/" in ref
+                    else (self.mirror_held if "quay.io/hummingbird/" in ref else "")
+                    or ref.partition("@")[2]
+                    or PARENT
+                )
         return cp(rc, out)
 
     def http(
@@ -693,17 +701,34 @@ def test_hummingbird_mirror_verified_at_red_hat() -> None:
     assert t.policy["default"] == [{"type": "reject"}]
 
 
-def test_hummingbird_mirror_tag_must_match_hi() -> None:
-    """A mirror tag that names a different digest than hi/ does is a rollback: refused."""
+def test_hummingbird_mirror_tag_behind_hi_builds_hi_digest() -> None:
+    """A mirror tag that lags hi/ builds hi/'s signed digest, never the mirror's (a2619)."""
     t = FakeTools()
     t.signed_tag = "sha256:" + "c" * 64
-    msg = refused(t, "FROM quay.io/hummingbird/python:3.14-builder\nRUN true\n")
-    assert "registry.access.redhat.com/hi/python:3.14-builder" in msg, msg
-    assert not any(a[1:2] == ["--policy"] for a in t.argvs)
+    rc, result = go(t, "FROM quay.io/hummingbird/python:3.14-builder\nRUN true\n")
+    assert rc == 0 and result is not None, (rc, t.log)
+    build = next(a for a in t.argvs if "build" in a and "--from" in a)
+    assert build[build.index("--from") + 1] == f"quay.io/hummingbird/python@{t.signed_tag}"
+    assert result["parent"] == f"quay.io/hummingbird/python@{t.signed_tag}"
+    inspected = [a[-1] for a in t.argvs if a[:2] == ["skopeo", "inspect"]]
+    assert f"docker://quay.io/hummingbird/python@{t.signed_tag}" in inspected
+    pulled = [a[-2] for a in t.argvs if a[1:2] == ["--policy"]]
+    assert pulled == [f"docker://registry.access.redhat.com/hi/python@{t.signed_tag}"]
     t = FakeTools()
     t.signed_tag = "sha256:" + "c" * 64
-    refused(t, "FROM quay.io/hummingbird/core-runtime\nRUN true\n")
+    rc, _ = go(t, "FROM quay.io/hummingbird/core-runtime\nRUN true\n")
+    assert rc == 0, (rc, t.log)
     assert "docker://registry.access.redhat.com/hi/core-runtime:latest" in [a[-1] for a in t.argvs]
+
+
+def test_hummingbird_mirror_without_hi_digest_refused() -> None:
+    """The mirror must serve hi/'s digest itself; one it does not have stops the build."""
+    t = FakeTools()
+    t.signed_tag = "sha256:" + "c" * 64
+    t.mirror_held = "sha256:" + "d" * 64
+    msg = refused(t, "FROM quay.io/hummingbird/python:3.14-builder\nRUN true\n")
+    assert t.signed_tag in msg, msg
+    assert not t.built()
 
 
 def test_hummingbird_unverified_pushes_nothing() -> None:
