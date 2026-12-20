@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-20
+
+### Fixed
+
+- A test of the fetch maintenance race no longer races itself: its unprotected control clone ran git maintenance in the background, which could repack the clone under the next fetch and fail the release run.
+
 ## [0.35.1] - 2026-12-20
 
 ### Fixed
