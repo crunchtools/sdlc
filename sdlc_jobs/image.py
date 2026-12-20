@@ -802,7 +802,18 @@ def verify_parent(job: Job, parent: Parent) -> None:
                 ["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{signed}:{tag}"]
             ).strip()
             if at_hi != digest:
-                cannot(f"{image} is {digest} on the mirror but {at_hi!r} at {signed}:{tag}")
+                # The mirror's tag lags hi/ for hours after a Hummingbird push (a2619).
+                # hi/'s signed digest is the truth, so build that; the mirror still
+                # serves it by digest, or skopeo says it does not and the job stops.
+                print(f"{image} is {digest} on the mirror; following {signed}:{tag}", flush=True)
+                if not DIGEST.fullmatch(at_hi):
+                    cannot(f"{signed}:{tag} resolved to {at_hi!r}, not a sha256 digest")
+                held = job.must(
+                    ["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{name}@{at_hi}"]
+                ).strip()
+                if held != at_hi:
+                    cannot(f"the mirror's {name}@{at_hi} is {held!r}: refused")
+                digest, pinned = at_hi, f"{name}@{at_hi}"
         red_hat_verify(job, parent, f"{signed}@{digest}")
     else:
         cannot(f"the parent {image} is on {host}, which this job does not trust: refused")
