@@ -28,7 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sdlc_jobs import _bootstrap, _bump, _core, _tools, check
+from sdlc_jobs import _bootstrap, _bump, _core, _parent, _tools, check
 from sdlc_jobs._core import CannotRunError, Response, Tools
 from sdlc_jobs._github import APP_LOGIN
 from sdlc_jobs._prs import blob_sha, tested_line
@@ -184,7 +184,7 @@ class FakeTools(Tools):
         if argv[:2] == ["skopeo", "inspect"]:
             if "--format" in argv:
                 return cp(0, self.base) if self.base else cp(1)
-            labels = {check.BASE_LABEL: self.built_on} if self.built_on else {}
+            labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
             return cp(0, json.dumps({"Labels": labels}))
         raise AssertionError(f"unexpected argv {argv}")
 
@@ -942,8 +942,50 @@ def test_poll_no_containerfile() -> None:
 
 def test_poll_final_stage() -> None:
     text = "ARG B=reg/x:1\nFROM reg/builder:9 AS build\nFROM ${B} AS mid\nFROM mid\n"
-    assert check.final_base(text) == "reg/x:1"
-    assert check.final_base("FROM scratch\n") is None
+    assert _core.final_base(text) == "reg/x:1"
+    assert _core.final_base("FROM scratch\n") is None
+
+
+RHEL = {"Containerfile": "FROM registry.redhat.io/rhel10/rhel-bootc\nRUN true\n"}
+
+
+def test_a_poll_leaves_a_login_only_parent_to_the_image_job() -> None:
+    """check holds no secret: registry.redhat.io is compared by image, which logs in (a2610)."""
+    t = FakeTools()
+    rc, plan = go("schedule", t, files=RHEL, cron=check.POLL)
+    assert rc == 0 and plan["image"] is True and plan[_parent.POLL] is True
+    assert not [a for a in t.argvs if a[0] == "skopeo"], "inspected without a login"
+
+
+def test_a_poll_past_the_last_release_leaves_its_login_only_parent_to_image() -> None:
+    t = FakeTools()
+    t.tags, t.tag_files = PAST, RHEL
+    plan = go("schedule", t, files=IMAGE, cron=check.POLL)[1]
+    assert plan["image"] is True and plan[_parent.POLL] is True
+    assert plan[check._tagged.REBUILD]["version"] == "1.2.3"
+    assert not [a for a in t.argvs if a[0] == "skopeo"], "inspected without a login"
+
+
+def test_a_moved_parent_rebuilds_without_asking_image_to_compare() -> None:
+    """One moved parent rebuilds them all, so image need not compare the login-only one."""
+    files = {**RHEL, "Containerfile.base": IMAGE["Containerfile"]}
+    files["pyproject.toml"] = (
+        '[[tool.sdlc.images]]\nname = "demo-base"\ncontainerfile = "Containerfile.base"\n'
+    )
+    t = FakeTools()
+    t.base = DIGEST_B
+    plan = go("schedule", t, files=files, cron=check.POLL)[1]
+    assert plan["image"] is True and _parent.POLL not in plan
+    t = FakeTools()
+    plan = go("schedule", t, files=files, cron=check.POLL)[1]
+    assert plan["image"] is True and plan[_parent.POLL] is True, "the anonymous one did not move"
+
+
+def test_the_weekly_rebuild_of_a_login_only_parent_needs_no_compare() -> None:
+    t = FakeTools()
+    plan = go("schedule", t, files=RHEL, cron=check.WEEKLY)[1]
+    assert plan["image"] is True and _parent.POLL not in plan
+    assert not [a for a in t.argvs if a[0] == "skopeo"]
 
 
 def test_gate_failure_still_plans() -> None:
@@ -1878,7 +1920,7 @@ def test_plan_boot_is_true_only_when_an_image_sets_a_boot_job_key() -> None:
 
 def test_poll_reads_the_parent_build_args_choose() -> None:
     text = "ARG B=reg/x:1\nFROM ${B}\n"
-    assert check.final_base(text, {"B": "quay.io/crunchtools/demo-base:latest"}) == (
+    assert _core.final_base(text, {"B": "quay.io/crunchtools/demo-base:latest"}) == (
         "quay.io/crunchtools/demo-base:latest"
     )
 

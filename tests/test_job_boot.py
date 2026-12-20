@@ -751,6 +751,20 @@ def test_a_scheduled_run_of_a_repo_with_no_release_tag_is_not_pinned() -> None:
     assert t.shells() == ["make contract"]
 
 
+def test_an_unchanged_poll_result_on_a_schedule_runs_nothing() -> None:
+    """image compared a login-only parent and nothing moved; boot has nothing to do (a2610)."""
+    t = FakeTools()
+    rc, out, _ = go(t, CONTRACT, event_name="schedule", result={"unchanged": True})
+    assert rc == 0 and not t.acted(), t.acted()
+    assert "nothing to do" in out, out
+
+
+def test_an_unchanged_result_on_a_push_is_a_2() -> None:
+    """Only a scheduled poll hands on unchanged; anywhere else it is a 2."""
+    msg = refused(FakeTools(), CONTRACT, event_name="push", result={"unchanged": True})
+    assert "unchanged outside a scheduled parent poll" in msg, msg
+
+
 def main() -> int:
     tests: list[Callable[[], None]] = [v for k, v in globals().items() if k.startswith("test_")]
     failed = 0

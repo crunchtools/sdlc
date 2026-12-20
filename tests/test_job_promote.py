@@ -1216,6 +1216,34 @@ def test_a_scheduled_run_without_a_rebuild_is_not_pinned() -> None:
     assert t.tags["latest"] == NEW
 
 
+# ------------------------------------------------------------------ an unchanged poll
+
+UNCHANGED = {"unchanged": True}  # what image hands on when a polled parent has not moved
+POLLED = json.dumps({"image": True, "poll": True})  # check's plan for that poll
+
+
+def test_an_unchanged_poll_result_on_a_schedule_signs_nothing() -> None:
+    """image compared a login-only parent and nothing moved; promote has nothing to do (a2610)."""
+    t = FakeTools()
+    rc = go(t, event_name="schedule", result=UNCHANGED, SDLC_CHECK=POLLED)
+    assert rc == 0 and not t.signs() and not t.copies(), t.argvs
+
+
+def test_an_unchanged_result_without_poll_in_the_plan_is_a_2() -> None:
+    """promote is planned, so it finds `poll` in check's plan; without it, unchanged is a 2."""
+    t = FakeTools()
+    msg = refused(
+        t, event_name="schedule", result=UNCHANGED, SDLC_CHECK=json.dumps({"image": True})
+    )
+    assert "unchanged outside a scheduled parent poll" in msg, msg
+
+
+def test_an_unchanged_result_on_a_push_is_a_2() -> None:
+    t = FakeTools()
+    msg = refused(t, event_name="push", result=UNCHANGED, SDLC_CHECK=POLLED)
+    assert "unchanged outside a scheduled parent poll" in msg, msg
+
+
 def main() -> int:
     tests: list[Callable[[], None]] = [v for k, v in globals().items() if k.startswith("test_")]
     failed = 0

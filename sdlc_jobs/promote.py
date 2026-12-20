@@ -58,7 +58,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from sdlc_jobs import _tagged
+from sdlc_jobs import _parent, _tagged
 from sdlc_jobs._core import (
     CLEAN,
     DIGEST,
@@ -231,13 +231,9 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     CannotRunError, exit 2, when an input is malformed or would move a version
     backwards, or a signing or tagging step fails.
     """
-    if event_name not in EVENTS:
-        cannot(f"promote does not run on {event_name!r}: only {', '.join(EVENTS)}")
-    repo = env.get("GITHUB_REPOSITORY", "")
-    if repo.count("/") != 1:
-        cannot("GITHUB_REPOSITORY is not owner/name")
-    if not env.get("GITHUB_TOKEN"):
-        cannot("GITHUB_TOKEN is required: a tag read without it fails open on a private repo")
+    repo = required(event_name, env)
+    if _parent.unchanged(event_name, env, planned=True):
+        return CLEAN
     # A `promote_tag` dispatch promotes the tag's commit; event is read for nothing else.
     env = _tagged.pinned(event_name, event, env, tools, planned=True)
     # A scheduled rebuild past the last release promotes that release's commit (S4).
@@ -277,6 +273,18 @@ def run(event_name: str, event: dict, env: Mapping[str, str], tools: Tools) -> i
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return CLEAN
+
+
+def required(event_name: str, env: Mapping[str, str]) -> str:
+    """This run's owner/name, once the event and the token are ones promote runs on."""
+    if event_name not in EVENTS:
+        cannot(f"promote does not run on {event_name!r}: only {', '.join(EVENTS)}")
+    repo = env.get("GITHUB_REPOSITORY", "")
+    if repo.count("/") != 1:
+        cannot("GITHUB_REPOSITORY is not owner/name")
+    if not env.get("GITHUB_TOKEN"):
+        cannot("GITHUB_TOKEN is required: a tag read without it fails open on a private repo")
+    return repo
 
 
 def rebuilt(event_name: str, env: Mapping[str, str], tools: Tools, repo: str) -> Mapping[str, str]:
