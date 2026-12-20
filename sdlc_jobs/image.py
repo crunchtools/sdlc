@@ -93,6 +93,7 @@ from sdlc_jobs._core import (
     workspace,
 )
 from sdlc_jobs._disk import Disk
+from sdlc_jobs._parent import POLL, UNCHANGED, parent_moved
 from sdlc_jobs._tools import safe_directory
 
 QUAY = "quay.io"
@@ -302,6 +303,8 @@ def build_and_push(job: Job) -> int:
     login(job)
     if job.promote_tag and published(job):
         return FOUND
+    if unmoved(job):
+        return CLEAN
     plan: dict[str, tuple[str, str]] | None = None
     found = False
     for img in job.images:
@@ -317,6 +320,21 @@ def build_and_push(job: Job) -> int:
             return FOUND
     hand_on(job)
     return CLEAN
+
+
+def unmoved(job: Job) -> bool:
+    """Did check leave the parents to this job, which found none moved? (a2610)
+
+    check reads no parent that needs a login; this job, logged in, compares them, and
+    hands on UNCHANGED instead of a build: boot and promote then do nothing.
+    """
+    if job.event != "schedule" or not plan(job.env).get(POLL):
+        return False
+    if parent_moved(job.tools, job.root, job.images, job.auth):
+        return False
+    print("poll: no parent moved since the published build; nothing to build")
+    set_output(job.env, "result", json.dumps({UNCHANGED: True}))
+    return True
 
 
 def published(job: Job) -> bool:

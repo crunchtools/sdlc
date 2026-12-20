@@ -54,7 +54,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sdlc_jobs import _bootstrap, _bump, _tagged, pages
+from sdlc_jobs import _bootstrap, _bump, _parent, _tagged, pages
 from sdlc_jobs._core import (
     BOOT_JOB,
     CANNOT_RUN,
@@ -66,11 +66,9 @@ from sdlc_jobs._core import (
     Image,
     Tools,
     api,
-    build_arg_map,
     call,
     cannot,
     fetch_tree,
-    final_base,
     host_mount,
     image_settings,
     images,
@@ -84,6 +82,7 @@ from sdlc_jobs._core import (
     tool_sdlc,
     workspace,
 )
+from sdlc_jobs._parent import parent_moved
 from sdlc_jobs._prs import CHECK_JOB as REQUIRED_CHECK
 from sdlc_jobs._prs import (
     TREE,
@@ -134,7 +133,6 @@ PER_PAGE = 100
 OK = 200
 # The line `sdlc pip-audit -- --report` prints its JSON report on; the same in `sdlc`.
 AUDIT_REPORT = "SDLC-AUDIT-REPORT "
-BASE_LABEL = "org.opencontainers.image.base.digest"  # what the image job stamps on a build
 # What `sdlc sarif` leaves in its output directory, as code-scanning category -> file.
 # check -> (code-scanning category, the file `sdlc sarif` writes for it)
 SARIF_FILES = {
@@ -722,7 +720,7 @@ def rebuild_plan(
     the poll, a parent that moved. Unreleased content is never planned (S4).
     """
     if released_here(tools, env, root):
-        return {"image": not poll or parent_moved(tools, root, repo)}
+        return polled(tools, root, images(root, repo), poll=poll)
     pin = _tagged.scheduled(tools, env)
     if pin is None:
         return {"image": False}
@@ -734,11 +732,23 @@ def rebuild_plan(
     try:
         fetch_tree(tools, {**env, "GITHUB_SHA": pin["sha"]}, tree, repo)
         own = images(tree, repo)
-        image = bool(own) and (not poll or parent_moved(tools, tree, repo))
+        out = polled(tools, tree, own, poll=poll) if own else {"image": False}
         boot = any(img.settings.get(key) for img in own for key in BOOT_JOB)
     finally:
         shutil.rmtree(tree, ignore_errors=True)
-    return {"image": image, "boot": boot, _tagged.REBUILD: pin} if image else {"image": False}
+    return {**out, "boot": boot, _tagged.REBUILD: pin} if out["image"] else {"image": False}
+
+
+def polled(tools: Tools, root: Path, imgs: list[Image], *, poll: bool) -> dict[str, Any]:
+    """`image` for a rebuild: always on the weekly run, on the poll when a parent moved.
+
+    A parent check cannot read without a login is the image job's to compare: `image`
+    with `poll`, and image builds only when it finds one moved (sdlc_jobs/_parent.py).
+    """
+    if not poll:
+        return {"image": True}
+    moved = parent_moved(tools, root, imgs)
+    return {"image": True, _parent.POLL: True} if moved is None else {"image": moved}
 
 
 def pr_files(tools: Tools, env: Mapping[str, str], repo: str, event: dict) -> list[str] | None:
@@ -803,11 +813,6 @@ def fit(plan: dict[str, Any]) -> str:
     if len(text.encode()) > PLAN_LIMIT:
         cannot(f"the plan is {len(text.encode())} bytes even with only the vulnerable dependencies")
     return text
-
-
-def containerfile(root: Path) -> str | None:
-    """The root Containerfile or Dockerfile, Containerfile first."""
-    return next((f for f in ("Containerfile", "Dockerfile") if (root / f).is_file()), None)
 
 
 def launch(
@@ -1142,37 +1147,6 @@ def audit(tools: Tools, env: Mapping[str, str], root: Path) -> dict | None:
     if not isinstance(report, dict) or not isinstance(report.get("dependencies"), list):
         cannot("pip-audit's report has no dependencies list")
     return report
-
-
-def parent_moved(tools: Tools, root: Path, repo: str) -> bool:
-    """Has any image's final FROM moved since its published image was built on it?
-
-    One moved rebuilds them all: the image job builds every image, siblings in order,
-    so a moved base cascades into what is built FROM it. Unreadable on either side is
-    a 2: a poll that guessed "unchanged" would never rebuild.
-    """
-    return any(moved(tools, root, img) for img in images(root, repo))
-
-
-def moved(tools: Tools, root: Path, img: Image) -> bool:
-    name = img.containerfile or containerfile(root)
-    if name is None:
-        return False
-    text = (root / name).read_text(encoding="utf-8", errors="replace")
-    base = final_base(text, build_arg_map(img.settings))
-    if base is None:
-        return False
-    step(f"poll: {img.name} on {base}")
-    now = must(tools, ["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{base}"]).strip()
-    published = f"{img.ref}:latest"
-    raw = must(tools, ["skopeo", "inspect", f"docker://{published}"])
-    try:
-        built_on = json.loads(raw).get("Labels", {}).get(BASE_LABEL)
-    except (ValueError, AttributeError) as exc:
-        cannot(f"{published} did not inspect as JSON: {exc}")
-    if not built_on:
-        cannot(f"{published} has no {BASE_LABEL} label; cannot tell whether the parent moved")
-    return str(built_on) != now
 
 
 def scan(tools: Tools, env: Mapping[str, str], root: Path, repo: str, *, strict: bool) -> int:

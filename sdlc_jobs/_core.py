@@ -658,6 +658,9 @@ def plan(env: Mapping[str, str]) -> dict:
         rebuild  absent, or {"version": "X.Y.Z", "sha": "<the tag's commit>"} on a
                  scheduled rebuild whose head no release tag names: the newest
                  release tag's commit, which image and promote build in its place
+        poll     absent, or true on a parent poll that found a parent it cannot read
+                 without a login: image compares it with its own and, when nothing
+                 moved, hands on {"unchanged": true} for boot and promote to skip
         pages    bool  pages runs: a repo with [tool.sdlc.pages], on a
                        default-branch push, a bare dispatch, or a poll that found
                        its products' releases differ from the site's index.json

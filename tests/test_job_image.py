@@ -26,7 +26,7 @@ from typing import Unpack
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sdlc_jobs import _boot, _core, _disk, image, promote
+from sdlc_jobs import _boot, _core, _disk, _parent, image, promote
 from sdlc_jobs._core import CannotRunError, Response, RunOptions, Tools
 from sdlc_jobs._tools import git_auth
 
@@ -103,6 +103,7 @@ def plan_text(*, bootc: bool = False) -> str:
 
 class FakeTools(Tools):
     signer: str | None = None  # the key a quay parent verifies with; None, any key
+    built_on: str = PARENT  # the base.digest the published :latest carries, for the poll
 
     def __init__(self) -> None:
         self.argvs: list[list[str]] = []
@@ -317,6 +318,9 @@ class FakeTools(Tools):
                 return cp(1, "", self.probe_err or "manifest unknown")
             case "inspect" if f"{OWN}:gated-" in argv[-1] or f"{OWN}-base:gated-" in argv[-1]:
                 out = self.landed
+            case "inspect" if argv[-1] == f"docker://{OWN}:latest":  # the poll's published image
+                labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
+                out = json.dumps({"Labels": labels})
             case "inspect":
                 out = self.signed_tag if "registry.access.redhat.com/hi/" in argv[-1] else PARENT
         return cp(rc, out)
@@ -611,6 +615,42 @@ def test_a_build_of_no_release_blanks_the_parents_version() -> None:
     labels = stamped(t)
     assert labels["org.opencontainers.image.version"] == ""
     assert promote.label_version(labels) is None
+
+
+POLL_PLAN = {"image": True, "poll": True}  # check deferred a login-only parent to this job
+
+
+def test_a_poll_whose_parent_has_not_moved_builds_nothing_and_hands_on_unchanged() -> None:
+    """check could not read the parent without a login; this job compares it with its own
+    auth file. Nothing moved: no build, no push, and the result boot and promote skip (a2610)."""
+    t = FakeTools()
+    t.built_on = PARENT  # the published image's base.digest equals the base's digest now
+    rc, result = go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)})
+    assert rc == 0 and result == {"unchanged": True}, (rc, result, t.log)
+    assert not t.built() and not t.pushed()
+    poll = next(
+        a for a in t.argvs if a[:2] == ["skopeo", "inspect"] and a[-1] == f"docker://{OWN}:latest"
+    )
+    assert "--authfile" in poll, poll  # the image job's login, not check's anonymous read
+
+
+def test_a_poll_whose_parent_moved_builds_as_a_scheduled_build() -> None:
+    """A parent that moved since the published build cascades a rebuild, as the weekly one."""
+    t = FakeTools()
+    t.built_on = "sha256:" + "e" * 64  # the base moved: not the digest the published image carries
+    rc, result = go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)})
+    assert rc == 0 and t.built() and t.pushed(), (rc, t.log)
+    assert result is not None and "unchanged" not in result
+
+
+def test_a_schedule_without_poll_does_not_compare_the_parent() -> None:
+    """No `poll` in the plan is the weekly rebuild: build, never the parent comparison."""
+    t = FakeTools()
+    rc, _ = go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps({"image": True})})
+    assert rc == 0 and t.built() and t.pushed(), (rc, t.log)
+    assert not any(
+        a[:2] == ["skopeo", "inspect"] and a[-1] == f"docker://{OWN}:latest" for a in t.argvs
+    )
 
 
 def test_red_hat_parent_verified() -> None:

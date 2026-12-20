@@ -1,0 +1,110 @@
+"""The parent poll: has any image's final FROM moved since its published build?
+
+check asks it with no credential, so it reads only what a registry serves anyone; a
+parent on a registry that serves nobody without a login (LOGIN_ONLY) is left to the
+image job, which holds that login. check then plans `image` with `poll`, and image
+asks again with its own auth file: when nothing moved, it hands on UNCHANGED, which
+boot and promote take as nothing to do (a2610). The check job stays secret-free.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+
+from sdlc_jobs._core import (
+    Image,
+    Tools,
+    build_arg_map,
+    cannot,
+    final_base,
+    must,
+    plan,
+    step,
+)
+
+BASE_LABEL = "org.opencontainers.image.base.digest"  # what the image job stamps on a build
+LOGIN_ONLY = ("registry.redhat.io",)  # refuses an anonymous `skopeo inspect`
+POLL = "poll"  # check's plan key: image compares the parents before it builds
+UNCHANGED = "unchanged"  # image's result key: it compared them and nothing moved
+
+
+def parent_moved(
+    tools: Tools, root: Path, imgs: list[Image], auth: Path | None = None
+) -> bool | None:
+    """True when any image's parent moved; None when none moved that could be read
+    without a login and one could not, which only `auth` can answer.
+
+    One moved rebuilds them all: the image job builds every image, siblings in order,
+    so a moved base cascades into what is built FROM it. Unreadable on either side is
+    a 2: a poll that guessed "unchanged" would never rebuild.
+    """
+    deferred = False
+    for img in imgs:
+        now = moved(tools, root, img, auth)
+        if now:
+            return True
+        deferred |= now is None
+    return None if deferred else False
+
+
+def base_of(root: Path, img: Image) -> str | None:
+    """The registry image img's final FROM names; None for none, or no Containerfile."""
+    name = img.containerfile or containerfile(root)
+    if name is None:
+        return None
+    text = (root / name).read_text(encoding="utf-8", errors="replace")
+    return final_base(text, build_arg_map(img.settings))
+
+
+def moved(tools: Tools, root: Path, img: Image, auth: Path | None = None) -> bool | None:
+    base = base_of(root, img)
+    if base is None:
+        return False
+    if auth is None and base.partition("/")[0] in LOGIN_ONLY:
+        step(f"poll: {img.name} on {base}, which needs a login: the image job compares it")
+        return None
+    step(f"poll: {img.name} on {base}")
+    login = ["--authfile", str(auth)] if auth is not None else []
+    now = must(tools, ["skopeo", "inspect", *login, "--format", "{{.Digest}}", f"docker://{base}"])
+    return built_on(tools, f"{img.ref}:latest", login) != now.strip()
+
+
+def built_on(tools: Tools, published: str, login: list[str]) -> str:
+    """The parent digest the published image says it was built on; or a 2."""
+    raw = must(tools, ["skopeo", "inspect", *login, f"docker://{published}"])
+    try:
+        label = json.loads(raw).get("Labels", {}).get(BASE_LABEL)
+    except (ValueError, AttributeError) as exc:
+        cannot(f"{published} did not inspect as JSON: {exc}")
+    if not label:
+        cannot(f"{published} has no {BASE_LABEL} label; cannot tell whether the parent moved")
+    return str(label)
+
+
+def containerfile(root: Path) -> str | None:
+    """The root Containerfile or Dockerfile, Containerfile first."""
+    return next((f for f in ("Containerfile", "Dockerfile") if (root / f).is_file()), None)
+
+
+def unchanged(event_name: str, env: Mapping[str, str], *, planned: bool) -> bool:
+    """Did image hand on UNCHANGED, so this job has nothing to do?
+
+    Only a scheduled poll may: anywhere else it is a 2. `planned` jobs (promote) also
+    find `poll` in check's plan; boot has none, and doing nothing is its safe side.
+    """
+    try:
+        doc = json.loads(env.get("SDLC_IMAGE_RESULT") or "")
+    except ValueError:
+        return False  # the job's own reader says why
+    if not isinstance(doc, dict) or UNCHANGED not in doc:
+        return False
+    if (
+        doc != {UNCHANGED: True}
+        or event_name != "schedule"
+        or (planned and not plan(env).get(POLL))
+    ):
+        cannot(f"image's result {doc!r} is unchanged outside a scheduled parent poll")
+    print("poll: no parent moved since the published build; nothing to do", flush=True)
+    return True
