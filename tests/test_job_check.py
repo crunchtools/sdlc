@@ -2366,7 +2366,17 @@ def test_fetches_start_no_maintenance_to_race_the_next() -> None:
         def maintained(argvs: list[list[str]]) -> int:
             return sum(a[:2] == ["maintenance", "run"] for a in argvs)
 
-        assert maintained(shallow_fetches(src, root / "plain", bare)) == 3  # the race's writer
+        # The plain clone's maintenance still starts, but in the foreground: detached, its
+        # repack races this test's own next fetch, exit 128 (a2621).
+        plain = {
+            **bare,
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "maintenance.autoDetach",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "gc.autoDetach",
+            "GIT_CONFIG_VALUE_1": "false",
+        }
+        assert maintained(shallow_fetches(src, root / "plain", plain)) == 3  # the race's writer
         quiet = {**bare, **_tools.git_env(root / "quiet", "", bare)}
         argvs = shallow_fetches(src, root / "quiet", quiet)
         assert [a[0] for a in argvs].count("fetch") == 3, argvs
