@@ -6,6 +6,16 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-20
+
+### Added
+
+- A daily Mirror workflow copies the upstream build roots that garbage-collect their old digests (Fedora 43 and 45, CentOS Stream 10) into quay.io/crunchtools/fedora and quay.io/crunchtools/centos, keeping each digest it copies under a tag that never moves. A Containerfile pinned to the mirror keeps building after upstream retags, and Renovate still proposes each new digest.
+
+### Fixed
+
+- The 6-hourly check for a moved base image no longer fails on images built on Red Hat's registry, which refuses anyone not logged in. The check job, which holds no secrets, now leaves that comparison to the image job, which already logs in; when the base has not moved, the image, boot and promote jobs finish without building or publishing anything.
+
 ## [0.34.3] - 2026-12-18
 
 ### Fixed
