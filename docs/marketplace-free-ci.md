@@ -63,7 +63,7 @@ jobs:
           --env 'GITHUB_*' --env 'RUNNER_*' --env 'ACTIONS_*' --env CI --env 'SDLC_*' --env VERSION --env DIGEST
           --env 'QUAY_*' --env 'RHSM_*' --env 'REGISTRY_REDHAT_IO_*' --env 'COSIGN_*' --env 'ASHIGARU_*'
           --env 'RENOVATE_*' --env CLAUDE_CODE_OAUTH_TOKEN --env OPENROUTER_API_KEY
-          quay.io/crunchtools/sdlc-bootstrap@sha256:abf7da909c14ae7b32d0a325fce912ec1a955d7bf4032365015b0ec46d9b3296 event
+          quay.io/crunchtools/sdlc-bootstrap@sha256:1e2ebc04e9c071d528cd4b6e3ea4552549fb82044c5bc22c5dd1721cf65ef094 event
   ai:  # model keys and a read token, never an App key; hands its result on in four chunks of at most 112,500 bytes
     if: github.event_name == 'issues' || github.event_name == 'pull_request_target'
     runs-on: &secret ${{ (github.event_name == 'issues' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) || github.event_name != 'issues' && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository)) && vars.UNCACHED_RUNNER_LABEL == 'crunchtools-uncached' && 'crunchtools-uncached' || 'ubuntu-latest' }}
@@ -238,7 +238,7 @@ where a dispatch took minutes.
 
 ## The trust root: sdlc-bootstrap, `:<major>` and a minimum version
 
-The fleet file names `quay.io/crunchtools/sdlc-bootstrap@sha256:abf7da909c14ae7b32d0a325fce912ec1a955d7bf4032365015b0ec46d9b3296`. That is a
+The fleet file names `quay.io/crunchtools/sdlc-bootstrap@sha256:1e2ebc04e9c071d528cd4b6e3ea4552549fb82044c5bc22c5dd1721cf65ef094`. That is a
 literal, so only a reviewed commit to `ci.yml` can change it; no variable can.
 `sdlc-bootstrap` is `bin/sdlc-bootstrap` grown into an image. It holds cosign, the
 **sdlc public key**, the major version it follows and a **minimum version**,
