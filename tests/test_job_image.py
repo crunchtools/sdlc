@@ -36,6 +36,9 @@ PARENT = "sha256:" + "a" * 64
 PUSHED = "sha256:" + "b" * 64
 TREE = "c" * 40
 OWN = "quay.io/crunchtools/demo"
+# skopeo refuses a reference with both a tag and a digest; the fakes refuse it the same
+TAG_AND_DIGEST = re.compile(r"/[^/@]+:[^/@]+@")
+SKOPEO_REFUSES = "Docker references with both a tag and digest are currently not supported"
 US = "\x1f"
 HOST = "/host/ws"
 INSPECT_ME = 2  # `inspect <container id>`, not a state query
@@ -307,6 +310,8 @@ class FakeTools(Tools):
 
     def skopeo(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         rc, out = 0, ""
+        if any(TAG_AND_DIGEST.search(a) for a in argv if a.startswith("docker://")):
+            return cp(1, "", SKOPEO_REFUSES)  # as skopeo does (a2649)
         match argv[1]:
             case "--policy":
                 self.policy = json.loads(Path(argv[2]).read_text())
@@ -649,6 +654,27 @@ def test_a_poll_whose_parent_moved_builds_as_a_scheduled_build() -> None:
     rc, result = go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)})
     assert rc == 0 and t.built() and t.pushed(), (rc, t.log)
     assert result is not None and "unchanged" not in result
+
+
+def test_a_poll_compares_a_digest_pinned_parent_as_written() -> None:
+    """A tag@digest or digest pin is the parent: compared with the published label as
+    written, with this job's login for the label and no registry call for the pin (a2649)."""
+    for pin in (f"python:3.14@{PARENT}", f"python@{PARENT}"):
+        for built_on, moved in ((PARENT, False), ("sha256:" + "e" * 64, True)):
+            t = FakeTools()
+            t.built_on = built_on
+            parent = f"FROM quay.io/hummingbird/{pin}\nRUN true\n"
+            rc, result = go(
+                t, parent, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)}
+            )
+            assert rc == 0, (pin, t.log)
+            assert (result == {"unchanged": True}) is not moved, (pin, result)
+            assert t.built() is moved and t.pushed() is moved, (pin, t.log)
+            if not moved:  # a build resolves its parent; the poll alone asks nothing of it
+                asked = [a for a in t.argvs if a[:2] == ["skopeo", "inspect"] and "--format" in a]
+                assert not asked, f"asked the registry what the pin already says: {asked}"
+            label = next(a for a in t.argvs if a[-1:] == [f"docker://{OWN}:latest"])
+            assert "--authfile" in label, label
 
 
 def test_a_schedule_without_poll_does_not_compare_the_parent() -> None:
