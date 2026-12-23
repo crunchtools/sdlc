@@ -19,6 +19,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 TITLE = "Security Alert: CVEs found in dependencies"
@@ -31,6 +32,16 @@ BRANCH_EVENTS = {"schedule", "push", "workflow_dispatch"}
 def vulnerable(report: dict) -> list[dict]:
     """The dependencies with at least one vulnerability. A malformed report raises."""
     return [dep for dep in report["dependencies"] if dep.get("vulns")]
+
+
+def problems(report: dict) -> list[str]:
+    """What the gate found wrong with the repo's pip-audit exceptions.
+
+    An expired entry, or one whose advisory now has a fix, leaves its finding in
+    the report; a stale one leaves nothing there, so each is carried here and
+    alerts like a finding. A report from before exceptions has none.
+    """
+    return [str(p) for p in (report.get("exceptions") or {}).get("problems") or []]
 
 
 def alerts(issues: list[dict]) -> list[dict]:
@@ -55,11 +66,18 @@ def table(found: list[dict]) -> str:
     return "\n".join(["| Name | Version | ID | Fix Versions |", "| --- | --- | --- | --- |", *rows])
 
 
-def body(found: list[dict], run_url: str) -> str:
+def body(found: list[dict], run_url: str, wrong: Sequence[str] = ()) -> str:
+    listed = f"{table(found)}\n\n" if found else ""
+    if wrong:
+        listed += (
+            "### pip-audit exceptions that no longer hold\n\n"
+            + "".join(f"- {p}\n" for p in wrong)
+            + "\n"
+        )
     return (
         "## Security Vulnerabilities Detected\n\n"
         f"The [latest dependency scan]({run_url}) found vulnerable dependencies.\n\n"
-        f"{table(found)}\n\n"
+        f"{listed}"
         "This issue is rewritten by every scan of the default branch and closed by the "
         "first clean one. Update the affected packages (Renovate usually opens the PR).\n"
     )
@@ -68,16 +86,19 @@ def body(found: list[dict], run_url: str) -> str:
 Action = tuple[str, int | None]
 
 
-def plan(event: str, found: list[dict], open_alerts: list[dict]) -> list[Action]:
+def plan(
+    event: str, found: list[dict], open_alerts: list[dict], wrong: Sequence[str] = ()
+) -> list[Action]:
     """What to do, as (action, issue number or None) pairs. Pure: no I/O.
 
     `fail` fails the job; `create`, `edit` and `close` act on the alert issue.
+    An exception problem (`wrong`) counts as a finding.
     """
     if event == "pull_request":
-        return [("fail", None)] if found else []
+        return [("fail", None)] if found or wrong else []
     if event not in BRANCH_EVENTS:
         return []
-    if not found:
+    if not found and not wrong:
         return [("close", issue["number"]) for issue in open_alerts]
     if not open_alerts:
         return [("create", None)]
@@ -151,8 +172,10 @@ def main() -> int:
     parser.add_argument("--run-url", required=True)
     args = parser.parse_args()
 
-    found = vulnerable(json.loads(args.json.read_text()))
-    print(f"audit: {len(found)} vulnerable dependencies")
+    report = json.loads(args.json.read_text())
+    found = vulnerable(report)
+    wrong = problems(report)
+    print(f"audit: {len(found)} vulnerable dependencies, {len(wrong)} exception problems")
     listing = gh(
         "issue",
         "list",
@@ -167,8 +190,8 @@ def main() -> int:
         "--json",
         "number,title,author",
     )
-    text = body(found, args.run_url)
-    for action, number in plan(args.event, found, alerts(json.loads(listing))):
+    text = body(found, args.run_url, wrong)
+    for action, number in plan(args.event, found, alerts(json.loads(listing)), wrong):
         print(f"audit: {action} {number or ''}".rstrip())
         if action == "fail":
             print("::error::Vulnerable dependencies; see the audit results artifact.")

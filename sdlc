@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import NoReturn
 
@@ -3259,26 +3259,195 @@ def print_pip_audit_report(report: Path) -> None:
     print(AUDIT_REPORT + json.dumps({"dependencies": deps}, separators=(",", ":")), flush=True)
 
 
+# An advisory with no fixed release would turn every pull request in the repo
+# red until upstream ships one. `exceptions` in the pip-audit table accepts it,
+# one advisory at a time, for a while, and only while there is no fix (a2650):
+#
+#   [[tool.sdlc.push.pip-audit.exceptions]]
+#   package = "pillow"
+#   id = "GHSA-rr9w-vmjp-9cg9"
+#   reason = "No fixed release yet; we never decode untrusted images."
+#   expires = 2027-03-01
+#
+# The gate judges pip-audit's JSON report rather than passing --ignore-vuln, so
+# it can see an advisory's fix versions and whether an entry matched at all.
+PIP_AUDIT_EXCEPTION_KEYS = ("package", "id", "reason", "expires")
+PIP_AUDIT_EXCEPTION_DAYS = 90
+_ADVISORY_ID = re.compile(r"CVE-\d{4}-\d{4,}|GHSA(-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+", re.IGNORECASE)
+_DIST_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
+def audit_today() -> date:
+    """Today in UTC, the day an exception's expiry is judged against."""
+    return datetime.now(UTC).date()
+
+
+def pip_audit_exceptions(s: dict, today: date) -> list[dict]:
+    """The pip-audit table's `exceptions`, each checked for shape. A bad entry is a 2.
+
+    One entry is one advisory in one package: no wildcard, no package-wide entry.
+    An expiry already past is not malformed -- the gate fails it as a finding --
+    but one more than PIP_AUDIT_EXCEPTION_DAYS away is, so no entry outlives
+    a quarter without someone writing it again.
+    """
+    stray = sorted(set(s) - {"exceptions"})
+    if stray:
+        cannot(f"pip-audit: unknown setting {', '.join(stray)}; the only one is exceptions")
+    raw = s.get("exceptions", [])
+    if not isinstance(raw, list):
+        cannot("pip-audit: exceptions must be an array of tables, [[...pip-audit.exceptions]]")
+    latest = today + timedelta(days=PIP_AUDIT_EXCEPTION_DAYS)
+    seen: set[tuple[str, str]] = set()
+    entries = []
+    for n, raw_entry in enumerate(raw, 1):
+        entry = pip_audit_exception(f"pip-audit: exception {n}", raw_entry, latest)
+        key = (_dist(entry["package"]), entry["id"].upper())
+        if key in seen:
+            cannot(f"pip-audit: exception {n} repeats {entry['package']} {entry['id']}")
+        seen.add(key)
+        entries.append(entry)
+    return entries
+
+
+def pip_audit_exception(where: str, entry: object, latest: date) -> dict:
+    """One `exceptions` entry, checked for shape; any fault is a 2."""
+    if not isinstance(entry, dict):
+        cannot(f"{where} is not a table")
+    keys = set(entry)
+    if keys != set(PIP_AUDIT_EXCEPTION_KEYS):
+        missing = [k for k in PIP_AUDIT_EXCEPTION_KEYS if k not in keys]
+        extra = sorted(keys - set(PIP_AUDIT_EXCEPTION_KEYS))
+        cannot(
+            f"{where} must have exactly {', '.join(PIP_AUDIT_EXCEPTION_KEYS)}"
+            + (f"; missing {', '.join(missing)}" if missing else "")
+            + (f"; unknown {', '.join(extra)}" if extra else "")
+        )
+    package, advisory, reason, expires = (entry[k] for k in PIP_AUDIT_EXCEPTION_KEYS)
+    if not isinstance(package, str) or not _DIST_NAME.fullmatch(package):
+        cannot(f"{where}: package must be one distribution name, not {package!r}")
+    if not isinstance(advisory, str) or not _ADVISORY_ID.fullmatch(advisory):
+        cannot(f"{where}: id must be one CVE, GHSA or PYSEC id, not {advisory!r}")
+    if not isinstance(reason, str) or not reason.strip():
+        cannot(f"{where} ({package} {advisory}) needs a reason")
+    if not isinstance(expires, date) or isinstance(expires, datetime):
+        cannot(f"{where} ({package} {advisory}): expires must be a TOML date, 2027-03-01")
+    if expires > latest:
+        cannot(
+            f"{where} ({package} {advisory}) expires {expires}, more than "
+            f"{PIP_AUDIT_EXCEPTION_DAYS} days out; the latest allowed today is {latest}"
+        )
+    return {"package": package, "id": advisory, "reason": reason.strip(), "expires": expires}
+
+
+def judge_exceptions(
+    deps: list[dict], exceptions: list[dict], today: date
+) -> tuple[list[dict], list[str], list[str]]:
+    """Apply `exceptions` to a report's dependencies: (kept, applied, problems).
+
+    An entry matches a finding in its package whose id or any alias is the
+    entry's id. A match takes the finding out of the report only while the
+    entry is unexpired and the advisory lists no fix version; otherwise the
+    finding stays and the entry is a problem. An entry that matched nothing is
+    stale, which is a problem too: every problem fails the gate.
+    """
+    used: set[int] = set()
+    applied: list[str] = []
+    problems: list[str] = []
+    kept_deps = []
+    for dep in deps:
+        name = str(dep.get("name", ""))
+        kept = []
+        for vuln in dep.get("vulns") or []:
+            ids = {str(vuln.get("id", "")).upper()}
+            ids |= {str(a).upper() for a in vuln.get("aliases") or []}
+            n = next(
+                (
+                    i
+                    for i, e in enumerate(exceptions)
+                    if _dist(e["package"]) == _dist(name) and e["id"].upper() in ids
+                ),
+                None,
+            )
+            if n is None:
+                kept.append(vuln)
+                continue
+            used.add(n)
+            entry = exceptions[n]
+            finding = f"{name} {dep.get('version', '')} {vuln.get('id', '')}"
+            fixes = [str(v) for v in vuln.get("fix_versions") or []]
+            if entry["expires"] < today:
+                kept.append(vuln)
+                problems.append(f"{finding}: the exception expired on {entry['expires']}")
+            elif fixes:
+                kept.append(vuln)
+                problems.append(
+                    f"{finding}: a fix exists now ({', '.join(fixes)}), so the exception "
+                    f"no longer applies; upgrade and remove it"
+                )
+            else:
+                applied.append(
+                    f"{finding} as {entry['id']}, until {entry['expires']}: {entry['reason']}"
+                )
+        kept_deps.append({**dep, "vulns": kept} if "vulns" in dep else dep)
+    problems += [
+        f"{e['package']} {e['id']}: stale, it matches no finding in this audit; remove it"
+        for i, e in enumerate(exceptions)
+        if i not in used
+    ]
+    return kept_deps, applied, problems
+
+
+def print_findings(deps: list[dict]) -> None:
+    """The findings left after exceptions, as pip-audit's own table lays them out."""
+    rows = [
+        (
+            str(d.get("name", "")),
+            str(d.get("version", "")),
+            str(v.get("id", "")),
+            ", ".join(str(f) for f in v.get("fix_versions") or []),
+        )
+        for d in deps
+        for v in d.get("vulns") or []
+    ]
+    if not rows:
+        return
+    head = ("Name", "Version", "ID", "Fix Versions")
+    widths = [max(len(r[i]) for r in (head, *rows)) for i in range(len(head))]
+    print(
+        f"\nFound {len(rows)} known vulnerabilit{'y' if len(rows) == 1 else 'ies'} "
+        "not covered by an exception"
+    )
+    for r in (head, tuple("-" * w for w in widths), *rows):
+        print(" ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip())
+
+
 def t_pip_audit(s: dict) -> int:
     """Audit the project's locked dependencies, and GATE on it.
 
     17 repos in the fleet run this as `pip-audit … || true`, which means the
     scan cannot fail and has never once blocked anything. This one returns the
-    tool's verdict -- and only the tool's verdict. A network failure is retried,
-    and one that outlasts the retries is a 2, never a 1 that reads as a finding
-    and never a 0 that reads as a pass.
+    tool's verdict -- and only the tool's verdict, less the advisories the
+    repo's `exceptions` accept. A network failure is retried, and one that
+    outlasts the retries is a 2, never a 1 that reads as a finding and never a
+    0 that reads as a pass.
     """
     need_project()
-    report = pip_audit_report_path()
+    exceptions = pip_audit_exceptions(s, audit_today())
+    asked = pip_audit_report_path()
+    # Exceptions are judged on the JSON report, so they need one even when the
+    # caller did not ask to see it.
+    report = asked
+    if report is None and exceptions:
+        report = Path(tempfile.mkdtemp(prefix="sdlc-audit-")) / "audit.json"
     try:
-        return pip_audit_gate(report)
+        return pip_audit_gate(report, exceptions, show=asked is not None)
     finally:
         if report is not None:
             shutil.rmtree(report.parent, ignore_errors=True)
 
 
-def pip_audit_gate(report: Path | None) -> int:
-    """t_pip_audit's run: sync, audit with retries, and print the report if asked."""
+def pip_audit_gate(report: Path | None, exceptions: list[dict], *, show: bool) -> int:
+    """t_pip_audit's run: sync, audit with retries, apply exceptions, print the report if asked."""
     env = project_env()
     sync_project(env)
     pypi, registry = locked_registry(project_dir() / "uv.lock")
@@ -3326,6 +3495,14 @@ def pip_audit_gate(report: Path | None) -> int:
         delay = PIP_AUDIT_BACKOFF[attempt - 1]
         print(f"\npip-audit: {why}; retrying in {delay}s.", flush=True)
         time.sleep(delay)
+    return pip_audit_finish((rc, out, unaudited), report, exceptions, show=show)
+
+
+def pip_audit_finish(
+    result: tuple[int, str, list[str]], report: Path | None, exceptions: list[dict], *, show: bool
+) -> int:
+    """After the last attempt (pip_audit_once's result): what was not audited, then the verdict."""
+    rc, out, unaudited = result
     if unaudited:
         print(
             "\nNOT AUDITED -- no PyPI record, so these were skipped rather than "
@@ -3334,9 +3511,30 @@ def pip_audit_gate(report: Path | None) -> int:
             + "\nA local path or vendored dependency is expected here. Anything "
             "else in this list is a real gap in the scan."
         )
-    if report is not None and rc in (CLEAN, FOUND):
+    # Only a run that reached a verdict is judged; any other status passes through.
+    verdict = rc == CLEAN or (rc == FOUND and _PIP_AUDIT_FOUND.search(out) is not None)
+    if exceptions and report is not None and verdict:
+        return pip_audit_excepted(report, exceptions, show=show)
+    if show and report is not None and rc in (CLEAN, FOUND):
         print_pip_audit_report(report)
     return rc
+
+
+def pip_audit_excepted(report: Path, exceptions: list[dict], *, show: bool) -> int:
+    """The verdict of a finished audit once the repo's exceptions are applied."""
+    deps, applied, problems = judge_exceptions(pip_audit_report(report), exceptions, audit_today())
+    print(
+        "\npip-audit: exceptions applied:" + "".join(f"\n  {a}" for a in applied)
+        if applied
+        else "\npip-audit: exceptions applied: none"
+    )
+    for problem in problems:
+        print(f"::error::pip-audit exception: {problem}")
+    print_findings(deps)
+    if show:
+        doc = {"dependencies": deps, "exceptions": {"applied": applied, "problems": problems}}
+        print(AUDIT_REPORT + json.dumps(doc, separators=(",", ":")), flush=True)
+    return FOUND if problems or any(d.get("vulns") for d in deps) else CLEAN
 
 
 def t_constitution(s: dict) -> int:

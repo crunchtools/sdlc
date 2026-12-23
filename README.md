@@ -509,7 +509,8 @@ tests = ["tests/image/"]
 | `semgrep` | `config` (default `.semgrep`), `tests` (default `.semgrep/run-tests.sh`), `paths` (default `["."]`) |
 | `codeql` | `config` (default `.github/codeql/codeql-config.yml`), `baseline` (default `.sdlc/codeql-baseline.json`) |
 | `constitution` | `manifest` (default `.specify/memory/constitution.md`) |
-| `ruff-check`, `ruff-format`, `lint`, `mypy`, `gourmand`, `secret-scan`, `gatehouse`, `pip-audit`, `hooks-installed` | none |
+| `ruff-check`, `ruff-format`, `lint`, `mypy`, `gourmand`, `secret-scan`, `gatehouse`, `hooks-installed` | none |
+| `pip-audit` | `exceptions` (see [pip-audit exceptions](#pip-audit-exceptions)) |
 | `containerfile-lint` | `containerfiles` (default: the root Containerfile or Dockerfile and every `[[tool.sdlc.images]]` one), `threshold` |
 | `container-build` | the `image-build` kind's settings; `containerfile` defaults to the root one |
 | `container-smoke` | `gate` (default `false`: findings are advisory), `seconds` (default 10), `args`, `env`, `network` (default `false`), `image` |
@@ -520,6 +521,35 @@ tests = ["tests/image/"]
 | `bootc-lint` | `fatal_warnings` (default `false`), `skip` (lint names, see `bootc container lint --list`), `image` |
 | `markdown-lint` | `globs` (default `["**/*.md"]`) |
 | `link-check` | `globs` (default `["."]`, the repo as a directory), `external` (default `false`: `true` also fetches remote links, over the network; a timeout or a 429 is accepted, any other bad answer is a finding, and `.lycheeignore` is how a flaky host is excused) |
+
+### pip-audit exceptions
+
+An advisory with no fixed release would fail every pull request until upstream
+ships one. `exceptions` accepts one such advisory, for a while, and only while
+it stays unfixed:
+
+```toml
+[[tool.sdlc.push.pip-audit.exceptions]]
+package = "pillow"
+id = "GHSA-rr9w-vmjp-9cg9"   # a CVE, GHSA or PYSEC id; any alias of the finding matches
+reason = "No fixed release yet; we never decode untrusted images."
+expires = 2027-03-01         # a TOML date, at most 90 days from the day the gate runs
+```
+
+One entry is one advisory in one package. There is no wildcard, no
+package-wide entry and no environment variable. The gate judges pip-audit's
+JSON report, so an entry covers its finding only while the advisory lists no
+fix version. Every run prints the exceptions it applied. These fail the gate:
+
+- an entry that is malformed, lacks a reason, or expires more than 90 days out
+  (exit 2, before pip-audit runs);
+- an entry past its expiry, one whose advisory now lists a fix, and one that
+  matches no finding, which is stale (exit 1, as a finding).
+
+A finding no entry covers, and a network failure, behave as they do without
+exceptions. The scheduled audit runs the same gate: its report leaves out the
+advisories excepted, and the CVE alert issue treats a broken entry as a
+finding, listing it beside the vulnerable packages.
 
 ### Kinds, for a repo's own checks
 
