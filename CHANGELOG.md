@@ -6,6 +6,20 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-24
+
+### Added
+
+- The pip-audit check can now accept one specific security advisory that has no fixed release yet, so a single upstream problem no longer blocks every change in a project. Each exception names the package and advisory, gives a reason and expires within 90 days. It only covers a package at a version the project already used before the change, so a change cannot add a vulnerable package together with its own exception. It stops applying, and the check fails again, once it expires, once a fix is released, or once the advisory no longer appears. The weekly security scan and its alert follow the same rules.
+
+### Changed
+
+- CI and the example workflow now pin the 0.35.2 bootstrap image, which carries the Hummingbird mirror-lag fix.
+
+### Fixed
+
+- The scheduled base-image check works again for repos that pin their base image by both a tag and a digest. The pinned digest is compared directly with the one the published image was built on, instead of being sent to skopeo, which refuses that form.
+
 ## [0.35.2] - 2026-12-20
 
 ### Fixed
