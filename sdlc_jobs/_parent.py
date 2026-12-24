@@ -5,6 +5,8 @@ parent on a registry that serves nobody without a login (LOGIN_ONLY) is left to 
 image job, which holds that login. check then plans `image` with `poll`, and image
 asks again with its own auth file: when nothing moved, it hands on UNCHANGED, which
 boot and promote take as nothing to do (a2610). The check job stays secret-free.
+A parent pinned by digest (`name@sha256:...` or `name:tag@sha256:...`) is its own
+answer: the pin is compared with the published label and the registry is not asked.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from sdlc_jobs._core import (
+    DIGEST,
     Image,
     Tools,
     build_arg_map,
@@ -62,13 +65,28 @@ def moved(tools: Tools, root: Path, img: Image, auth: Path | None = None) -> boo
     base = base_of(root, img)
     if base is None:
         return False
-    if auth is None and base.partition("/")[0] in LOGIN_ONLY:
+    login = ["--authfile", str(auth)] if auth is not None else []
+    now = parent_now(tools, img, base, login)
+    return None if now is None else built_on(tools, f"{img.ref}:latest", login) != now
+
+
+def parent_now(tools: Tools, img: Image, base: str, login: list[str]) -> str | None:
+    """The digest base names now; None for a login-only tag read without a login."""
+    pin = base.partition("@")[2]
+    if pin:
+        # A digest pin is the parent: it moves only when the Containerfile does, so the
+        # pin is compared as written, with no registry call for it and no login. skopeo
+        # refuses `name:tag@sha256:...` besides (a2649); the image job stamps this digest.
+        if not DIGEST.fullmatch(pin):
+            cannot(f"{img.name}'s parent {base} is pinned to {pin!r}, not a sha256 digest")
+        step(f"poll: {img.name} on {base}, pinned")
+        return pin
+    if not login and base.partition("/")[0] in LOGIN_ONLY:
         step(f"poll: {img.name} on {base}, which needs a login: the image job compares it")
         return None
     step(f"poll: {img.name} on {base}")
-    login = ["--authfile", str(auth)] if auth is not None else []
-    now = must(tools, ["skopeo", "inspect", *login, "--format", "{{.Digest}}", f"docker://{base}"])
-    return built_on(tools, f"{img.ref}:latest", login) != now.strip()
+    argv = ["skopeo", "inspect", *login, "--format", "{{.Digest}}", f"docker://{base}"]
+    return must(tools, argv).strip()
 
 
 def built_on(tools: Tools, published: str, login: list[str]) -> str:

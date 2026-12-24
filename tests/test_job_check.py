@@ -17,6 +17,7 @@ import gzip
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,9 @@ DEFAULT_TIP = "d" * 40
 RELEASE_DAY = "2026-12-04"  # the day the fake's commits were made
 DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
+# skopeo refuses a reference with both a tag and a digest; the fake refuses it the same
+TAG_AND_DIGEST = re.compile(r"/[^/@]+:[^/@]+@")
+SKOPEO_REFUSES = "Docker references with both a tag and digest are currently not supported"
 EVENT = {"repository": {"default_branch": "main"}}
 
 
@@ -182,6 +186,8 @@ class FakeTools(Tools):
         if argv[0] == "git":
             return self.git(argv)
         if argv[:2] == ["skopeo", "inspect"]:
+            if TAG_AND_DIGEST.search(argv[-1]):
+                return cp(1, SKOPEO_REFUSES)  # as skopeo does (a2649)
             if "--format" in argv:
                 return cp(0, self.base) if self.base else cp(1)
             labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
@@ -932,6 +938,67 @@ def test_poll_unreadable() -> None:
         except CannotRunError:
             continue
         raise AssertionError("an unreadable digest must be a 2, never a quiet false")
+
+
+BASES = {  # the three ways a final FROM names its parent
+    "tag": "quay.io/hummingbird/python:3.14",
+    "digest": f"quay.io/hummingbird/python@{DIGEST_A}",
+    "tag@digest": f"quay.io/hummingbird/python:3.14@{DIGEST_A}",
+}
+
+
+def test_the_poll_reads_a_tag_digest_and_tag_at_digest_base_with_and_without_a_login() -> None:
+    """A tag is resolved at the registry; a pin is the parent, compared as written with
+    no registry call and no login for it, since skopeo refuses tag@digest (a2649). The
+    published label is read either way, with the login when the image job holds one."""
+    img = _core.Image("demo", {})
+    for shape, base in BASES.items():
+        for auth in (None, Path("/run/auth.json")):
+            for built_on, want in ((DIGEST_A, False), (DIGEST_B, True)):
+                t = FakeTools()
+                t.built_on = built_on
+                with tempfile.TemporaryDirectory() as tmp:
+                    (Path(tmp) / "Containerfile").write_text(f"FROM {base}\nRUN true\n")
+                    got = _parent.moved(t, Path(tmp), img, auth)
+                case = (shape, auth, built_on)
+                assert got is want, case
+                asked = [a for a in t.argvs if "--format" in a]
+                assert bool(asked) is (shape == "tag"), (case, asked)
+                for argv in t.argvs:
+                    assert ("--authfile" in argv) is (auth is not None), (case, argv)
+
+
+def test_a_poll_compares_a_pinned_base_in_the_plan() -> None:
+    """The trentina shape end to end: a tag@digest final FROM plans nothing when the
+    published image was built on that digest, and a rebuild when it was not."""
+    files = {"Containerfile": f"FROM {BASES['tag@digest']}\nRUN true\n"}
+    t = FakeTools()
+    rc, plan = go("schedule", t, files=files, cron=check.POLL)
+    assert rc == 0 and plan["image"] is False, plan
+    t = FakeTools()
+    t.built_on = DIGEST_B
+    rc, plan = go("schedule", t, files=files, cron=check.POLL)
+    assert rc == 0 and plan["image"] is True and _parent.POLL not in plan, plan
+
+
+def test_a_pinned_login_only_parent_needs_no_login_to_compare() -> None:
+    """The pin is read from the Containerfile, so registry.redhat.io is no reason to defer."""
+    files = {"Containerfile": f"FROM registry.redhat.io/rhel10/rhel-bootc:10.1@{DIGEST_A}\n"}
+    t = FakeTools()
+    plan = go("schedule", t, files=files, cron=check.POLL)[1]
+    assert plan["image"] is False and _parent.POLL not in plan, plan
+    assert [a[-1] for a in t.argvs if a[0] == "skopeo"] == [
+        "docker://quay.io/crunchtools/demo:latest"
+    ], "read more than the published label"
+
+
+def test_a_malformed_pin_cannot_be_compared() -> None:
+    files = {"Containerfile": "FROM quay.io/hummingbird/python:3.14@sha256:abc\n"}
+    try:
+        go("schedule", FakeTools(), files=files, cron=check.POLL)
+    except CannotRunError:
+        return
+    raise AssertionError("a pin that is not a sha256 digest must be a 2")
 
 
 def test_poll_no_containerfile() -> None:
