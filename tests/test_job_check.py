@@ -803,6 +803,14 @@ def test_weekly() -> None:
     assert not gated(t)
 
 
+def test_scheduled_audit_names_head_as_base() -> None:
+    """The scheduled audit's base is HEAD, so a pip-audit exception covers what main locks."""
+    t = FakeTools()
+    go("schedule", t, files=PYPI, cron=check.WEEKLY)
+    audits = [env for command, env in t.launched if command == "pip-audit"]
+    assert audits and audits[0].get("SDLC_DIFF_BASE") == SHA, audits
+
+
 def test_poll_audits() -> None:
     """The 6-hourly run audits too: the weekly one alone is lost when GitHub drops it."""
     t = FakeTools()
