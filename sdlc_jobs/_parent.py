@@ -7,6 +7,9 @@ asks again with its own auth file: when nothing moved, it hands on UNCHANGED, wh
 boot and promote take as nothing to do (a2610). The check job stays secret-free.
 A parent pinned by digest (`name@sha256:...` or `name:tag@sha256:...`) is its own
 answer: the pin is compared with the published label and the registry is not asked.
+A published :latest that inspects but carries no base.digest label (built before the
+image job stamped one, or by hand) has moved: the rebuild stamps it (a2657). An
+inspect that fails or does not answer JSON is still a 2.
 """
 
 from __future__ import annotations
@@ -67,7 +70,10 @@ def moved(tools: Tools, root: Path, img: Image, auth: Path | None = None) -> boo
         return False
     login = ["--authfile", str(auth)] if auth is not None else []
     now = parent_now(tools, img, base, login)
-    return None if now is None else built_on(tools, f"{img.ref}:latest", login) != now
+    if now is None:
+        return None
+    was = built_on(tools, f"{img.ref}:latest", login)
+    return was is None or was != now
 
 
 def parent_now(tools: Tools, img: Image, base: str, login: list[str]) -> str | None:
@@ -89,15 +95,21 @@ def parent_now(tools: Tools, img: Image, base: str, login: list[str]) -> str | N
     return must(tools, argv).strip()
 
 
-def built_on(tools: Tools, published: str, login: list[str]) -> str:
-    """The parent digest the published image says it was built on; or a 2."""
+def built_on(tools: Tools, published: str, login: list[str]) -> str | None:
+    """The parent digest the published image says it was built on; None when it inspects
+    but carries no label, which only a rebuild can stamp. Unreadable is a 2."""
     raw = must(tools, ["skopeo", "inspect", *login, f"docker://{published}"])
     try:
-        label = json.loads(raw).get("Labels", {}).get(BASE_LABEL)
-    except (ValueError, AttributeError) as exc:
+        doc = json.loads(raw)
+    except ValueError as exc:
         cannot(f"{published} did not inspect as JSON: {exc}")
+    labels = doc.get("Labels") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict) or not isinstance(labels, dict | None):
+        cannot(f"{published} did not inspect as an image with labels: {raw[:200]!r}")
+    label = (labels or {}).get(BASE_LABEL)  # skopeo answers "Labels": null for none
     if not label:
-        cannot(f"{published} has no {BASE_LABEL} label; cannot tell whether the parent moved")
+        step(f"poll: {published} has no {BASE_LABEL} label: rebuilding to stamp it")
+        return None
     return str(label)
 
 

@@ -106,7 +106,8 @@ def plan_text(*, bootc: bool = False) -> str:
 
 class FakeTools(Tools):
     signer: str | None = None  # the key a quay parent verifies with; None, any key
-    built_on: str = PARENT  # the base.digest the published :latest carries, for the poll
+    built_on: str | None = PARENT  # the base.digest the published :latest carries, for the poll
+    published: tuple[int, str] | None = None  # the poll's label read's rc and answer, as is
     mirror_held: str = ""  # what the Hummingbird mirror answers for a digest; "" echoes it
 
     def __init__(self) -> None:
@@ -325,6 +326,8 @@ class FakeTools(Tools):
             case "inspect" if f"{OWN}:gated-" in argv[-1] or f"{OWN}-base:gated-" in argv[-1]:
                 out = self.landed
             case "inspect" if argv[-1] == f"docker://{OWN}:latest":  # the poll's published image
+                if self.published is not None:
+                    return cp(self.published[0], self.published[1])
                 labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
                 out = json.dumps({"Labels": labels})
             case "inspect":
@@ -654,6 +657,33 @@ def test_a_poll_whose_parent_moved_builds_as_a_scheduled_build() -> None:
     rc, result = go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)})
     assert rc == 0 and t.built() and t.pushed(), (rc, t.log)
     assert result is not None and "unchanged" not in result
+
+
+def test_a_poll_rebuilds_a_published_image_with_no_base_label() -> None:
+    """A published :latest with no base.digest label cannot say what it was built on, so
+    the poll builds and pushes it, and the build stamps the label (a2657)."""
+    for answer in ({"Labels": {}}, {"Labels": None}):
+        t = FakeTools()
+        t.published = (0, json.dumps(answer))
+        rc, result = go(
+            t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)}
+        )
+        assert rc == 0 and t.built() and t.pushed(), (answer, rc, t.log)
+        assert result is not None and "unchanged" not in result, result
+        assert "no org.opencontainers.image.base.digest label" in t.log, t.log
+
+
+def test_a_poll_that_cannot_read_the_published_image_cannot_run() -> None:
+    """A failed or non-JSON inspect of the published image is a 2, never a quiet rebuild."""
+    for answer in ((1, ""), (0, "not json"), (0, "[]")):
+        t = FakeTools()
+        t.published = answer
+        try:
+            go(t, QUAY_PARENT, event="schedule", extra={"SDLC_CHECK": json.dumps(POLL_PLAN)})
+        except CannotRunError:
+            assert not t.built() and not t.pushed(), (answer, t.log)
+            continue
+        raise AssertionError(f"an unreadable published image must be a 2: {answer!r}")
 
 
 def test_a_poll_compares_a_digest_pinned_parent_as_written() -> None:
