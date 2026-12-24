@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-24
+
+### Fixed
+
+- The scheduled parent poll now rebuilds an image whose published :latest carries no base.digest label, instead of failing the check; the rebuild stamps the label. A published image that cannot be inspected still fails the run.
+
 ## [0.36.0] - 2026-12-24
 
 ### Added
