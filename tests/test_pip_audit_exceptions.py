@@ -356,6 +356,13 @@ def based() -> bool:
         ok &= check(read(_SDLC.EMPTY_TREES[0]) == set(), "the empty tree locks nothing")
         ok &= check(read("ab" * 20) == "cannot", "unreadable base: a commit not in history is a 2")
 
+        (repo / "uv.lock").write_text("[[package]\nname = ", encoding="utf-8")
+        git(repo, "add", "uv.lock")
+        git(repo, "commit", "-q", "-m", "broken lock")
+        broken = git(repo, "rev-parse", "HEAD")
+        ok &= check(read(broken) == "cannot", "a malformed uv.lock at the base is a 2, not a pass")
+        git(repo, "reset", "-q", "--hard", head)
+
         sub_dir = repo / "svc"
         sub_dir.mkdir()
         (sub_dir / "uv.lock").write_text(LOCK, encoding="utf-8")
@@ -369,22 +376,7 @@ def based() -> bool:
         )
         _SDLC.project_dir = lambda: repo
 
-        for what, diff, default, want in (
-            ("default branch: the base is HEAD", None, "main", "applies"),
-            ("CI's named base", head, None, "applies"),
-            ("unreadable base: CI names a commit it never fetched", "cd" * 20, None, "cannot"),
-            ("no base at all", None, None, "cannot"),
-        ):
-            saved = env_base(diff, default)
-            try:
-                try:
-                    locked = REAL_BASE_LOCKED()
-                    verdict = "applies" if ("pillow", "13.0.0") in locked else "new"
-                except _SDLC.CannotRunError:
-                    verdict = "cannot"
-            finally:
-                env_base(saved["SDLC_DIFF_BASE"], saved["SDLC_DEFAULT_BRANCH"])
-            ok &= check(verdict == want, f"{what}: {want}")
+        ok &= named_bases(head)
     return ok
 
 
@@ -457,6 +449,28 @@ def gated() -> bool:
             got == "cannot" and len(g.calls) == attempts,
             "a network failure with exceptions is still retried, then COULD NOT RUN",
         )
+    return ok
+
+
+def named_bases(head: str) -> bool:
+    """Where the base comes from: CI's SDLC_DIFF_BASE, or the default branch's merge base."""
+    ok = True
+    for what, diff, default, want in (
+        ("default branch: the base is HEAD", None, "main", "applies"),
+        ("CI's named base", head, None, "applies"),
+        ("unreadable base: CI names a commit it never fetched", "cd" * 20, None, "cannot"),
+        ("no base at all", None, None, "cannot"),
+    ):
+        saved = env_base(diff, default)
+        try:
+            try:
+                locked = REAL_BASE_LOCKED()
+                verdict = "applies" if ("pillow", "13.0.0") in locked else "new"
+            except _SDLC.CannotRunError:
+                verdict = "cannot"
+        finally:
+            env_base(saved["SDLC_DIFF_BASE"], saved["SDLC_DEFAULT_BRANCH"])
+        ok &= check(verdict == want, f"{what}: {want}")
     return ok
 
 
