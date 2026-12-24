@@ -74,6 +74,8 @@ def gated(t: FakeTools, command: str = "ci") -> bool:
 
 
 class FakeTools(Tools):
+    published: tuple[int, str] | None = None  # the poll's label read's rc and answer, as is
+
     def __init__(self, gate_rc: int = 0, prs: list | None = None) -> None:
         self.argvs: list[list[str]] = []
         self.launched: list[tuple[str, dict]] = []
@@ -190,6 +192,8 @@ class FakeTools(Tools):
                 return cp(1, SKOPEO_REFUSES)  # as skopeo does (a2649)
             if "--format" in argv:
                 return cp(0, self.base) if self.base else cp(1)
+            if self.published is not None:
+                return cp(*self.published)
             labels = {_parent.BASE_LABEL: self.built_on} if self.built_on else {}
             return cp(0, json.dumps({"Labels": labels}))
         raise AssertionError(f"unexpected argv {argv}")
@@ -933,10 +937,23 @@ def test_poll_unchanged() -> None:
     assert go("schedule", FakeTools(), files=IMAGE, cron=check.POLL)[1]["image"] is False
 
 
+def test_poll_rebuilds_a_published_image_with_no_base_label() -> None:
+    """A published :latest that inspects with no base.digest label (built before the image
+    job stamped one) has moved: only a rebuild stamps it, so the poll plans one (a2657)."""
+    for answer in ({"Labels": {}}, {"Labels": None}, {"Labels": {"other": "x"}}):
+        t = FakeTools()
+        t.published = (0, json.dumps(answer))
+        rc, plan = go("schedule", t, files=IMAGE, cron=check.POLL)
+        assert rc == 0 and plan["image"] is True and _parent.POLL not in plan, (answer, plan)
+
+
 def test_poll_unreadable() -> None:
     cases: list[Callable[[FakeTools], None]] = [
         lambda t: setattr(t, "base", None),
-        lambda t: setattr(t, "built_on", None),
+        lambda t: setattr(t, "published", (1, "")),
+        lambda t: setattr(t, "published", (0, "not json")),
+        lambda t: setattr(t, "published", (0, "[]")),
+        lambda t: setattr(t, "published", (0, '{"Labels": "x"}')),
     ]
     for breakit in cases:
         t = FakeTools()

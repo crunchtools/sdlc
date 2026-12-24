@@ -202,7 +202,10 @@ file, so `convert_repo.py` never edits it and the fleet cannot drift.
 its 6-hourly `check` sees its `FROM` digest change. So the
 `parent-image-updated` dispatch, its trigger and the App token it needed are
 all gone. The cost is latency: up to six hours per level of the image tree,
-where a dispatch took minutes.
+where a dispatch took minutes. A published `:latest` with no
+`org.opencontainers.image.base.digest` label cannot say what it was built on,
+so the poll rebuilds it, and the rebuild stamps the label. A published image
+the poll cannot inspect is still a 2.
 - **`check`'s plan is only a plan.** It decides whether `image` runs, and
   carries no digest into it.
 - **`image` resolves and verifies the parent itself.**
