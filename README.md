@@ -539,12 +539,20 @@ expires = 2027-03-01         # a TOML date, at most 90 days from the day the gat
 One entry is one advisory in one package. There is no wildcard, no
 package-wide entry and no environment variable. The gate judges pip-audit's
 JSON report, so an entry covers its finding only while the advisory lists no
-fix version. Every run prints the exceptions it applied. These fail the gate:
+fix version, and only when the base already locked that package at that
+version in `uv.lock`. A change cannot bring in a vulnerable package together
+with its own exception: a new package or a changed version keeps its finding
+(constitution S3). The base is the one `secret-scan` diffs against: the pull
+request's base or a push's previous commit in CI, HEAD on the scheduled audit,
+the merge base with the default branch locally. Every run prints the base and
+the exceptions it applied. These fail the gate:
 
-- an entry that is malformed, lacks a reason, or expires more than 90 days out
-  (exit 2, before pip-audit runs);
-- an entry past its expiry, one whose advisory now lists a fix, and one that
-  matches no finding, which is stale (exit 1, as a finding).
+- an entry that is malformed, lacks a reason, or expires more than 90 days out,
+  and a base git cannot read, a shallow clone without it say (exit 2, before
+  pip-audit runs);
+- an entry past its expiry, one whose advisory now lists a fix, one whose
+  finding this change brings in, and one that matches no finding, which is
+  stale (exit 1, as a finding).
 
 A finding no entry covers, and a network failure, behave as they do without
 exceptions. The scheduled audit runs the same gate: its report leaves out the

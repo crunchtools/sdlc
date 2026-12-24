@@ -1134,6 +1134,12 @@ def audit(tools: Tools, env: Mapping[str, str], root: Path) -> dict | None:
         return None
     if "python" in (tool_sdlc(root).get("skip-stacks") or []):
         return None
+    # The scheduled audit runs on the default branch, so its base is HEAD itself:
+    # a pip-audit exception covers what the branch already locks. The checkout has
+    # no origin refs for the launcher to find a default branch by, so say it.
+    sha = env.get("GITHUB_SHA", "")
+    if re.fullmatch(r"[0-9a-f]{40}", sha):
+        env = {**env, "SDLC_DIFF_BASE": sha}
     proc = launch(tools, env, root, "pip-audit", "--report")
     if proc.returncode not in (CLEAN, FOUND):
         cannot(f"pip-audit could not run (exit {proc.returncode})")

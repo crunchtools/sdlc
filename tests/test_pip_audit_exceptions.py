@@ -18,6 +18,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from datetime import UTC, date, datetime, timedelta
@@ -40,6 +41,10 @@ _SPEC.loader.exec_module(_SDLC)
 
 TODAY = date(2026, 12, 23)
 SOON = TODAY + timedelta(days=30)
+# What uv.lock pinned at the base: both packages, at the versions now installed.
+AT_BASE = {("pillow", "13.0.0"), ("requests", "2.32.3")}
+REAL_RUN = _SDLC.run
+REAL_BASE_LOCKED = _SDLC.pip_audit_base_locked
 
 LOCK = """\
 version = 1
@@ -119,6 +124,8 @@ class Gate:
         _SDLC.run = self.run
         _SDLC.time.sleep = lambda _s: None
         _SDLC.audit_today = lambda: TODAY
+        _SDLC.pip_audit_base_locked = lambda: self.at_base
+        self.at_base = AT_BASE
         _SDLC.BAKED["pip-audit"] = "2.9.0"
 
     def run(self, cmd: list[str], **_: object) -> tuple[int, str]:
@@ -205,7 +212,7 @@ def judged() -> bool:
     """The rules themselves, on a report: applied, expired, fixed, stale, alias, untouched."""
     ok = True
     one = _SDLC.pip_audit_exceptions({"exceptions": [entry()]}, TODAY)
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW, REQUESTS_CLEAN], one, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW, REQUESTS_CLEAN], one, TODAY, AT_BASE)
     ok &= check(
         kept[0]["vulns"] == [] and len(applied) == 1 and not problems,
         "applied: an unfixed, unexpired match leaves the report",
@@ -216,53 +223,168 @@ def judged() -> bool:
     )
     for alias in ("CVE-2026-137940", "cve-2026-137940", "GHSA-rr9w-vmjp-9cg9", "PYSEC-2026-1"):
         mine = _SDLC.pip_audit_exceptions({"exceptions": [entry(id=alias)]}, TODAY)
-        kept, applied, problems = _SDLC.judge_exceptions([PILLOW], mine, TODAY)
+        kept, applied, problems = _SDLC.judge_exceptions([PILLOW], mine, TODAY, AT_BASE)
         ok &= check(
             kept[0]["vulns"] == [] and bool(applied) and not problems,
             f"alias match: {alias} matches the advisory by id or alias",
         )
     other = _SDLC.pip_audit_exceptions({"exceptions": [entry(package="Pillow")]}, TODAY)
-    kept, applied, _p = _SDLC.judge_exceptions([PILLOW], other, TODAY)
+    kept, applied, _p = _SDLC.judge_exceptions([PILLOW], other, TODAY, AT_BASE)
     ok &= check(
         kept[0]["vulns"] == [] and bool(applied),
         "the package name matches as PEP 503 normalises it",
     )
 
     wrong_pkg = _SDLC.pip_audit_exceptions({"exceptions": [entry(package="requests")]}, TODAY)
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW, REQUESTS_CLEAN], wrong_pkg, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions(
+        [PILLOW, REQUESTS_CLEAN], wrong_pkg, TODAY, AT_BASE
+    )
     ok &= check(
         kept[0]["vulns"] == PILLOW["vulns"] and not applied and len(problems) == 1,
         "an id under the wrong package matches nothing: the finding stays, the entry is stale",
     )
 
     old = [{**one[0], "expires": TODAY - timedelta(days=1)}]
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW], old, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW], old, TODAY, AT_BASE)
     ok &= check(
         kept[0]["vulns"] == PILLOW["vulns"] and not applied and "expired" in problems[0],
         "expired: the finding stays and the entry is a problem",
     )
     kept, applied, problems = _SDLC.judge_exceptions(
-        [PILLOW], [{**one[0], "expires": TODAY}], TODAY
+        [PILLOW], [{**one[0], "expires": TODAY}], TODAY, AT_BASE
     )
     ok &= check(not problems and bool(applied), "an entry still applies on its expiry day")
 
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW_FIXED], one, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW_FIXED], one, TODAY, AT_BASE)
     ok &= check(
         kept[0]["vulns"] == PILLOW_FIXED["vulns"] and not applied and "13.0.1" in problems[0],
         "fix now available: the finding stays and the entry says to upgrade",
     )
 
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW_CLEAN], one, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW_CLEAN], one, TODAY, AT_BASE)
     ok &= check(
         not applied and "stale" in problems[0],
         "stale: an entry that matches no finding is a problem",
     )
 
-    kept, applied, problems = _SDLC.judge_exceptions([PILLOW, REQUESTS], one, TODAY)
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW, REQUESTS], one, TODAY, AT_BASE)
     ok &= check(
         kept[1]["vulns"] == REQUESTS["vulns"] and kept[0]["vulns"] == [] and not problems,
         "unexcepted: a finding with no entry stays in the report beside an applied one",
     )
+
+    for what, base in {
+        "a new package": {("requests", "2.32.3")},
+        "a changed version": {("pillow", "12.2.0"), ("requests", "2.32.3")},
+        "a base with no uv.lock": set(),
+    }.items():
+        kept, applied, problems = _SDLC.judge_exceptions([PILLOW], one, TODAY, base)
+        ok &= check(
+            kept[0]["vulns"] == PILLOW["vulns"]
+            and not applied
+            and "brings in pillow 13.0.0" in problems[0],
+            f"{what}: the change brings the finding in, so it stays and fails",
+        )
+    both = {("pillow", "12.2.0"), ("pillow", "13.0.0")}
+    kept, applied, problems = _SDLC.judge_exceptions([PILLOW], one, TODAY, both)
+    ok &= check(
+        kept[0]["vulns"] == [] and bool(applied) and not problems,
+        "present at the base among several locked versions: it applies",
+    )
+    upper = [{**PILLOW, "name": "Pillow"}]
+    kept, applied, _p = _SDLC.judge_exceptions(upper, one, TODAY, {("pillow", "13.0.0")})
+    ok &= check(bool(applied), "the base lookup compares names normalised")
+    return ok
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def env_base(diff: str | None, default: str | None) -> dict[str, str | None]:
+    """Set SDLC_DIFF_BASE and SDLC_DEFAULT_BRANCH (None unsets); return what was there."""
+    saved = {k: os.environ.pop(k, None) for k in ("SDLC_DIFF_BASE", "SDLC_DEFAULT_BRANCH")}
+    for key, value in (("SDLC_DIFF_BASE", diff), ("SDLC_DEFAULT_BRANCH", default)):
+        if value is not None:
+            os.environ[key] = value
+    return saved
+
+
+def based() -> bool:
+    """The base, read from git as CI and a laptop present it."""
+    ok = True
+    _SDLC.run = REAL_RUN
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "README").write_text("x\n", encoding="utf-8")
+        git(repo, "add", "README")
+        git(repo, "commit", "-q", "-m", "no lock yet")
+        bare = git(repo, "rev-parse", "HEAD")
+        lock = LOCK + '\n[[package]]\nname = "Foo_Bar"\nversion = "1.0"\n'
+        lock += '\n[[package]]\nname = "foo-bar"\nversion = "2.0"\n'
+        (repo / "uv.lock").write_text(lock, encoding="utf-8")
+        git(repo, "add", "uv.lock")
+        git(repo, "commit", "-q", "-m", "lock")
+        head = git(repo, "rev-parse", "HEAD")
+        _SDLC.project_dir = lambda: repo
+        _SDLC.REPO = repo
+
+        def read(base: str) -> set | str:
+            try:
+                return _SDLC.locked_at_base(base)
+            except _SDLC.CannotRunError:
+                return "cannot"
+
+        got = read(head)
+        ok &= check(
+            isinstance(got, set)
+            and ("pillow", "13.0.0") in got
+            and {("foo-bar", "1.0"), ("foo-bar", "2.0")} <= got,
+            "present at base: every locked package, normalised, every version",
+        )
+        ok &= check(
+            read(bare) == set(), "a base with no uv.lock locks nothing: every package is new"
+        )
+        ok &= check(read(_SDLC.EMPTY_TREES[0]) == set(), "the empty tree locks nothing")
+        ok &= check(read("ab" * 20) == "cannot", "unreadable base: a commit not in history is a 2")
+
+        sub_dir = repo / "svc"
+        sub_dir.mkdir()
+        (sub_dir / "uv.lock").write_text(LOCK, encoding="utf-8")
+        git(repo, "add", "svc/uv.lock")
+        git(repo, "commit", "-q", "-m", "svc lock")
+        _SDLC.project_dir = lambda: sub_dir
+        got = read(git(repo, "rev-parse", "HEAD"))
+        ok &= check(
+            isinstance(got, set) and ("pillow", "13.0.0") in got,
+            "a [tool.sdlc] project in a subdirectory reads its own uv.lock at the base",
+        )
+        _SDLC.project_dir = lambda: repo
+
+        for what, diff, default, want in (
+            ("default branch: the base is HEAD", None, "main", "applies"),
+            ("CI's named base", head, None, "applies"),
+            ("unreadable base: CI names a commit it never fetched", "cd" * 20, None, "cannot"),
+            ("no base at all", None, None, "cannot"),
+        ):
+            saved = env_base(diff, default)
+            try:
+                try:
+                    locked = REAL_BASE_LOCKED()
+                    verdict = "applies" if ("pillow", "13.0.0") in locked else "new"
+                except _SDLC.CannotRunError:
+                    verdict = "cannot"
+            finally:
+                env_base(saved["SDLC_DIFF_BASE"], saved["SDLC_DEFAULT_BRANCH"])
+            ok &= check(verdict == want, f"{what}: {want}")
     return ok
 
 
@@ -381,6 +503,7 @@ def main() -> int:
     ok = shape()
     ok &= judged()
     ok &= gated()
+    ok &= based()
     ok &= alerted()
     print("pip-audit exceptions PASSED" if ok else "pip-audit exceptions FAILED")
     return 0 if ok else 1
