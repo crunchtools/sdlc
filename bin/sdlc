@@ -508,12 +508,14 @@ default_branch() {
 # The tree with nothing in it, by the id this repository's hash gives it.
 empty_tree() { git hash-object -t tree /dev/null; }
 
-# Gatehouse sends the diff to an external model (OpenRouter). Some seats push
-# Red Hat repos, which must never leave, so in every tier -- push, commit, or
-# `sdlc gatehouse` by hand -- the review runs only when the remote is a
-# crunchtools repo on GitHub. This is a cooperative client-side guard against
-# accidents, not a security boundary: the scp and ssh forms trust the literal
-# host `github.com`, which ~/.ssh/config can point anywhere.
+# Gatehouse sends the diff to an external model -- OpenRouter, or Vertex AI on a
+# seat that carries Vertex credentials. Either one is off the machine, so some
+# seats push Red Hat repos, which must never leave, so in every tier -- push,
+# commit, or `sdlc gatehouse` by hand -- the review runs only when the remote is
+# a crunchtools repo on GitHub, whichever model would do the review. This is a
+# cooperative client-side guard against accidents, not a security boundary: the
+# scp and ssh forms trust the literal host `github.com`, which ~/.ssh/config can
+# point anywhere.
 #
 # The remote is the host's to find, as the diff is: pre-commit exports
 # PRE_COMMIT_REMOTE_NAME and PRE_COMMIT_REMOTE_URL to a pre-push hook, and this
@@ -642,7 +644,30 @@ gatehouse_skipped() {
 t_gatehouse() {
   gatehouse_skipped && return 0
   _env=${GATEHOUSE_ENV:-$HOME/.config/mcp-env/gatehouse.env}
-  [ -f "$_env" ] || die "$_env is missing; Gatehouse has no API key"
+
+  # Which backend reviews the diff. SDLC_GATEHOUSE_PROVIDER forces it when set
+  # (anything but the two names is a mistake worth stopping for); otherwise a
+  # seat carrying both Vertex credentials in its environment reviews on Vertex
+  # AI, and every other seat uses OpenRouter exactly as before. Both are external
+  # models, so the crunchtools-GitHub guard above covers each the same.
+  case "${SDLC_GATEHOUSE_PROVIDER:-}" in
+    vertex)     _provider=vertex ;;
+    openrouter) _provider=openrouter ;;
+    '')
+      if [ -n "${ANTHROPIC_VERTEX_PROJECT_ID:-}" ] && [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+        _provider=vertex
+      else
+        _provider=openrouter
+      fi ;;
+    *) die "SDLC_GATEHOUSE_PROVIDER must be 'vertex' or 'openrouter', not '$SDLC_GATEHOUSE_PROVIDER'" ;;
+  esac
+
+  # OpenRouter's key rides in the env file, so it is required there; Vertex needs
+  # no OpenRouter key and reads its settings from the -e flags below, so for
+  # Vertex the env file is optional.
+  if [ "$_provider" = openrouter ]; then
+    [ -f "$_env" ] || die "$_env is missing; Gatehouse has no API key"
+  fi
 
   _base=$(default_branch)
   # What to diff, as git's arguments, and the commits that are this branch's.
@@ -683,28 +708,6 @@ t_gatehouse() {
   [ "$_sent" -le $((_own * 2 + 200)) ] \
     || die "the diff to review is $_sent lines, but this branch's own commits change only $_own; refusing to send someone else's work to Gatehouse (is $_base what this branch was cut from?)"
 
-  # A key that is a file stays a file (a968): gatehouse.env names it with
-  # OPENROUTER_API_KEY_FILE and carries no value, so the file is mounted
-  # read-only at the same path and the key never enters the container's
-  # environment. Gatehouse reads the variable itself; the file wins over
-  # OPENROUTER_API_KEY. Without the variable, nothing here changes.
-  _keymount=
-  _keyfile=$(sed -n 's/^OPENROUTER_API_KEY_FILE=//p' "$_env" | sed -n '$p')
-  if [ -n "$_keyfile" ]; then
-    # It becomes a -v argument, whose fields are split on : and ,.
-    case "$_keyfile" in
-      /*) ;;
-      *) die "$_env: OPENROUTER_API_KEY_FILE must be an absolute path" ;;
-    esac
-    case "$_keyfile" in
-      *:*|*,*) die "$_env: OPENROUTER_API_KEY_FILE cannot hold : or , (it is a mount)" ;;
-    esac
-    [ -f "$_keyfile" ] && [ -r "$_keyfile" ] \
-      || die "$_env names OPENROUTER_API_KEY_FILE=$_keyfile, which is not a readable file"
-    _keymount="$_keyfile:$_keyfile:ro,z"
-  fi
-
-  step "gatehouse over $_what"
   # The diff goes in on stdin so the container needs no git credentials and no
   # network to origin. `sdlc-constitution gatehouse` hands a repo on constitution
   # v2 the image's text plus its README section; a v1 repo keeps Gatehouse's own
@@ -712,8 +715,65 @@ t_gatehouse() {
   # --stdin is what makes Gatehouse read it: without it the pipe is ignored and
   # Gatehouse diffs against the container's own idea of main, which is the
   # local branch, however many weeks old (a2122).
-  git diff "$@" | run_in_image ro stdin \
-    --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+  if [ "$_provider" = vertex ]; then
+    # Vertex AI. ANTHROPIC_VERTEX_PROJECT_ID is required; CLOUD_ML_REGION is
+    # optional (Gatehouse defaults it to "global"). The ADC JSON named by
+    # GOOGLE_APPLICATION_CREDENTIALS is mounted read-only at its own path, so it
+    # is readable inside the container at that same path, and every Vertex
+    # variable is passed BY NAME (-e VAR) so no value touches a command line.
+    # Gatehouse exchanges the ADC file for short-lived tokens; nothing is written.
+    [ -n "${ANTHROPIC_VERTEX_PROJECT_ID:-}" ] \
+      || die "the Vertex provider needs ANTHROPIC_VERTEX_PROJECT_ID; it is unset or empty"
+    # Validated exactly as OPENROUTER_API_KEY_FILE is, since it becomes a -v
+    # argument whose fields are split on : and ,.
+    _cred=${GOOGLE_APPLICATION_CREDENTIALS:-}
+    case "$_cred" in
+      /*) ;;
+      *) die "GOOGLE_APPLICATION_CREDENTIALS must be an absolute path (the Vertex ADC file)" ;;
+    esac
+    case "$_cred" in
+      *:*|*,*) die "GOOGLE_APPLICATION_CREDENTIALS cannot hold : or , (it is a mount)" ;;
+    esac
+    [ -f "$_cred" ] && [ -r "$_cred" ] \
+      || die "GOOGLE_APPLICATION_CREDENTIALS=$_cred is not a readable file"
+
+    # --env-file only if it exists, and the -e flags AFTER it so the flags win.
+    _envfile=
+    if [ -f "$_env" ]; then _envfile=1; fi
+    step "gatehouse over $_what on Vertex AI"
+    git diff "$@" | run_in_image ro stdin \
+      ${_envfile:+--env-file "$_env"} \
+      -e GATEHOUSE_PROVIDER=vertex \
+      -e ANTHROPIC_VERTEX_PROJECT_ID -e GOOGLE_APPLICATION_CREDENTIALS \
+      ${CLOUD_ML_REGION:+-e CLOUD_ML_REGION} \
+      -v "$_cred:$_cred:ro,z" \
+      -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+  else
+    # OpenRouter, unchanged. A key that is a file stays a file (a968):
+    # gatehouse.env names it with OPENROUTER_API_KEY_FILE and carries no value,
+    # so the file is mounted read-only at the same path and the key never enters
+    # the container's environment. Gatehouse reads the variable itself; the file
+    # wins over OPENROUTER_API_KEY. Without the variable, nothing here changes.
+    _keymount=
+    _keyfile=$(sed -n 's/^OPENROUTER_API_KEY_FILE=//p' "$_env" | sed -n '$p')
+    if [ -n "$_keyfile" ]; then
+      # It becomes a -v argument, whose fields are split on : and ,.
+      case "$_keyfile" in
+        /*) ;;
+        *) die "$_env: OPENROUTER_API_KEY_FILE must be an absolute path" ;;
+      esac
+      case "$_keyfile" in
+        *:*|*,*) die "$_env: OPENROUTER_API_KEY_FILE cannot hold : or , (it is a mount)" ;;
+      esac
+      [ -f "$_keyfile" ] && [ -r "$_keyfile" ] \
+        || die "$_env names OPENROUTER_API_KEY_FILE=$_keyfile, which is not a readable file"
+      _keymount="$_keyfile:$_keyfile:ro,z"
+    fi
+
+    step "gatehouse over $_what on OpenRouter"
+    git diff "$@" | run_in_image ro stdin \
+      --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+  fi
 }
 
 # Lines added plus lines removed in `git diff --numstat` output; a binary file

@@ -239,6 +239,17 @@ Gatehouse takes its settings from `~/.config/mcp-env/gatehouse.env` (or
 the same path, so the key stays a file and never enters the container's
 environment.
 
+On a seat that carries Google Vertex credentials — both
+`ANTHROPIC_VERTEX_PROJECT_ID` and `GOOGLE_APPLICATION_CREDENTIALS` set in the
+environment — the review runs on Vertex AI instead, needing no OpenRouter key.
+`GOOGLE_APPLICATION_CREDENTIALS` must be an absolute path to a readable ADC JSON
+file; it is mounted read-only at that same path and the Vertex settings
+(`GATEHOUSE_PROVIDER`, `ANTHROPIC_VERTEX_PROJECT_ID`,
+`GOOGLE_APPLICATION_CREDENTIALS`, and `CLOUD_ML_REGION` if set) are passed by
+name, so no value lands on a command line. The env file is optional here. Set
+`SDLC_GATEHOUSE_PROVIDER` to `vertex` or `openrouter` to force the backend
+either way.
+
 Gourmand, `secret-scan`, `workflow-lint`, Gatehouse, the constitution validator and
 `hooks-installed` belong to no stack and run everywhere. A repo can add or drop a stack, and nothing more:
 

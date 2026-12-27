@@ -27,6 +27,13 @@ set -eu
 # then fails on a blob (.gemini/config.yaml) that only the scratch repo holds.
 for var in $(git rev-parse --local-env-vars); do unset "$var"; done
 
+# Gatehouse's backend is chosen from the environment: SDLC_GATEHOUSE_PROVIDER
+# forces it, else Vertex credentials auto-detect to Vertex AI. These tests run on
+# seats that really do carry those credentials, so clear all four here and let
+# each case below drive the choice explicitly; otherwise the OpenRouter cases
+# would silently become Vertex.
+unset SDLC_GATEHOUSE_PROVIDER ANTHROPIC_VERTEX_PROJECT_ID GOOGLE_APPLICATION_CREDENTIALS CLOUD_ML_REGION
+
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 FAILED=0
 ok()  { printf 'ok   %s\n' "$*"; }
@@ -1289,6 +1296,114 @@ for bad_path in relative/key "$GITSHIM/missing-key" "$GITSHIM/a:b" "$GITSHIM/a,b
     bad "OPENROUTER_API_KEY_FILE=$bad_path reached Gatehouse (exit $rc)"
   fi
 done
+
+printf '\n== gatehouse: Vertex AI when the seat carries Vertex credentials\n\n'
+
+# A2747. A seat with Vertex credentials reviews on Vertex AI: the ADC file is
+# mounted read-only at its own path, the provider and the Vertex settings are
+# passed BY NAME so no value lands on the command line, and no OpenRouter key is
+# mounted. ANTHROPIC_VERTEX_PROJECT_ID's value is a sentinel we check is absent.
+ADC="$GITSHIM/vertex-adc.json"
+printf '{"type":"service_account"}\n' > "$ADC"
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" \
+  ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
+  sh bin/sdlc gatehouse-direct > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q 'gatehouse over .* on Vertex AI' "$RUN/out" \
+    && grep -q ' -e GATEHOUSE_PROVIDER=vertex ' "$RUN/podman.log" \
+    && grep -q ' -e ANTHROPIC_VERTEX_PROJECT_ID ' "$RUN/podman.log" \
+    && grep -q ' -e GOOGLE_APPLICATION_CREDENTIALS ' "$RUN/podman.log" \
+    && grep -qF -- "-v $ADC:$ADC:ro,z" "$RUN/podman.log" \
+    && grep -qF -- "--env-file $ENVFILE" "$RUN/podman.log" \
+    && ! grep -q 'CLOUD_ML_REGION' "$RUN/podman.log" \
+    && ! grep -q 'vtx-proj-sentinel' "$RUN/podman.log"; then
+  ok "a Vertex seat reviews on Vertex AI: creds mounted read-only, settings passed by name"
+else
+  bad "Vertex auto-detect did not set up the Vertex review (exit $rc)"
+  sed 's/^/       /' "$RUN/out" "$RUN/podman.log"
+fi
+
+# CLOUD_ML_REGION rides along only when it is set.
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" \
+  ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
+  CLOUD_ML_REGION=us-east5 \
+  sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q ' -e CLOUD_ML_REGION ' "$RUN/podman.log" \
+    && ! grep -q 'us-east5' "$RUN/podman.log"; then
+  ok "CLOUD_ML_REGION is passed by name when set, and only then"
+else
+  bad "CLOUD_ML_REGION was not passed by name (exit $rc)"
+  sed 's/^/       /' "$RUN/podman.log"
+fi
+
+# SDLC_GATEHOUSE_PROVIDER forces the backend: a seat with Vertex credentials
+# still reviews on OpenRouter when told to, with no Vertex flags and no ADC mount.
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=openrouter \
+  ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
+  sh bin/sdlc gatehouse-direct > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q 'gatehouse over .* on OpenRouter' "$RUN/out" \
+    && ! grep -q 'GATEHOUSE_PROVIDER=vertex' "$RUN/podman.log" \
+    && ! grep -qF -- "-v $ADC:$ADC:ro,z" "$RUN/podman.log"; then
+  ok "SDLC_GATEHOUSE_PROVIDER=openrouter forces OpenRouter on a Vertex seat"
+else
+  bad "forced OpenRouter still used Vertex (exit $rc)"
+  sed 's/^/       /' "$RUN/out" "$RUN/podman.log"
+fi
+
+# The ADC file is validated exactly as the OpenRouter key file is: absolute, no
+# : or , and a readable regular file, or the review refuses to run.
+: > "$GITSHIM/c,d"
+for bad_cred in relative/adc.json "$GITSHIM/missing-adc.json" "$GITSHIM/c:d" "$GITSHIM/c,d"; do
+  log_mark
+  PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=vertex \
+    ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$bad_cred" \
+    sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -ne 0 ] && ! grep -q ' gatehouse --stdin$' "$RUN/podman.log"; then
+    ok "GOOGLE_APPLICATION_CREDENTIALS=$bad_cred is refused before Gatehouse runs"
+  else
+    bad "GOOGLE_APPLICATION_CREDENTIALS=$bad_cred reached Gatehouse (exit $rc)"
+  fi
+done
+
+# Under Vertex the env file is optional: a path that does not exist is fine, no
+# --env-file is passed, and the review still runs.
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$GITSHIM/no-such.env" \
+  ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
+  sh bin/sdlc gatehouse-direct > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q ' gatehouse --stdin$' "$RUN/podman.log" \
+    && ! grep -q -- '--env-file' "$RUN/podman.log"; then
+  ok "under Vertex the env file is optional: the review runs with no --env-file"
+else
+  bad "a missing env file under Vertex did not behave (exit $rc)"
+  sed 's/^/       /' "$RUN/out" "$RUN/podman.log"
+fi
+
+# An unknown SDLC_GATEHOUSE_PROVIDER is a mistake, not a silent fallback.
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=anthropic \
+  sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  ok "an unknown SDLC_GATEHOUSE_PROVIDER is refused"
+else
+  bad "an unknown SDLC_GATEHOUSE_PROVIDER was accepted"
+fi
+
+# Forced Vertex with no project id cannot run.
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=vertex \
+  GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
+  sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  ok "the Vertex provider refuses to run without ANTHROPIC_VERTEX_PROJECT_ID"
+else
+  bad "Vertex ran without a project id"
+fi
 
 printf '\n== gatehouse reviews the branch, never a stale local main\n\n'
 
