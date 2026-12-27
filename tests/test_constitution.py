@@ -286,6 +286,38 @@ def test_r4_release() -> None:
         assert got == [], (name, got)
 
 
+def tagged(version: str):
+    """The tree as a git repository whose one commit carries the tag v`version`."""
+
+    def go(root: Path) -> None:
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+        git("tag", f"v{version}")
+
+    return go
+
+
+# gatehouse 0.34.1: a patch release with a Removed section, already shipped.
+SHIPPED_PATCH_REMOVAL = changelog(
+    "## [0.34.1] - 2026-12-24\n\n" + REMOVED, "## [0.34.0] - 2026-11-25\n"
+)
+
+
+def test_r4_leaves_a_tagged_release_alone() -> None:
+    got = findings(mcp_server, write("CHANGELOG.md", SHIPPED_PATCH_REMOVAL), tagged("0.34.1"))
+    assert not [f for f in got if f.startswith("R4:")], got
+
+
+def test_r4_still_judges_the_newest_release_until_it_is_tagged() -> None:
+    # The tag of the release before it says nothing about this one.
+    got = findings(mcp_server, write("CHANGELOG.md", SHIPPED_PATCH_REMOVAL), tagged("0.34.0"))
+    assert "R4: 0.34.1 removes something but is not a breaking release after 0.34.0" in got, got
+
+
 def test_compliant_is_clean() -> None:
     assert findings(mcp_server) == [], findings(mcp_server)
 
