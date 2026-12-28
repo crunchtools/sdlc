@@ -6,6 +6,13 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.5] - 2026-12-28
+
+### Fixed
+
+- The image carries Gatehouse 0.35.1, whose Vertex review defaults to Sonnet 5, the model the seats' Vertex project serves; with 0.35.0 every Vertex review call answered 404.
+- sdlc's own push now runs the Gatehouse review over the whole branch, on the same Vertex-or-OpenRouter choice as every other repo, instead of reviewing only each commit's staged piece at commit time, always on OpenRouter.
+
 ## [0.36.4] - 2026-12-28
 
 ### Added
