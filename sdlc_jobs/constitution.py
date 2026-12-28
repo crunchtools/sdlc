@@ -430,13 +430,45 @@ def _breaking(newest: tuple[int, ...], before: tuple[int, ...]) -> bool:
     return newest[0] > before[0] or (before[0] == 0 and newest[1] > before[1])
 
 
+def _tagged(root: Path, version: str) -> bool:
+    """Whether release v`version` has shipped: root's git has its tag, or origin does.
+
+    Origin is asked only when the checkout has no such tag, as a CI checkout
+    has none. False where neither can answer -- no repository, as in the
+    release preflight's scratch tree, or no origin to reach -- so an unknown
+    release is still judged.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "tag", "--list", f"v{version}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    if done.returncode != 0:
+        return False
+    if done.stdout.strip():
+        return True
+    try:
+        return version in core.release_tags(core.Tools(), os.environ, root)
+    except core.CannotRunError:
+        return False
+
+
 def check_release(root: Path, report: Report) -> None:
-    """R4 on the newest release only, so history a repo already shipped cannot fail it."""
+    """R4 on the newest release, until it is tagged.
+
+    Only the newest, so older history cannot fail it; and not once its tag
+    exists, because notes that shipped are history too, and no push can make
+    a tagged patch release a breaking one.
+    """
     changelog = root / "CHANGELOG.md"
     newest, before, body = (
         _newest_two(changelog.read_text()) if changelog.is_file() else (None, None, "")
     )
-    if newest is None:
+    if newest is None or _tagged(root, ".".join(map(str, newest))):
         return
     parts = _subsections(body)
     if before and _bullets(parts.get("removed", "")) and not _breaking(newest, before):

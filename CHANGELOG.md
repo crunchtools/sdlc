@@ -6,6 +6,18 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.3] - 2026-12-28
+
+### Fixed
+
+- R4 also recognises a shipped release in a checkout without tags, as CI's is, by asking origin for its release tags.
+
+## [0.36.2] - 2026-12-27
+
+### Fixed
+
+- The constitution check no longer fails every push to a repository whose last shipped release broke R4: once a release is tagged, its notes are history and only the next, untagged release is judged.
+
 ## [0.36.1] - 2026-12-24
 
 ### Fixed

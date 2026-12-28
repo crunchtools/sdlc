@@ -222,3 +222,19 @@ because the robot keys on its `service:` line and ignores the subject \
 bodies; a server-side Content search depends on full-text indexing, which an \
 RT need not have, and a miss there would hide a ticket in flight.
 """
+
+[[findings]]
+agent = "performance"
+category = "performance"
+file = "sdlc_jobs/constitution.py"
+evidence = "return version in core.release_tags(core.Tools(), os.environ, root)"
+status = "not-a-bug"
+reason = "check_release asks about one version, the newest release, once per run, so there is one ls-remote at most and only when the checkout lacks the tag; there is no repeated lookup to cache."
+
+[[findings]]
+agent = "constitution"
+category = "constitution"
+file = "sdlc_jobs/constitution.py"
+evidence = "try:\n    return version in core.release_tags(core.Tools(), os.environ, root)\nexcept core.CannotRunError:\n    return False"
+status = "not-a-bug"
+reason = "An origin that cannot answer leaves the release judged, exactly as before this change, so R4 gets stricter, never more lenient; no verdict is let through. Stopping instead would exit 2 on the release preflight's scratch tree, which has no origin by design."

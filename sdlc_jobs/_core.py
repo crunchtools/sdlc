@@ -370,6 +370,16 @@ def fetch_tree(tools: Tools, env: Mapping[str, str], root: Path, repo: str) -> N
         must(tools, argv, cwd=str(root), env=genv)
 
 
+def release_tags(tools: Tools, env: Mapping[str, str], root: Path) -> set[str]:
+    """The versions origin has a release tag (vX.Y.Z) for, without the `v`."""
+    genv = {**env, **git_env(root, env.get("GITHUB_TOKEN", ""), env)}
+    out = must(
+        tools, ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], cwd=str(root), env=genv
+    )
+    names = (line.partition("\t")[2].removeprefix("refs/tags/v") for line in out.splitlines())
+    return {n.removesuffix("^{}") for n in names if SEMVER.fullmatch(n.removesuffix("^{}"))}
+
+
 def release_tags_here(
     tools: Tools, env: Mapping[str, str], root: Path, token: str = ""
 ) -> list[str]:
