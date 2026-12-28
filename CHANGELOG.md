@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.4] - 2026-12-28
+
+### Added
+
+- On a seat that carries Google Vertex credentials, the pre-push Gatehouse review now runs on Vertex AI instead of OpenRouter. `SDLC_GATEHOUSE_PROVIDER` forces either backend; the crunchtools-GitHub remote guard still applies, since Vertex is external too.
+
 ## [0.36.3] - 2026-12-28
 
 ### Fixed
