@@ -646,12 +646,14 @@ t_gatehouse() {
   _env=${GATEHOUSE_ENV:-$HOME/.config/mcp-env/gatehouse.env}
 
   # Which backend reviews the diff. SDLC_GATEHOUSE_PROVIDER forces it when set
-  # (anything but the two names is a mistake worth stopping for); otherwise a
+  # (anything but the three names is a mistake worth stopping for); otherwise a
   # seat carrying both Vertex credentials in its environment reviews on Vertex
-  # AI, and every other seat uses OpenRouter exactly as before. Both are external
+  # AI, and every other seat uses OpenRouter exactly as before. EnMaaS, Red Hat's
+  # gateway, is opt-in with SDLC_GATEHOUSE_PROVIDER=enmaas. All are external
   # models, so the crunchtools-GitHub guard above covers each the same.
   case "${SDLC_GATEHOUSE_PROVIDER:-}" in
     vertex)     _provider=vertex ;;
+    enmaas)     _provider=enmaas ;;
     openrouter) _provider=openrouter ;;
     '')
       if [ -n "${ANTHROPIC_VERTEX_PROJECT_ID:-}" ] && [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
@@ -659,7 +661,7 @@ t_gatehouse() {
       else
         _provider=openrouter
       fi ;;
-    *) die "SDLC_GATEHOUSE_PROVIDER must be 'vertex' or 'openrouter', not '$SDLC_GATEHOUSE_PROVIDER'" ;;
+    *) die "SDLC_GATEHOUSE_PROVIDER must be 'vertex', 'enmaas' or 'openrouter', not '$SDLC_GATEHOUSE_PROVIDER'" ;;
   esac
 
   # OpenRouter's key rides in the env file, so it is required there. Vertex
@@ -744,7 +746,36 @@ t_gatehouse() {
       -e GATEHOUSE_PROVIDER=vertex \
       -e ANTHROPIC_VERTEX_PROJECT_ID -e GOOGLE_APPLICATION_CREDENTIALS \
       ${CLOUD_ML_REGION:+-e CLOUD_ML_REGION} \
+      ${GATEHOUSE_MODEL:+-e GATEHOUSE_MODEL} ${GATEHOUSE_MAX_CONCURRENCY:+-e GATEHOUSE_MAX_CONCURRENCY} \
       -v "$_cred:$_cred:ro,z" \
+      -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+  elif [ "$_provider" = enmaas ]; then
+    # EnMaaS, Red Hat's AI gateway. The key is a file: ENMAAS_API_KEY_FILE names
+    # it (default ~/.config/enmaas/api-key). Like the Vertex ADC it is mounted
+    # read-only at its own path, so the secret never enters the container's
+    # environment; the path (not the key) rides in by name. Gatehouse reads the
+    # file itself and defaults its base URL, so only ENMAAS_BASE_URL,
+    # GATEHOUSE_MODEL and GATEHOUSE_MAX_CONCURRENCY, when set, need passing on.
+    _key=${ENMAAS_API_KEY_FILE:-$HOME/.config/enmaas/api-key}
+    # Validated exactly as OPENROUTER_API_KEY_FILE is, since it becomes a -v
+    # argument whose fields are split on : and ,.
+    case "$_key" in
+      /*) ;;
+      *) die "ENMAAS_API_KEY_FILE must be an absolute path (the EnMaaS key file)" ;;
+    esac
+    case "$_key" in
+      *:*|*,*) die "ENMAAS_API_KEY_FILE cannot hold : or , (it is a mount)" ;;
+    esac
+    [ -f "$_key" ] && [ -r "$_key" ] \
+      || die "ENMAAS_API_KEY_FILE=$_key is not a readable file"
+
+    step "gatehouse over $_what on EnMaaS"
+    git diff "$@" | run_in_image ro stdin \
+      -e GATEHOUSE_PROVIDER=enmaas \
+      -e ENMAAS_API_KEY_FILE="$_key" \
+      ${ENMAAS_BASE_URL:+-e ENMAAS_BASE_URL} \
+      ${GATEHOUSE_MODEL:+-e GATEHOUSE_MODEL} ${GATEHOUSE_MAX_CONCURRENCY:+-e GATEHOUSE_MAX_CONCURRENCY} \
+      -v "$_key:$_key:ro,z" \
       -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
   else
     # OpenRouter, unchanged. A key that is a file stays a file (a968):
@@ -770,7 +801,7 @@ t_gatehouse() {
 
     step "gatehouse over $_what on OpenRouter"
     git diff "$@" | run_in_image ro stdin \
-      --env-file "$_env" ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
+      --env-file "$_env" ${GATEHOUSE_MODEL:+-e GATEHOUSE_MODEL} ${GATEHOUSE_MAX_CONCURRENCY:+-e GATEHOUSE_MAX_CONCURRENCY} ${_keymount:+-v "$_keymount"} -i --entrypoint sdlc-constitution "$IMAGE" gatehouse --stdin
   fi
 }
 

@@ -11,6 +11,7 @@ that passes here passes there.
 from __future__ import annotations
 
 import ast
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,15 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 SUITES = sorted(p for p in HERE.glob("test_*.py") if p.name != Path(__file__).name)
+
+# Per-invocation controls for a single `sdlc` run -- which checks to skip, which
+# images to leave to release, a check's own arguments. A suite sets its own
+# fixtures and must compute the same plan whoever runs it, so these must not
+# leak in from the caller's environment: `SDLC_SKIP=gatehouse git push` would
+# otherwise reach the pytest hook and make test_plan.py assert on a plan with
+# gatehouse already dropped. Stripped from each suite's environment here, where
+# they are spawned.
+AMBIENT_RUN_CONTROLS = ("SDLC_SKIP", "SDLC_SKIP_IMAGES", "SDLC_ARGS")
 
 # Suites for scripts that run on the Actions runner, not in the image, and the
 # runner's tools they need. scripts/self.sh runs these on the host; in the image,
@@ -32,11 +42,13 @@ def test_suite(suite: Path) -> None:
     missing = [t for t in HOST_TOOLS.get(suite.name, ()) if shutil.which(t) is None]
     if missing:
         pytest.skip(f"runs on the Actions runner; no {', '.join(missing)} here")
+    env = {k: v for k, v in os.environ.items() if k not in AMBIENT_RUN_CONTROLS}
     proc = subprocess.run(
         [sys.executable, str(suite)],
         capture_output=True,
         text=True,
         cwd=HERE.parent,
+        env=env,
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr

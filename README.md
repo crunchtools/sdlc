@@ -248,8 +248,20 @@ file; it is mounted read-only at that same path and the Vertex settings
 `GOOGLE_APPLICATION_CREDENTIALS`, and `CLOUD_ML_REGION` if set) are passed by
 name, so no value lands on a command line. The env file is not passed: it may
 hold the OpenRouter key as a value, which the Vertex review has no use for. Set
-`SDLC_GATEHOUSE_PROVIDER` to `vertex` or `openrouter` to force the backend
-either way.
+`SDLC_GATEHOUSE_PROVIDER` to `vertex`, `enmaas` or `openrouter` to force the
+backend either way.
+
+Set `SDLC_GATEHOUSE_PROVIDER=enmaas` to review through EnMaaS, Red Hat's AI
+gateway. Its key is a file: `ENMAAS_API_KEY_FILE` names it (default
+`~/.config/enmaas/api-key`), and, like the Vertex ADC, it must be an absolute,
+readable path and is mounted read-only at that same path, so the key never
+enters the container's environment; the provider and the key-file path are
+passed by name, and the env file is not. `ENMAAS_BASE_URL` (its gateway URL) is
+passed by name when set, and Gatehouse defaults it otherwise.
+
+`GATEHOUSE_MODEL` (the review model) and `GATEHOUSE_MAX_CONCURRENCY` (how many
+model calls run at once) are passed through by name on every backend when set,
+so either can change with no sdlc release.
 
 Gourmand, `secret-scan`, `workflow-lint`, Gatehouse, the constitution validator and
 `hooks-installed` belong to no stack and run everywhere. A repo can add or drop a stack, and nothing more:
