@@ -1302,7 +1302,8 @@ printf '\n== gatehouse: Vertex AI when the seat carries Vertex credentials\n\n'
 # A2747. A seat with Vertex credentials reviews on Vertex AI: the ADC file is
 # mounted read-only at its own path, the provider and the Vertex settings are
 # passed BY NAME so no value lands on the command line, and no OpenRouter key is
-# mounted. ANTHROPIC_VERTEX_PROJECT_ID's value is a sentinel we check is absent.
+# mounted, and the env file, which may hold OPENROUTER_API_KEY as a value, is
+# not passed. ANTHROPIC_VERTEX_PROJECT_ID's value is a sentinel we check is absent.
 ADC="$GITSHIM/vertex-adc.json"
 printf '{"type":"service_account"}\n' > "$ADC"
 log_mark
@@ -1315,10 +1316,10 @@ if [ "$rc" -eq 0 ] && grep -q 'gatehouse over .* on Vertex AI' "$RUN/out" \
     && grep -q ' -e ANTHROPIC_VERTEX_PROJECT_ID ' "$RUN/podman.log" \
     && grep -q ' -e GOOGLE_APPLICATION_CREDENTIALS ' "$RUN/podman.log" \
     && grep -qF -- "-v $ADC:$ADC:ro,z" "$RUN/podman.log" \
-    && grep -qF -- "--env-file $ENVFILE" "$RUN/podman.log" \
+    && ! grep -q -- '--env-file' "$RUN/podman.log" \
     && ! grep -q 'CLOUD_ML_REGION' "$RUN/podman.log" \
     && ! grep -q 'vtx-proj-sentinel' "$RUN/podman.log"; then
-  ok "a Vertex seat reviews on Vertex AI: creds mounted read-only, settings passed by name"
+  ok "a Vertex seat reviews on Vertex AI: creds mounted read-only, settings by name, no env file"
 else
   bad "Vertex auto-detect did not set up the Vertex review (exit $rc)"
   sed 's/^/       /' "$RUN/out" "$RUN/podman.log"
@@ -1371,8 +1372,8 @@ for bad_cred in relative/adc.json "$GITSHIM/missing-adc.json" "$GITSHIM/c:d" "$G
   fi
 done
 
-# Under Vertex the env file is optional: a path that does not exist is fine, no
-# --env-file is passed, and the review still runs.
+# Under Vertex the env file is not needed: a path that does not exist is fine,
+# and the review still runs.
 log_mark
 PATH="$GITSHIM" GATEHOUSE_ENV="$GITSHIM/no-such.env" \
   ANTHROPIC_VERTEX_PROJECT_ID=vtx-proj-sentinel GOOGLE_APPLICATION_CREDENTIALS="$ADC" \
@@ -1380,7 +1381,7 @@ PATH="$GITSHIM" GATEHOUSE_ENV="$GITSHIM/no-such.env" \
 log_since
 if [ "$rc" -eq 0 ] && grep -q ' gatehouse --stdin$' "$RUN/podman.log" \
     && ! grep -q -- '--env-file' "$RUN/podman.log"; then
-  ok "under Vertex the env file is optional: the review runs with no --env-file"
+  ok "under Vertex a missing env file is fine: the review runs"
 else
   bad "a missing env file under Vertex did not behave (exit $rc)"
   sed 's/^/       /' "$RUN/out" "$RUN/podman.log"

@@ -246,7 +246,8 @@ environment — the review runs on Vertex AI instead, needing no OpenRouter key.
 file; it is mounted read-only at that same path and the Vertex settings
 (`GATEHOUSE_PROVIDER`, `ANTHROPIC_VERTEX_PROJECT_ID`,
 `GOOGLE_APPLICATION_CREDENTIALS`, and `CLOUD_ML_REGION` if set) are passed by
-name, so no value lands on a command line. The env file is optional here. Set
+name, so no value lands on a command line. The env file is not passed: it may
+hold the OpenRouter key as a value, which the Vertex review has no use for. Set
 `SDLC_GATEHOUSE_PROVIDER` to `vertex` or `openrouter` to force the backend
 either way.
 

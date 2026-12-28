@@ -662,9 +662,11 @@ t_gatehouse() {
     *) die "SDLC_GATEHOUSE_PROVIDER must be 'vertex' or 'openrouter', not '$SDLC_GATEHOUSE_PROVIDER'" ;;
   esac
 
-  # OpenRouter's key rides in the env file, so it is required there; Vertex needs
-  # no OpenRouter key and reads its settings from the -e flags below, so for
-  # Vertex the env file is optional.
+  # OpenRouter's key rides in the env file, so it is required there. Vertex
+  # needs no OpenRouter key and reads its settings from the -e flags below, so
+  # the env file is never passed to it: it may hold OPENROUTER_API_KEY as a
+  # value, and a secret reaches a container as a file, never in its
+  # environment (P1).
   if [ "$_provider" = openrouter ]; then
     [ -f "$_env" ] || die "$_env is missing; Gatehouse has no API key"
   fi
@@ -737,12 +739,8 @@ t_gatehouse() {
     [ -f "$_cred" ] && [ -r "$_cred" ] \
       || die "GOOGLE_APPLICATION_CREDENTIALS=$_cred is not a readable file"
 
-    # --env-file only if it exists, and the -e flags AFTER it so the flags win.
-    _envfile=
-    if [ -f "$_env" ]; then _envfile=1; fi
     step "gatehouse over $_what on Vertex AI"
     git diff "$@" | run_in_image ro stdin \
-      ${_envfile:+--env-file "$_env"} \
       -e GATEHOUSE_PROVIDER=vertex \
       -e ANTHROPIC_VERTEX_PROJECT_ID -e GOOGLE_APPLICATION_CREDENTIALS \
       ${CLOUD_ML_REGION:+-e CLOUD_ML_REGION} \
