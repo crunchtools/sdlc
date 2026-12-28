@@ -431,10 +431,12 @@ def _breaking(newest: tuple[int, ...], before: tuple[int, ...]) -> bool:
 
 
 def _tagged(root: Path, version: str) -> bool:
-    """Whether root's git has the release tag v`version`, so that release has shipped.
+    """Whether release v`version` has shipped: root's git has its tag, or origin does.
 
-    False where git cannot answer -- no repository, as in the release preflight's
-    scratch tree, or no git at all -- so an unknown release is still judged.
+    Origin is asked only when the checkout has no such tag, as a CI checkout
+    has none. False where neither can answer -- no repository, as in the
+    release preflight's scratch tree, or no origin to reach -- so an unknown
+    release is still judged.
     """
     try:
         done = subprocess.run(
@@ -445,7 +447,14 @@ def _tagged(root: Path, version: str) -> bool:
         )
     except OSError:
         return False
-    return done.returncode == 0 and bool(done.stdout.strip())
+    if done.returncode != 0:
+        return False
+    if done.stdout.strip():
+        return True
+    try:
+        return version in core.release_tags(core.Tools(), os.environ, root)
+    except core.CannotRunError:
+        return False
 
 
 def check_release(root: Path, report: Report) -> None:
