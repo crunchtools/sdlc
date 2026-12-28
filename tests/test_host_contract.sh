@@ -1406,6 +1406,62 @@ else
   bad "Vertex ran without a project id"
 fi
 
+printf '\n== gatehouse: EnMaaS when SDLC_GATEHOUSE_PROVIDER=enmaas\n\n'
+
+# A2753. EnMaaS, Red Hat's gateway, is opt-in. Its key is a file, mounted
+# read-only at its own path exactly as the Vertex ADC is, so the secret never
+# lands on the command line; the provider and the key-file path are passed by
+# name, and the env file (which may hold OPENROUTER_API_KEY as a value) is not.
+ENMAAS_KEY="$GITSHIM/enmaas-key"
+printf 'enmaas-secret-sentinel\n' > "$ENMAAS_KEY"
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=enmaas \
+  ENMAAS_API_KEY_FILE="$ENMAAS_KEY" \
+  sh bin/sdlc gatehouse-direct > "$RUN/out" 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q 'gatehouse over .* on EnMaaS' "$RUN/out" \
+    && grep -q ' -e GATEHOUSE_PROVIDER=enmaas ' "$RUN/podman.log" \
+    && grep -qF -- "-e ENMAAS_API_KEY_FILE=$ENMAAS_KEY" "$RUN/podman.log" \
+    && grep -qF -- "-v $ENMAAS_KEY:$ENMAAS_KEY:ro,z" "$RUN/podman.log" \
+    && ! grep -q -- '--env-file' "$RUN/podman.log" \
+    && ! grep -q 'enmaas-secret-sentinel' "$RUN/podman.log"; then
+  ok "EnMaaS reviews on EnMaaS: key file mounted read-only, provider by name, no env file"
+else
+  bad "EnMaaS provider did not set up the EnMaaS review (exit $rc)"
+  sed 's/^/       /' "$RUN/out" "$RUN/podman.log"
+fi
+
+# The key file is validated exactly as the OpenRouter and Vertex ones are:
+# absolute, no : or , and a readable regular file, or the review refuses to run.
+: > "$GITSHIM/e,f"
+for bad_key in relative/key "$GITSHIM/missing-enmaas-key" "$GITSHIM/e:f" "$GITSHIM/e,f"; do
+  log_mark
+  PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=enmaas \
+    ENMAAS_API_KEY_FILE="$bad_key" \
+    sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+  log_since
+  if [ "$rc" -ne 0 ] && ! grep -q ' gatehouse --stdin$' "$RUN/podman.log"; then
+    ok "ENMAAS_API_KEY_FILE=$bad_key is refused before Gatehouse runs"
+  else
+    bad "ENMAAS_API_KEY_FILE=$bad_key reached Gatehouse (exit $rc)"
+  fi
+done
+
+# GATEHOUSE_MODEL rides along by name when set, so the review model is a runtime
+# setting with no sdlc release; its value never lands on the command line.
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=enmaas \
+  ENMAAS_API_KEY_FILE="$ENMAAS_KEY" GATEHOUSE_MODEL=model-sentinel \
+  sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q ' -e GATEHOUSE_MODEL ' "$RUN/podman.log" \
+    && ! grep -q 'model-sentinel' "$RUN/podman.log"; then
+  ok "GATEHOUSE_MODEL is passed by name when set, and only then"
+else
+  bad "GATEHOUSE_MODEL was not passed by name (exit $rc)"
+  sed 's/^/       /' "$RUN/podman.log"
+fi
+
 printf '\n== gatehouse reviews the branch, never a stale local main\n\n'
 
 # a2122: a clone whose local main is weeks behind origin once sent Gatehouse
