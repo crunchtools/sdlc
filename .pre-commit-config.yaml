@@ -111,10 +111,15 @@ repos:
         always_run: true
         stages: [pre-commit, pre-merge-commit]
 
+      # The whole branch at push, through sdlc's own gatehouse check: the same
+      # review CI's ai job gives the pull request, on the same backend choice
+      # (Vertex AI on a seat with Vertex credentials, else OpenRouter). It used
+      # to review only the staged diff at commit, straight to OpenRouter, so CI
+      # was the first to see the branch whole and found what a push could have.
       - id: gatehouse
-        name: Gatehouse (AI code review, staged diff)
-        entry: bash -c 'git diff --cached | podman --events-backend=none run --rm --log-driver=none --pull=newer -i --env-file "$HOME/.config/mcp-env/gatehouse.env" -v .:/src:ro,z -w /src quay.io/crunchtools/gatehouse:latest --stdin'
+        name: Gatehouse (AI code review, whole branch)
+        entry: bin/sdlc gatehouse
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit, pre-merge-commit]
+        stages: [pre-push]
