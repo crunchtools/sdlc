@@ -1462,6 +1462,22 @@ else
   sed 's/^/       /' "$RUN/podman.log"
 fi
 
+# GATEHOUSE_MAX_CONCURRENCY rides along by name too, so a gateway that 503s above
+# a few concurrent calls is tuned down with no sdlc release; its value never
+# lands on the command line.
+log_mark
+PATH="$GITSHIM" GATEHOUSE_ENV="$ENVFILE" SDLC_GATEHOUSE_PROVIDER=enmaas \
+  ENMAAS_API_KEY_FILE="$ENMAAS_KEY" GATEHOUSE_MAX_CONCURRENCY=7 \
+  sh bin/sdlc gatehouse-direct >/dev/null 2>&1 && rc=0 || rc=$?
+log_since
+if [ "$rc" -eq 0 ] && grep -q ' -e GATEHOUSE_MAX_CONCURRENCY ' "$RUN/podman.log" \
+    && ! grep -qE '(-e GATEHOUSE_MAX_CONCURRENCY=7|GATEHOUSE_MAX_CONCURRENCY 7)' "$RUN/podman.log"; then
+  ok "GATEHOUSE_MAX_CONCURRENCY is passed by name when set, and only then"
+else
+  bad "GATEHOUSE_MAX_CONCURRENCY was not passed by name (exit $rc)"
+  sed 's/^/       /' "$RUN/podman.log"
+fi
+
 printf '\n== gatehouse reviews the branch, never a stale local main\n\n'
 
 # a2122: a clone whose local main is weeks behind origin once sent Gatehouse
