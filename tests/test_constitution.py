@@ -348,6 +348,21 @@ def test_r4_asks_origin_when_the_checkout_has_no_tags() -> None:
     assert "R4: 0.34.1 removes something but is not a breaking release after 0.34.0" in got, got
 
 
+def unreachable_origin(root: Path) -> None:
+    """A tagless checkout whose origin cannot be reached."""
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("remote", "add", "origin", str(root / ".git" / "no-such-origin.git"))
+
+
+def test_r4_still_judges_when_origin_cannot_answer() -> None:
+    got = findings(mcp_server, write("CHANGELOG.md", SHIPPED_PATCH_REMOVAL), unreachable_origin)
+    assert "R4: 0.34.1 removes something but is not a breaking release after 0.34.0" in got, got
+
+
 def test_compliant_is_clean() -> None:
     assert findings(mcp_server) == [], findings(mcp_server)
 
