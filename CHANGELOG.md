@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-29
+
+### Changed
+
+- The image carries Gatehouse 0.37.1: a Vertex review is streamed, so a large diff no longer fails the push when the reply takes longer than the 120-second read timeout.
+
 ## [0.37.1] - 2026-12-29
 
 ### Changed
