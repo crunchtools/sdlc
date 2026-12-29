@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-29
+
+### Changed
+
+- The image carries Gatehouse 0.37.0: a reviewer that answers with `null`, nothing or prose no longer blocks the push on its own, because Gatehouse asks a fallback model first. Such a reply is still never counted as a clean review.
+
 ## [0.37.0] - 2026-12-28
 
 ### Added
