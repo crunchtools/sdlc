@@ -6,6 +6,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.3] - 2026-12-30
+
+### Changed
+
+- The image carries Gatehouse 0.37.4: a review of a large change no longer fails because the model wrote a sentence before its JSON or ran out of output, Claude on Vertex may write 64,000 tokens per reply, and the Bug Hunter reads a diff over 128 KiB in parts.
+
 ## [0.37.2] - 2026-12-29
 
 ### Changed
