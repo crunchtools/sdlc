@@ -824,6 +824,13 @@ check(
 )
 
 
+# What bin/sdlc hands over for a clone: a git directory with no credential in it.
+NODE_GIT_ENV = {
+    "SDLC_HOST_GIT_MOUNT": "/c/.git/sdlc/view-1:/repo/.git:ro,z",
+    "SDLC_HOST_GIT_OBJECTS_MOUNT": "/c/.git/objects:/repo/.git/objects:ro,z",
+}
+
+
 def node_plan(
     target: str, remote: str | None, files: dict[str, str] | None = None
 ) -> list[list[str]]:
@@ -839,6 +846,7 @@ def node_plan(
         saved = dict(os.environ)
         os.environ.update(
             {"SDLC_HOST_REPO": root, "SDLC_CACHE_VOLUME": "testvol", "SDLC_PROJECT": "fx"}
+            | NODE_GIT_ENV
         )
         buf = io.StringIO()
         try:
@@ -876,6 +884,14 @@ check(
 check(
     "the repo is read-only in every node step",
     all(f"{w[w.index('-v') + 1]}".endswith(":/repo:ro,z") for w in _words),
+)
+check(
+    "every node step gets the launcher's git directory over the clone's own",
+    all(
+        [v for k, v in itertools.pairwise(w) if k == "-v"][1:3] == [*NODE_GIT_ENV.values()]
+        for w in _words
+    ),
+    str(_words[0]),
 )
 check(
     "npm-install and npm-audit have the network; npm-lint and npm-test do not",

@@ -95,15 +95,8 @@ HOST_REPO=${SDLC_HOST_REPO:-$REPO}
 # A linked worktree's `.git` is a file naming a directory in the main clone,
 # which the /repo mount does not hold, so git inside the image answered "gitfile
 # does not point to a valid repository" and secret-scan could not run (a3008).
-# run_in_image mounts the clone's git directory, read-only, at WT_MOUNT and lays
-# a `.git` file that names it there over the worktree's own. That file is kept
-# in the worktree's git directory, and the worktree's own is never touched.
-WT_MOUNT=/run/sdlc/git
+WT_MOUNT=/run/sdlc/git # where the containers find a git directory `.git` names
 WT_NAME=               # a linked worktree's name in its clone, or empty
-WT_COMMON=             # the clone's git directory, or empty to mount nothing
-WT_GITFILE=            # the `.git` file the containers see
-WT_GIT_V=              # those two as podman -v values, or empty
-WT_GITFILE_V=
 
 worktree_init() {
   [ -f "$REPO/.git" ] || return 0
@@ -111,26 +104,18 @@ worktree_init() {
   _wtcommon=$(git rev-parse --git-common-dir 2>/dev/null) \
     && _wtcommon=$(cd "$_wtcommon" && pwd -P) || return 0
   # A submodule's `.git` is a file too, but it has no clone to share.
-  [ "$_wtdir" != "$_wtcommon" ] || return 0
-  WT_NAME=$(basename "$_wtdir")
-  # Podman on another machine's paths: where the clone is there is not known.
-  [ "$HOST_REPO" = "$REPO" ] || return 0
-  _wtfile=$_wtdir/sdlc/gitfile
-  _wtline="gitdir: $WT_MOUNT/worktrees/$WT_NAME"
-  if [ "$(cat "$_wtfile" 2>/dev/null)" != "$_wtline" ]; then
-    { mkdir -p "$_wtdir/sdlc" && printf '%s\n' "$_wtline" > "$_wtfile"; } 2>/dev/null || return 0
-  fi
-  WT_COMMON=$_wtcommon WT_GITFILE=$_wtfile
-  WT_GIT_V=$WT_COMMON:$WT_MOUNT:ro,z WT_GITFILE_V=$WT_GITFILE:/repo/.git:ro,z
+  [ "$_wtdir" = "$_wtcommon" ] || WT_NAME=$(basename "$_wtdir")
 }
 worktree_init
 
-# ------------------------------------------- the git directory a `command` sees
+# ------------------------------------------- the git directory a container sees
 #
-# A repo's own `command` check may have the network, and the clone's git
-# directory can hold a credential: an http.extraheader, a token in a remote's
-# URL, the same again in a submodule's config or a file the config includes. So
-# the check never sees that directory (a3025). It gets one made for the run,
+# A check runs the repo's own code -- a `command`, conftest, a dependency's
+# install script -- and may have the network, and the clone's git directory can
+# hold a credential: an http.extraheader, a token in a remote's URL, the same
+# again in a submodule's config or a file the config includes. So no container
+# that mounts the checkout for one sees that directory: not a `command` (a3025),
+# a node step, or the gate's own image (a3039). Each gets one made for the run,
 # mounted over the whole of `.git`, holding what history and status need and
 # nothing else: HEAD, the refs, the index, the ignore rules, the config keys
 # named in gitview_config, and the clone's objects, mounted read-only.
@@ -139,13 +124,17 @@ worktree_init
 # and the kernel drops a mount whose target is renamed over, so a `git config`
 # on the host while a check ran would show it the real one.
 #
-# gitview_init names the mounts, for the planner; gitview_build makes the
-# directory, once a plan uses them. A linked worktree's `.git` is a file, so
+# gitview_init names the mounts, once, before the command is dispatched.
+# run_plan makes the directory and holds it for every step, and the planner
+# hands the mounts on to the containers that run beside the image's. Any other
+# run_in_image makes it afresh and drops it after, because a lifecycle command
+# moves the clone between two of them. A linked worktree's `.git` is a file, so
 # there the directory goes to WT_MOUNT and a `.git` naming it is laid over.
 GV_DIR=                # the directory made for this run, or empty
 GV_GIT_V=              # its podman -v value, or empty when there is none
 GV_OBJECTS_V=          # the clone's objects, inside it
 GV_FILE_V=             # a linked worktree's `.git` file, or empty
+GV_HELD=               # yes while run_plan holds the directory for its steps
 
 host_path() {          # path -> the same on the machine podman runs on, or 1
   case "$1" in
@@ -169,10 +158,22 @@ gitview_init() {
 }
 
 gitview_drop() {
+  GV_HELD=
   [ -z "$GV_DIR" ] || rm -rf "$GV_DIR"
 }
 
+gitview_make() {       # -> the directory made, or a 2: never the clone's own instead
+  if [ -n "$GV_DIR" ]; then
+    # Not from stdin, which may be a diff on its way to the container.
+    gitview_build </dev/null \
+      || die "could not make $GV_DIR, the git directory the checks are given; nothing was checked"
+  elif [ -d "$REPO/.git" ]; then
+    die "cannot tell how to hide the git credentials in $REPO/.git from the checks; nothing was checked"
+  fi
+}
+
 gitview_build() {      # -> GV_DIR made, or 1
+  rm -rf "$GV_DIR" || return 1
   mkdir -p "$GV_DIR/objects" "$GV_DIR/refs" "$GV_DIR/info" || return 1
   if _gvhead=$(git symbolic-ref -q HEAD); then
     _gvhead="ref: $_gvhead"
@@ -533,6 +534,7 @@ run_in_image() {
   _mode=$1; shift          # ro | rw
   _stdin=$1; shift         # stdin | nostdin
   need_volume "$CACHE_VOLUME"
+  [ -n "$GV_HELD" ] || gitview_make
 
   # The mount convention is Gourmand's and Gatehouse's, unchanged:
   #   -v <repo>:/repo:<mode>,Z -w /repo
@@ -575,7 +577,8 @@ run_in_image() {
     --cap-drop=all ${NNP:+"$NNP"} \
     --cpus "$GATE_CPUS" --memory "$GATE_MEMORY" --cpu-shares 256 \
     -v "$HOST_REPO:/repo:$_mode,z" -w /repo \
-    ${WT_GIT_V:+-v "$WT_GIT_V" -v "$WT_GITFILE_V"} \
+    ${GV_GIT_V:+-v "$GV_GIT_V" -v "$GV_OBJECTS_V"} \
+    ${GV_FILE_V:+-v "$GV_FILE_V"} \
     ${CACHE_VOLUME:+-v "$CACHE_VOLUME:/cache"} \
     --tmpfs /tmp:rw,exec,size=4g,mode=1777 \
     -e HOME=/tmp \
@@ -611,6 +614,7 @@ run_in_image() {
   else
     podman "$@" </dev/null || _rc=$?
   fi
+  [ -n "$GV_HELD" ] || gitview_drop
   # 125 podman itself failed, 126 not executable, 127 not found. The container
   # never ran, so this is not a finding.
   case "$_rc" in
@@ -2137,7 +2141,8 @@ run_plan() {           # commit | push | ci | <check>
   [ "$1" != push ] || refuse_vibe_push
   pin_hook_index
   on_exit 'plan_drop'
-  gitview_init
+  gitview_make
+  GV_HELD=yes
   # The image asks this to decide whether CodeQL may defer to CI.
   SDLC_TIER=$1
   export SDLC_TIER
@@ -2152,13 +2157,6 @@ run_plan() {           # commit | push | ci | <check>
       return 0
     fi
     die "the image planned nothing for '$1'"
-  fi
-
-  if [ -n "$GV_GIT_V" ]; then
-    case "$_plan" in
-      *"$GV_GIT_V"*) gitview_build \
-        || die "could not make the git directory a command check is given; nothing was checked" ;;
-    esac
   fi
 
   state_init "$1"
@@ -2729,6 +2727,9 @@ if [ "${1:-}" = sarif ]; then
   CACHE_VOLUME=
 fi
 
+on_exit 'gitview_drop'
+gitview_init
+
 case "${1:---help}" in
   -h|--help|help)
     # Asked of git rather than written as `.git/sdlc`: in a linked worktree the
@@ -2850,7 +2851,7 @@ EOF_PLAN
       mkdir "$_t_svc/tmp" || die "cannot create $_t_svc/tmp"
       podman system service --time=0 "unix://$_t_svc/podman.sock" </dev/null >/dev/null 2>&1 &
       _t_pid=$!
-      on_exit "kill $_t_pid 2>/dev/null; rm -rf '$_t_svc'"
+      on_exit "kill $_t_pid 2>/dev/null; rm -rf '$_t_svc'; gitview_drop"
       _t_w=0
       while [ ! -S "$_t_svc/podman.sock" ]; do
         _t_w=$((_t_w + 1))

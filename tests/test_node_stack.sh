@@ -191,6 +191,39 @@ else
   show
 fi
 
+# A dependency's install script runs with the network, so it must not be able to
+# read a credential the clone's git directory holds (a3039): not through git, nor
+# in any file. In a linked worktree git must answer too, or nothing is listed to
+# copy. The test script looks as well, in the container of the second step.
+SECRET=a3039-do-not-show
+fixture creds 'assert.ok(true);'
+_c="$WORK/creds-$RUN_ID"
+cat > "$_c/probe.sh" <<'EOF'
+cd /repo || exit 1
+git config --get http.extraheader && { echo "READ: http.extraheader"; exit 1; }
+# In two words, so that this file is not itself a match.
+grep -rl "a3039-do""-not-show" /repo /run/sdlc 2>/dev/null && { echo "READ: a file"; exit 1; }
+[ "$(git log -1 --format=%s)" = creds ] || { echo "git log failed"; exit 1; }
+echo "PROBE ENDED in $npm_lifecycle_event"
+EOF
+sed 's/"test": "node --test"/"test": "sh probe.sh",\n    "preinstall": "sh probe.sh"/' \
+  "$_c/package.json" > "$WORK/p" && mv "$WORK/p" "$_c/package.json"
+git -C "$_c" add -A
+git -C "$_c" -c user.email=t@t -c user.name=t commit -qm creds
+git -C "$_c" worktree add -q -b side "$WORK/creds-side-$RUN_ID"
+git -C "$_c" config http.extraheader "AUTHORIZATION: basic $SECRET"
+git -C "$_c" config remote.origin.url "https://x:$SECRET@github.com/sdlc-test-$RUN_ID/creds"
+for name in creds creds-side; do
+  sdlc_in "$name" npm-test
+  if [ "$rc" -eq 0 ] && grep -q 'PROBE ENDED in preinstall' "$WORK/out" \
+     && grep -q 'PROBE ENDED in test' "$WORK/out"; then
+    ok "install and test scripts in $name cannot read a stored git credential"
+  else
+    bad "the credential probe in $name exited $rc"
+    show
+  fi
+done
+
 # One repo's code cannot reach another's workspace. The victim installs first;
 # then the attacker's postinstall -- run by `npm ci`, as any dependency's
 # would be -- tries every place a shared cache would put the victim's tree. The

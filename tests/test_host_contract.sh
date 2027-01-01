@@ -105,7 +105,7 @@ case " \$* " in
     [ ! -e "$SHIM/unsigned-sdlc" ] || { echo 'Error: no signatures found' >&2; exit 10; } ;;
 esac
 for _last in "\$@"; do :; done
-# The git directory a command check is given is gone when the gate ends, so what
+# The git directory a container is given is gone when the gate ends, so what
 # the container would have seen is kept, its objects as a link.
 for _a in "\$@"; do
   case "\$_a" in
@@ -505,10 +505,11 @@ for case_ in rc-five evil; do
   fi
 done
 
-printf '\n== the git directory a command check is given\n\n'
+printf '\n== the git directory a container is given\n\n'
 
-# A `command` runs the repo's own code and may have the network, so no credential
-# the clone's git directory holds may be in the one it is given (a3025): not the
+# A `command`, and the gate's own image under pytest, run the repo's own code and
+# may have the network, so no credential the clone's git directory holds may be in
+# the one they are given (a3025, a3039): not the
 # header, nor a token in a URL, a submodule's config, a worktree's or an included
 # file. git must still answer there as it does in the clone.
 GV=$RUN/gv-main
@@ -547,8 +548,11 @@ seen_git() {           # repo git-args -> git as the container would run it ther
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git --git-dir="$SHIM/seen" --work-tree="$_sg" "$@"
 }
-# The last is a detached HEAD, which is what a CI checkout has; git calls it HEAD.
+# secret-scan is a step in the gate's own image, and tiers a question asked of it
+# outside any plan. The last is a detached HEAD, which is what a CI checkout has;
+# git calls it HEAD.
 for case_ in gv-main:main:gv-command gv-main:main:gv-systemd gv-side:side:gv-command gv-side:side:gv-systemd \
+             gv-main:main:secret-scan gv-side:side:secret-scan gv-main:main:tiers gv-side:side:tiers \
              gv-main:HEAD:gv-command; do
   name=${case_##*:}; repo=$RUN/${case_%%:*}; branch=${case_#*:}; branch=${branch%:*}
   [ "$branch" != HEAD ] || git -C "$repo" checkout -q --detach
@@ -589,6 +593,31 @@ if [ -z "$(find "$GV/.git" -name 'view-*')" ]; then
 else
   bad "a run left its git directory behind: $(find "$GV/.git" -name 'view-*' | head -3)"
 fi
+# When that directory cannot be made, nothing runs: the container would be given the
+# clone's own. Once because it cannot be written, a file being where it goes, and
+# once because podman is on another machine and the clone's objects are not in the
+# checkout, so where they are there is not known.
+git clone -q "$GV" "$RUN/gv-unwritable"
+touch "$RUN/gv-unwritable/.git/sdlc"
+git clone -q "$GV" "$RUN/gv-unknown"
+mv "$RUN/gv-unknown/.git/objects" "$RUN/gv-objects"
+ln -s "$RUN/gv-objects" "$RUN/gv-unknown/.git/objects"
+for case_ in 'gv-unwritable::could not make ' 'gv-unknown:/host/ws:cannot tell how to hide the git credentials'; do
+  repo=${case_%%:*}; why=${case_##*:}; host=${case_#*:}; host=${host%:*}
+  for name in secret-scan tiers; do      # a step of a plan, and a question outside one
+    log_mark
+    rc=0
+    ( cd "$RUN/$repo" && PATH="$SHIM" SDLC_HOST_REPO="$host" sh "$OLDPWD/bin/sdlc" "$name" ) \
+      > "$RUN/out" 2>&1 || rc=$?
+    log_since
+    if [ "$rc" -eq 2 ] && grep -q "$why" "$RUN/out" \
+       && ! grep -q '\(^\| \)run ' "$RUN/podman.log"; then
+      ok "$name in $repo exits 2 and starts no container"
+    else
+      bad "$name in $repo exited $rc: $(tail -3 "$RUN/out") / $(grep '\(^\| \)run ' "$RUN/podman.log" | head -1)"
+    fi
+  done
+done
 # A systemd run may carry those mounts only as the launcher made them.
 for name in gv-forged gv-raw; do
   for repo in "$GV" "$RUN/gv-side"; do
@@ -620,20 +649,19 @@ printf 'one\n' > "$WT/f"
 git -C "$WT" add f
 git -C "$WT" commit -q -m one
 git -C "$WT" worktree add -q -b side "$RUN/wt-side."
-WTREAL=$(cd "$WT/.git" && pwd -P)
-WTFILE=$WTREAL/worktrees/wt-side./sdlc/gitfile
-wt_scan() { log_mark; ( cd "$1" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" secret-scan ) > "$RUN/out" 2>&1 || :; log_since; }
+wt_scan() {
+  rm -rf "$SHIM/seen" "$SHIM/seen-gitfile"
+  log_mark
+  ( cd "$1" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" secret-scan ) > "$RUN/out" 2>&1 || :
+  log_since
+}
 wt_scan "$RUN/wt-side."
-if grep -q -- " -v $WTREAL:/run/sdlc/git:ro,z -v $WTFILE:/repo/.git:ro,z " "$RUN/podman.log"; then
-  ok "secret-scan in a linked worktree is given the clone's git directory, read-only"
+if [ "$(cat "$SHIM/seen-gitfile" 2>/dev/null)" = "gitdir: /run/sdlc/git" ] \
+   && [ "$(git --git-dir="$SHIM/seen" rev-parse --abbrev-ref HEAD 2>/dev/null)" = side ] \
+   && [ "$(git --git-dir="$SHIM/seen" log -1 --format=%s 2>/dev/null)" = one ]; then
+  ok "secret-scan in a linked worktree is given a git directory, on the worktree's own branch"
 else
-  bad "a linked worktree's git directory was not mounted: $(head -1 "$RUN/podman.log")"
-fi
-inside=$(sed -n 's|^gitdir: /run/sdlc/git/||p' "$WTFILE" 2>/dev/null) || inside=
-if [ -n "$inside" ] && [ "$(git --git-dir="$WTREAL/$inside" rev-parse --abbrev-ref HEAD 2>/dev/null)" = side ]; then
-  ok "the .git it is given names this worktree, on its own branch"
-else
-  bad "the .git given to a linked worktree names '$inside', which is not it"
+  bad "secret-scan in a linked worktree has no git directory: $(tail -3 "$RUN/out")"
 fi
 if [ "$(git -C "$RUN/wt-side." rev-parse --abbrev-ref HEAD)" = side ] \
    && [ -z "$(git -C "$RUN/wt-side." status --porcelain)" ]; then
@@ -642,10 +670,10 @@ else
   bad "gating a linked worktree changed it: $(git -C "$RUN/wt-side." status --porcelain 2>&1)"
 fi
 wt_scan "$WT"
-if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git' "$RUN/podman.log"; then
-  ok "a plain clone gets no second mount"
+if [ -f "$SHIM/seen/HEAD" ] && ! grep -q '/run/sdlc/git' "$RUN/podman.log"; then
+  ok "a plain clone's is mounted over its .git, and nowhere else"
 else
-  bad "a plain clone was given a worktree's mounts: $(head -1 "$RUN/podman.log")"
+  bad "a plain clone was given a worktree's mounts: $(tail -1 "$RUN/podman.log")"
 fi
 # Two worktrees can commit at once, so one hook's unpin must leave the other's pin.
 git -C "$WT" update-ref refs/sdlc/hook-index "$(git -C "$WT" rev-parse 'HEAD^{tree}')"
@@ -1432,6 +1460,8 @@ cat > "$GITSHIM/git" <<EOF
 case "\$*" in
   *--show-toplevel*) pwd ;;
   *"remote get-url"*) echo https://github.com/crunchtools/x ;;
+  # Where the clone keeps its git directory: with no answer nothing is run.
+  *--git-dir*|*"--git-path objects"*) exec "$(command -v git)" "\$@" ;;
   *symbolic-ref*) echo refs/remotes/origin/main ;;
   *"diff --quiet"*) exit 1 ;;
   *diff*) echo "+a change" ;;
@@ -2309,6 +2339,23 @@ if [ "${mounts:-0}" -gt 0 ] && [ "$prefixed" = "$mounts" ]; then
   ok "all $mounts container(s) mounting the worktree got their own bytecode cache"
 else
   bad "$prefixed of ${mounts:-0} containers mounting the worktree set PYTHONPYCACHEPREFIX"
+fi
+
+# And none of them sees the clone's own `.git`, which may hold a credential: each
+# container given the checkout is given a git directory made for the run over it
+# (a3039). SDRUN's fixed plan lines are this file's own and name no such mount.
+# Nor does a run at /host/ws when this file runs in a linked worktree: where the
+# clone is there is not known, and the worktree's `.git` is a file with only a path.
+pathonly='^$'
+[ ! -f .git ] || pathonly=' -v /host/ws:/repo:'
+bare=$(grep -- ' -v [^ ]*:/repo:r[ow],z ' "$LOG" | grep -v -- '--systemd=always' \
+       | grep -v -- "$pathonly" \
+       | grep -v -- '/sdlc/view-[^ ]*:\(/repo/.git\|/run/sdlc/git\):ro,z ' || true)
+raw=$(grep -- '/.git:\(/repo/.git\|/run/sdlc/git\):' "$LOG" || true)
+if [ -z "$bare" ] && [ -z "$raw" ]; then
+  ok "no container was given the clone's own git directory"
+else
+  bad "a container can read the clone's own .git: $(printf '%s\n' "$bare" "$raw" | grep . | head -2)"
 fi
 
 # A gate runs the repo's own code, so its containers get no capabilities and no
