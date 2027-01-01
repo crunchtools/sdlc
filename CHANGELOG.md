@@ -6,6 +6,22 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.4] - 2027-01-01
+
+### Fixed
+
+- `sdlc secret-scan`, and every other check that asks git about the repo, now
+  works in a linked git worktree. The launcher mounted only the worktree, whose
+  `.git` file names a directory outside it, so git in the image found no
+  repository and the scan could not run (exit 2). It now mounts the clone's git
+  directory too, read-only. Each worktree's commit hook also keeps its own pin
+  on the blobs being committed, so two worktrees can commit at the same time.
+- A repo's own `command` check that runs git, with or without `systemd = true`,
+  now works in a linked git worktree. Its container was given only the worktree,
+  whose `.git` file names a directory outside it, so git found no repository and
+  the check could not run (exit 2). It now also gets the clone's git directory,
+  read-only, as the built-in checks do.
+
 ## [0.37.3] - 2026-12-30
 
 ### Changed
