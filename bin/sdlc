@@ -2004,8 +2004,10 @@ lane_memory() {        # lanes available-MB budget-MB -> MB per lane, or 0 to ta
 # A shared ref, not refs/worktree/: gc run from a linked worktree does not walk
 # another worktree's refs/worktree/. So each linked worktree has its own name:
 # two can commit at once, and one's unpin must not drop the other's tree. A run
-# killed before it unpins leaves a ref the next one overwrites.
-HOOK_PIN=refs/sdlc/hook-index${WT_NAME:+-$WT_NAME}
+# killed before it unpins leaves a ref the next one overwrites. The name is
+# hashed: git lets a worktree's end in a dot or run to 255 bytes, a ref's not.
+HOOK_PIN=refs/sdlc/hook-index
+[ -z "$WT_NAME" ] || HOOK_PIN=$HOOK_PIN-$(printf '%s' "$WT_NAME" | git hash-object --stdin)
 
 pin_hook_index() {
   [ -n "${GIT_INDEX_FILE:-}" ] || return 0
