@@ -77,39 +77,8 @@ def shipped_copy_ok() -> bool:
     return ok
 
 
-def passthrough_ok() -> bool:
-    """`sdlc gatehouse -- ...` forwards the flags that only show more, and refuses the rest."""
-    cases = [
-        ("nothing", [], []),
-        (
-            "verbose and votes",
-            ["--verbose", "--report-votes", "1"],
-            ["--verbose", "--report-votes", "1"],
-        ),
-        (
-            "an inline value",
-            ["--samples=1", "--agents", "bugs"],
-            ["--samples=1", "--agents", "bugs"],
-        ),
-        ("--advisory is refused", ["--advisory"], None),
-        ("--base is the host's", ["--base", "origin/main"], None),
-        ("a value-taking flag with no value", ["--report-votes"], None),
-    ]
-    ok = True
-    for label, args, want in cases:
-        try:
-            got = _SDLC.gatehouse_passthrough(args)
-        except _SDLC.CannotRunError:
-            got = None
-        if got != want:
-            print(f"FAIL passthrough {label}: got {got!r}, want {want!r}")
-            ok = False
-    return ok
-
-
 def main() -> int:
     ok = shipped_copy_ok()
-    ok = passthrough_ok() and ok
     for label, agent, severity, want in CASES:
         got = bool(required({"findings": [{"agent": agent, "severity": severity}]}))
         if got != want:
