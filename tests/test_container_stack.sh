@@ -126,7 +126,8 @@ MARK=sdlc-${WORK##*/}
 printf 'COPY sdlc.toml /data/%s\nVOLUME /data\n' "$MARK" >> "$WORK/volume/Containerfile"
 git -C "$WORK/volume" -c user.email=t@t -c user.name=t commit -qam volume
 own_volumes() {        # -> the anonymous volumes made from this run's image
-  for _v in $(podman volume ls -q --filter anonymous=true); do
+  # By the name podman gives one: CI's podman has no filter for them.
+  for _v in $(podman volume ls -q | grep -E '^[0-9a-f]{64}$'); do
     # One that another stack removes meanwhile is not ours: no export, no match.
     ! podman volume export "$_v" 2>/dev/null | tar -tf - 2>/dev/null | grep -q "$MARK" \
       || printf '%s\n' "$_v"
