@@ -1244,15 +1244,16 @@ def command_context(name: str, settings: dict) -> tuple[str, str, dict[str, str]
     return host, "/repo" if workdir == "." else f"/repo/{workdir}", env, network
 
 
-# The launcher's `-v` values for a `command`: its git directory, the clone's
-# objects inside that, and the `.git` file a linked worktree needs.
+# The launcher's `-v` values for a container that runs the repo's code: its git
+# directory, the clone's objects inside that, and the `.git` file a linked
+# worktree needs.
 GIT_MOUNTS = ("SDLC_HOST_GIT_MOUNT", "SDLC_HOST_GIT_OBJECTS_MOUNT", "SDLC_HOST_GITFILE_MOUNT")
 
 
 def repo_mounts(name: str, host: str) -> list[str]:
     """The checkout read-only at /repo, with the launcher's git directory over its own.
 
-    The clone's `.git` can hold a credential, and a command may have the network,
+    The clone's `.git` can hold a credential, and the check may have the network,
     so bin/sdlc makes a git directory without one and names its mounts (a3025).
     They are passed on unchanged: the launcher refuses a systemd run whose mounts
     are not exactly its own. With none, a `.git` directory would be readable
@@ -1261,8 +1262,8 @@ def repo_mounts(name: str, host: str) -> list[str]:
     mounts = [os.environ[key] for key in GIT_MOUNTS if os.environ.get(key)]
     if not mounts and (REPO / ".git").is_dir():
         cannot(
-            f"{name}: this bin/sdlc does not hide the clone's git credentials from a "
-            "command check; update the sdlc hook's rev"
+            f"{name}: this bin/sdlc does not hide the clone's git credentials from "
+            "the check; update the sdlc hook's rev"
         )
     return [word for mount in (f"{host}:/repo:ro,z", *mounts) for word in ("-v", mount)]
 
@@ -1936,8 +1937,7 @@ def node_step(name: str, s: dict, command: list[str], *, network: bool) -> tuple
         "run",
         "--rm",
         "--pull=never",
-        "-v",
-        f"{host}:/repo:ro,z",
+        *repo_mounts(name, host),
         "-w",
         "/repo",
         "-v",

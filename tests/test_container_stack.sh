@@ -211,6 +211,61 @@ for name in creds creds-side; do
   rm -f "$WORK/$name/wait-for-host"
 done
 
+# The same for a check in the gate's own image, which has the network: a repo's
+# own test, run by `sdlc pytest`, reads the same places (a3039).
+mkdir "$WORK/pycreds"
+cat > "$WORK/pycreds/pyproject.toml" <<'EOF'
+[project]
+name = "pycreds"
+version = "1.0.0"
+requires-python = ">=3.12"
+[dependency-groups]
+dev = ["pytest"]
+EOF
+cat > "$WORK/pycreds/test_probe.py" <<'EOF'
+import subprocess
+from pathlib import Path
+
+SECRET = b"a3025-do" + b"-not-show"  # in two words: this file is not a match
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", "/repo", *args], capture_output=True, text=True)
+
+
+def test_header_is_unreadable():
+    assert git("config", "--get", "http.extraheader").stdout == ""
+
+
+def test_no_file_shows_it():
+    files = [f for d in ("/repo", "/run/sdlc") for f in Path(d).rglob("*") if f.is_file()]
+    assert files
+    assert [str(f) for f in files if SECRET in f.read_bytes()] == []
+
+
+def test_git_still_answers():
+    assert git("log", "-1", "--format=%s").stdout == "pycreds\n"
+    assert (git("status", "--porcelain").returncode, git("status", "--porcelain").stdout) == (0, "")
+EOF
+podman run --rm --entrypoint="" -e HOME=/tmp -v "$WORK/pycreds:/w:rw,z" -w /w "$IMAGE" \
+  uv lock -q
+git -C "$WORK/pycreds" init -q
+git -C "$WORK/pycreds" add -A
+git -C "$WORK/pycreds" -c user.email=t@t -c user.name=t commit -qm pycreds
+git -C "$WORK/pycreds" worktree add -q -b side "$WORK/pycreds-side"
+git -C "$WORK/pycreds" config http.extraheader "AUTHORIZATION: basic $SECRET"
+git -C "$WORK/pycreds" config remote.origin.url "https://x:$SECRET@github.com/o/pycreds"
+for name in pycreds pycreds-side; do
+  rc=0
+  (cd "$WORK/$name" && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" pytest) > "$WORK/pycreds.out" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q '3 passed' "$WORK/pycreds.out"; then
+    ok "a repo's own test in $name runs git and cannot read a stored credential"
+  else
+    bad "the credential tests in $name exited $rc"
+    tail -20 "$WORK/pycreds.out" | sed 's/^/       /'
+  fi
+done
+
 printf '\n'
 [ "$FAILED" -eq 0 ] && { printf 'container stack PASSED\n'; exit 0; }
 printf 'container stack FAILED: %s check(s)\n' "$FAILED"; exit 1
