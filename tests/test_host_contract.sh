@@ -478,6 +478,7 @@ printf '\n== a linked worktree\n\n'
 # mount alone left git in the image with no repository and secret-scan exited 2
 # (a3008). The launcher must mount the clone's git directory too, and a `.git`
 # that names it there. The mounts are checked by resolving them with real git.
+# The name ends in a dot, which a worktree may and a ref may not.
 WT=$RUN/wt-main
 git init -q -b main "$WT"
 git -C "$WT" config user.email a3008@test
@@ -485,11 +486,11 @@ git -C "$WT" config user.name a3008
 printf 'one\n' > "$WT/f"
 git -C "$WT" add f
 git -C "$WT" commit -q -m one
-git -C "$WT" worktree add -q -b side "$RUN/wt-side"
+git -C "$WT" worktree add -q -b side "$RUN/wt-side."
 WTREAL=$(cd "$WT/.git" && pwd -P)
-WTFILE=$WTREAL/worktrees/wt-side/sdlc/gitfile
+WTFILE=$WTREAL/worktrees/wt-side./sdlc/gitfile
 wt_scan() { log_mark; ( cd "$1" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" secret-scan ) > "$RUN/out" 2>&1 || :; log_since; }
-wt_scan "$RUN/wt-side"
+wt_scan "$RUN/wt-side."
 if grep -q -- " -v $WTREAL:/run/sdlc/git:ro,z -v $WTFILE:/repo/.git:ro,z " "$RUN/podman.log"; then
   ok "secret-scan in a linked worktree is given the clone's git directory, read-only"
 else
@@ -501,11 +502,11 @@ if [ -n "$inside" ] && [ "$(git --git-dir="$WTREAL/$inside" rev-parse --abbrev-r
 else
   bad "the .git given to a linked worktree names '$inside', which is not it"
 fi
-if [ "$(git -C "$RUN/wt-side" rev-parse --abbrev-ref HEAD)" = side ] \
-   && [ -z "$(git -C "$RUN/wt-side" status --porcelain)" ]; then
+if [ "$(git -C "$RUN/wt-side." rev-parse --abbrev-ref HEAD)" = side ] \
+   && [ -z "$(git -C "$RUN/wt-side." status --porcelain)" ]; then
   ok "the worktree itself is left as it was"
 else
-  bad "gating a linked worktree changed it: $(git -C "$RUN/wt-side" status --porcelain 2>&1)"
+  bad "gating a linked worktree changed it: $(git -C "$RUN/wt-side." status --porcelain 2>&1)"
 fi
 wt_scan "$WT"
 if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git' "$RUN/podman.log"; then
@@ -518,8 +519,8 @@ git -C "$WT" update-ref refs/sdlc/hook-index "$(git -C "$WT" rev-parse 'HEAD^{tr
 printf '#!/bin/sh\nPATH="%s" exec sh "%s" prune-race\n' "$SHIM" "$PWD/bin/sdlc" \
   > "$WT/.git/hooks/pre-commit"
 chmod +x "$WT/.git/hooks/pre-commit"
-printf 'two\n' >> "$RUN/wt-side/f"
-git -C "$RUN/wt-side" commit -q -a -m two > "$RUN/out" 2>&1 && rc=0 || rc=$?
+printf 'two\n' >> "$RUN/wt-side./f"
+git -C "$RUN/wt-side." commit -q -a -m two > "$RUN/out" 2>&1 && rc=0 || rc=$?
 pins=$(git -C "$WT" for-each-ref --format='%(refname)' refs/sdlc)
 if [ "$rc" -eq 0 ] && [ "$pins" = refs/sdlc/hook-index ] \
    && git -C "$WT" fsck --no-progress --no-dangling >/dev/null 2>&1; then
