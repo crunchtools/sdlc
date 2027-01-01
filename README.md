@@ -623,6 +623,14 @@ an `image-build` check in the same command tags runs after that build, in its
 lane, which is how a test gets a runtime the gate image does not carry (another
 Python, a browser).
 
+The clone's own `.git` is not in the container, because it can hold a
+credential (an `http.extraheader`, a token in a remote's URL) and the check may
+have the network. The check gets a read-only git directory made for the run:
+HEAD, the refs, the index, the objects, the ignore rules, and the config keys
+that `git log`, `git status` and the like need, with any user, password or query
+taken out of a URL. Hooks, reflogs, submodules' git directories and every other
+config key are left out, and `git status` ignores submodules.
+
 | Setting | Type | Default |
 |---|---|---|
 | `argv` | list of strings | **required** |

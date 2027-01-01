@@ -1487,13 +1487,18 @@ check(
 )
 check("command tells test runners they are in CI", "CI=true" in words, str(words))
 check("command trusts the checkout for git", "GIT_CONFIG_VALUE_0=*" in words, str(words))
-check("command in a plain clone mounts the repo and nothing else", words.count("-v") == 1)
+check("command with no git directory mounts the repo and nothing else", words.count("-v") == 1)
 
-# In a linked worktree the launcher hands over two more mounts, and without them
-# git in the container has no repository (a3011).
+# The launcher hands over the git directory it made for the check, which holds no
+# credential (a3025), and for a linked worktree the file that names it (a3011).
+CLONE_ENV = {
+    "SDLC_HOST_GIT_MOUNT": "/c/.git/sdlc/view-1:/repo/.git:ro,z",
+    "SDLC_HOST_GIT_OBJECTS_MOUNT": "/c/.git/objects:/repo/.git/objects:ro,z",
+}
 WT_ENV = {
-    "SDLC_HOST_GIT_MOUNT": "/c/.git:/run/sdlc/git:ro,z",
-    "SDLC_HOST_GITFILE_MOUNT": "/c/.git/worktrees/w/sdlc/gitfile:/repo/.git:ro,z",
+    "SDLC_HOST_GIT_MOUNT": "/c/.git/worktrees/w/sdlc/view-1:/run/sdlc/git:ro,z",
+    "SDLC_HOST_GIT_OBJECTS_MOUNT": "/c/.git/objects:/run/sdlc/git/objects:ro,z",
+    "SDLC_HOST_GITFILE_MOUNT": "/c/.git/worktrees/w/sdlc/view-1/gitfile:/repo/.git:ro,z",
 }
 
 
@@ -1502,12 +1507,26 @@ def mounts_of(run: list[str]) -> list[str]:
     return [value for word, value in itertools.pairwise(options) if word == "-v"]
 
 
-words = command_words('kind = "command"\nargv = ["git", "log"]\n', **WT_ENV)
-check(
-    "command in a linked worktree mounts the clone's git directory too",
-    mounts_of(words)[0].endswith(":/repo:ro,z") and mounts_of(words)[1:] == [*WT_ENV.values()],
-    str(words),
-)
+for where, git_env in (("a plain clone", CLONE_ENV), ("a linked worktree", WT_ENV)):
+    words = command_words('kind = "command"\nargv = ["git", "log"]\n', **git_env)
+    check(
+        f"command in {where} mounts the launcher's git directory over the clone's",
+        mounts_of(words)[0].endswith(":/repo:ro,z") and mounts_of(words)[1:] == [*git_env.values()],
+        str(words),
+    )
+
+# A launcher that hands over none would leave the clone's own .git readable.
+with tempfile.TemporaryDirectory() as root:
+    S.REPO = Path(root)
+    only_repo = ["-v", f"{root}:/repo:ro,z"]
+    check("with no .git directory there is nothing to hide", S.repo_mounts("t", root) == only_repo)
+    Path(root, ".git").mkdir()
+    msg = refused(lambda: S.repo_mounts("t", root))
+    check(
+        "command does not run where the clone's git credentials would show",
+        "git credentials" in msg,
+        msg,
+    )
 
 words = command_words(
     'kind = "command"\nargv = ["uv", "run", "pytest"]\nnetwork = true\n'
@@ -1621,7 +1640,7 @@ check(
 )
 _, wt_groups = systemd_groups(SD + 'argv = ["git", "log"]\n', **WT_ENV)
 check(
-    "a systemd command in a linked worktree mounts the clone's git directory too",
+    "a systemd command mounts the launcher's git directory too",
     mounts_of(wt_groups[0])[1:] == [*WT_ENV.values()],
     str(wt_groups[0]),
 )
