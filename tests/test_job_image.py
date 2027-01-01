@@ -74,7 +74,7 @@ def plan_text(*, bootc: bool = False) -> str:
                 *["podman", "run", "--rm", "--mount"],
                 "type=image,source=localhost/demo:sdlc,destination=/scan,rw=false",
                 *["-v", "sdlc-cache-7-1:/cache", "-v", f"{HOST}:/repo:ro,z"],
-                *["--", "@sdlc-image", "scan-rootfs"],
+                *["--tmpfs", "/repo/.git:ro,notmpcopyup", "--", "@sdlc-image", "scan-rootfs"],
             ],
         ),
         (
