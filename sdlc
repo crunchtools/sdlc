@@ -2788,9 +2788,8 @@ def passthrough() -> list[str]:
     way and ends up in an argv list, so there is no shell between the caller
     and the tool.
 
-    Only a check that is a tool invocation reads this: `pytest`, `pip-audit`
-    for its one `--report`, and `gatehouse` for the flags that show more. A
-    tier never sees it -- `bin/sdlc` clears the variable for
+    Only a check that is a tool invocation reads this: `pytest`, and `pip-audit`
+    for its one `--report`. A tier never sees it -- `bin/sdlc` clears the variable for
     commit/push/ci rather than refusing it, so an exported SDLC_ARGS cannot
     reach a tier's pytest -- and no `host` step argv is built from it.
     """
@@ -3067,45 +3066,6 @@ def without_shipped_copy(diff: bytes) -> bytes:
     return bootstrap.without_copy(text).encode("utf-8", "surrogateescape")
 
 
-# What `sdlc gatehouse -- ...` may hand Gatehouse, and whether each takes a value.
-# These only show more, or change how many samples vote; the verdict stays
-# ci_required_findings'. --advisory and --comment would change what the run
-# means, --stdin, --base and --staged are the host's (it computes the diff), and
-# --consensus-json/--usage-json would write inside this container.
-GATEHOUSE_PASSTHROUGH = {
-    "--verbose": False,
-    "-v": False,
-    "--report-votes": True,
-    "--samples": True,
-    "--agents": True,
-}
-
-
-def gatehouse_passthrough(args: list[str]) -> list[str]:
-    """The caller's `--` arguments for Gatehouse, refused rather than dropped.
-
-    Before this, every one was ignored: an agent that asked for --verbose to see
-    what the models said got the terse run and took its silence as evidence.
-    """
-    out: list[str] = []
-    i = 0
-    while i < len(args):
-        flag, _, inline = args[i].partition("=")
-        if flag not in GATEHOUSE_PASSTHROUGH:
-            cannot(
-                f"gatehouse does not take {args[i]!r} here; it takes "
-                f"{', '.join(sorted(GATEHOUSE_PASSTHROUGH))}"
-            )
-        out.append(args[i])
-        if GATEHOUSE_PASSTHROUGH[flag] and not inline:
-            if i + 1 >= len(args):
-                cannot(f"gatehouse {flag} needs a value")
-            out.append(args[i + 1])
-            i += 1
-        i += 1
-    return out
-
-
 def t_gatehouse(s: dict) -> int:
     """Review the branch. The diff arrives on stdin, computed by the host.
 
@@ -3134,7 +3094,6 @@ def t_gatehouse(s: dict) -> int:
         ]
         if samples:
             cmd += ["--samples", samples]
-        cmd += gatehouse_passthrough(passthrough())
         step(f"gatehouse --stdin ({len(diff)} bytes)")
         rc = run(cmd, stdin=diff)[0]
         if rc != 0:
