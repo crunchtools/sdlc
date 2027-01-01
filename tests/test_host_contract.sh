@@ -1358,16 +1358,30 @@ else
   bad "the step summary or kept summary is missing: $(cat "$SUMMARY")"
 fi
 # A step that leaves something holding its output gets five seconds, and the
-# tee keeping that output is stopped rather than left behind.
+# tee keeping that output is stopped rather than left behind. This run's tee
+# records its own pid, so the check sees no process but that one: a search of
+# the machine by name also found a second copy of this suite.
+mkdir "$RUN/teebin"
+cat > "$RUN/teebin/tee" <<EOF
+#!/bin/sh
+printf '%s\n' "\$\$" >> "$RUN/tee.pids"
+exec "$(command -v tee)" "\$@"
+EOF
+chmod +x "$RUN/teebin/tee"
+: > "$RUN/tee.pids"
 _t0=$(date +%s)
 rc=0
-PATH="$SHIM" sh bin/sdlc holds-output > "$RUN/out" 2>&1 || rc=$?
+PATH="$RUN/teebin:$SHIM" sh bin/sdlc holds-output > "$RUN/out" 2>&1 || rc=$?
 _took=$(( $(date +%s) - _t0 ))
+_left=
+while read -r _pid; do
+  if kill -0 "$_pid" 2>/dev/null; then _left="$_left $_pid"; fi
+done < "$RUN/tee.pids"
 if [ "$rc" -eq 1 ] && [ "$_took" -lt 11 ] && grep -q '^  | RAN leave-holder$' "$RUN/out" \
-   && ! pgrep -f "tee -a .*s1-holder.log" >/dev/null 2>&1; then
+   && [ -s "$RUN/tee.pids" ] && [ -z "$_left" ]; then
   ok "a step that holds its output open is waited on for seconds, and leaves no tee"
 else
-  bad "a held output hung the run or left a tee (exit $rc, ${_took}s): $(tail -3 "$RUN/out") [$(pgrep -af "tee -a" | tr "\n" " ")]"
+  bad "a held output hung the run or left a tee (exit $rc, ${_took}s): $(tail -3 "$RUN/out") [started: $(tr '\n' ' ' < "$RUN/tee.pids"); left:$_left]"
 fi
 : > "$SUMMARY"
 PATH="$SHIM" GITHUB_STEP_SUMMARY=$SUMMARY sh bin/sdlc ci > "$RUN/out" 2>&1 || true
