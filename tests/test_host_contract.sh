@@ -593,6 +593,31 @@ if [ -z "$(find "$GV/.git" -name 'view-*')" ]; then
 else
   bad "a run left its git directory behind: $(find "$GV/.git" -name 'view-*' | head -3)"
 fi
+# When that directory cannot be made, nothing runs: the container would be given the
+# clone's own. Once because it cannot be written, a file being where it goes, and
+# once because podman is on another machine and the clone's objects are not in the
+# checkout, so where they are there is not known.
+git clone -q "$GV" "$RUN/gv-unwritable"
+touch "$RUN/gv-unwritable/.git/sdlc"
+git clone -q "$GV" "$RUN/gv-unknown"
+mv "$RUN/gv-unknown/.git/objects" "$RUN/gv-objects"
+ln -s "$RUN/gv-objects" "$RUN/gv-unknown/.git/objects"
+for case_ in 'gv-unwritable::could not make ' 'gv-unknown:/host/ws:cannot tell how to hide the git credentials'; do
+  repo=${case_%%:*}; why=${case_##*:}; host=${case_#*:}; host=${host%:*}
+  for name in secret-scan tiers; do      # a step of a plan, and a question outside one
+    log_mark
+    rc=0
+    ( cd "$RUN/$repo" && PATH="$SHIM" SDLC_HOST_REPO="$host" sh "$OLDPWD/bin/sdlc" "$name" ) \
+      > "$RUN/out" 2>&1 || rc=$?
+    log_since
+    if [ "$rc" -eq 2 ] && grep -q "$why" "$RUN/out" \
+       && ! grep -q '\(^\| \)run ' "$RUN/podman.log"; then
+      ok "$name in $repo exits 2 and starts no container"
+    else
+      bad "$name in $repo exited $rc: $(tail -3 "$RUN/out") / $(grep '\(^\| \)run ' "$RUN/podman.log" | head -1)"
+    fi
+  done
+done
 # A systemd run may carry those mounts only as the launcher made them.
 for name in gv-forged gv-raw; do
   for repo in "$GV" "$RUN/gv-side"; do
@@ -2319,7 +2344,12 @@ fi
 # And none of them sees the clone's own `.git`, which may hold a credential: each
 # container given the checkout is given a git directory made for the run over it
 # (a3039). SDRUN's fixed plan lines are this file's own and name no such mount.
+# Nor does a run at /host/ws when this file runs in a linked worktree: where the
+# clone is there is not known, and the worktree's `.git` is a file with only a path.
+pathonly='^$'
+[ ! -f .git ] || pathonly=' -v /host/ws:/repo:'
 bare=$(grep -- ' -v [^ ]*:/repo:r[ow],z ' "$LOG" | grep -v -- '--systemd=always' \
+       | grep -v -- "$pathonly" \
        | grep -v -- '/sdlc/view-[^ ]*:\(/repo/.git\|/run/sdlc/git\):ro,z ' || true)
 raw=$(grep -- '/.git:\(/repo/.git\|/run/sdlc/git\):' "$LOG" || true)
 if [ -z "$bare" ] && [ -z "$raw" ]; then
