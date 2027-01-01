@@ -3087,7 +3087,6 @@ def gatehouse_passthrough(args: list[str]) -> list[str]:
     Before this, every one was ignored: an agent that asked for --verbose to see
     what the models said got the terse run and took its silence as evidence.
     """
-    args = passthrough()
     out: list[str] = []
     i = 0
     while i < len(args):
