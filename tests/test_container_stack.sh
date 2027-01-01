@@ -117,22 +117,41 @@ fi
 
 # An image that declares a VOLUME gets an anonymous volume per run. The smoke
 # run must take it away with the container, or every run leaks one: a fleet
-# measurement once filled a seat's disk with 13 GB of them.
+# measurement once filled a seat's disk with 13 GB of them. Such a volume has no
+# name or label to know it by, and other stacks make volumes while this one runs,
+# so the image puts a file of this run's own in /data: podman copies it into each
+# volume it makes there, and only a volume holding it is counted (a3045).
 fixture volume '["python3", "-m", "http.server", "8080"]'
-printf 'VOLUME /data\n' >> "$WORK/volume/Containerfile"
+MARK=sdlc-${WORK##*/}
+printf 'COPY sdlc.toml /data/%s\nVOLUME /data\n' "$MARK" >> "$WORK/volume/Containerfile"
 git -C "$WORK/volume" -c user.email=t@t -c user.name=t commit -qam volume
-podman volume ls -q | sort > "$WORK/volumes.before"
+own_volumes() {        # -> the anonymous volumes made from this run's image
+  for _v in $(podman volume ls -q --filter anonymous=true); do
+    # One that another stack removes meanwhile is not ours: no export, no match.
+    ! podman volume export "$_v" 2>/dev/null | tar -tf - 2>/dev/null | grep -q "$MARK" \
+      || printf '%s\n' "$_v"
+  done
+}
 rc=0
 (cd "$WORK/volume" && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" container-build \
    && SDLC_IMAGE=$IMAGE "$HERE/bin/sdlc" container-smoke) > "$WORK/volume.out" 2>&1 || rc=$?
-podman volume ls -q | sort > "$WORK/volumes.after"
-leaked=$(comm -13 "$WORK/volumes.before" "$WORK/volumes.after" | wc -l | tr -d ' ')
+leaked=$(own_volumes | wc -l | tr -d ' ')
 if [ "$rc" -eq 0 ] && [ "$leaked" -eq 0 ]; then
   ok "a smoke run of an image with a VOLUME leaves no volume behind"
 else
   bad "smoke run of a VOLUME image exited $rc and left $leaked volume(s)"
   tail -10 "$WORK/volume.out" | sed 's/^/       /'
 fi
+# A count of 0 is only worth something if one left behind is counted: `podman rm`
+# without -v leaves it. Started, because that is when podman copies the file in.
+podman rm -f -t 0 "$(podman run -d --network none localhost/volume:sdlc)" > /dev/null
+own=$(own_volumes)
+if [ "$(printf '%s\n' "$own" | grep -c .)" -eq 1 ]; then
+  ok "a volume left behind by that image is counted"
+else
+  bad "one volume was left behind on purpose and these were counted: '$own'"
+fi
+for v in $own; do podman volume rm "$v" > /dev/null; done
 
 # An extra image's broken Containerfile fails the check that builds it, not the
 # release (a2449): container-build builds only the root one.
@@ -263,6 +282,51 @@ for name in pycreds pycreds-side; do
   else
     bad "the credential tests in $name exited $rc"
     tail -20 "$WORK/pycreds.out" | sed 's/^/       /'
+  fi
+done
+
+# And for container-scan, which has the network (a3045). grype cannot be asked what
+# it could read, so a podman that runs probe.sh in its place, in the same container.
+fixture scancreds '["true"]'
+cat > "$WORK/scancreds/probe.sh" <<'EOF'
+cd /repo && [ -f Containerfile ] || { echo "no checkout"; exit 1; }
+if git config --get http.extraheader; then echo "READ: http.extraheader"; exit 1; fi
+# In two words, so that this file is not itself a match.
+if grep -rl "a3025-do""-not-show" /repo /run/sdlc 2>/dev/null; then echo "READ: a file"; exit 1; fi
+echo "PROBE ENDED"
+EOF
+git -C "$WORK/scancreds" add -A
+git -C "$WORK/scancreds" -c user.email=t@t -c user.name=t commit -qm scancreds
+git -C "$WORK/scancreds" worktree add -q -b side "$WORK/scancreds-side"
+git -C "$WORK/scancreds" config http.extraheader "AUTHORIZATION: basic $SECRET"
+git -C "$WORK/scancreds" config remote.origin.url "https://x:$SECRET@github.com/o/scancreds"
+mkdir "$WORK/shim"
+cat > "$WORK/shim/podman" <<EOF
+#!/bin/sh
+for last in "\$@"; do :; done
+if [ "\$last" = scan-rootfs ]; then
+  for w in "\$@"; do
+    shift
+    case "\$w" in
+      run) set -- "\$@" run --entrypoint sh ;;
+      scan-rootfs) set -- "\$@" /repo/probe.sh ;;
+      *) set -- "\$@" "\$w" ;;
+    esac
+  done
+fi
+exec "$(command -v podman)" "\$@"
+EOF
+chmod +x "$WORK/shim/podman"
+for name in scancreds scancreds-side; do
+  rc=0
+  (cd "$WORK/$name" && export SDLC_IMAGE="$IMAGE" PATH="$WORK/shim:$PATH" \
+     && "$HERE/bin/sdlc" container-build && "$HERE/bin/sdlc" container-scan) \
+    > "$WORK/scancreds.out" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'PROBE ENDED' "$WORK/scancreds.out"; then
+    ok "container-scan in $name cannot read a stored git credential"
+  else
+    bad "the credential probe in container-scan in $name exited $rc"
+    tail -20 "$WORK/scancreds.out" | sed 's/^/       /'
   fi
 done
 

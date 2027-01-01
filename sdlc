@@ -1250,22 +1250,31 @@ def command_context(name: str, settings: dict) -> tuple[str, str, dict[str, str]
 GIT_MOUNTS = ("SDLC_HOST_GIT_MOUNT", "SDLC_HOST_GIT_OBJECTS_MOUNT", "SDLC_HOST_GITFILE_MOUNT")
 
 
-def repo_mounts(name: str, host: str) -> list[str]:
+# An empty directory over the clone's `.git`. podman would copy what is under a
+# tmpfs into it, the credential too, unless told not to.
+NO_GIT = ("--tmpfs", "/repo/.git:ro,notmpcopyup")
+
+
+def repo_mounts(name: str, host: str, *, needs_git: bool = True) -> list[str]:
     """The checkout read-only at /repo, with the launcher's git directory over its own.
 
     The clone's `.git` can hold a credential, and the check may have the network,
     so bin/sdlc makes a git directory without one and names its mounts (a3025).
     They are passed on unchanged: the launcher refuses a systemd run whose mounts
-    are not exactly its own. With none, a `.git` directory would be readable
+    are not exactly its own. A check that runs no git (`needs_git=False`) gets an
+    empty one when there are none: the image job plans container-scan itself, with
+    no launcher. For any other, with none, a `.git` directory would be readable
     through /repo, so the check does not run; a `.git` file shows nothing.
     """
     mounts = [os.environ[key] for key in GIT_MOUNTS if os.environ.get(key)]
-    if not mounts and (REPO / ".git").is_dir():
+    bare = not mounts and (REPO / ".git").is_dir()
+    if bare and needs_git:
         cannot(
             f"{name}: this bin/sdlc does not hide the clone's git credentials from "
             "the check; update the sdlc hook's rev"
         )
-    return [word for mount in (f"{host}:/repo:ro,z", *mounts) for word in ("-v", mount)]
+    words = [word for mount in (f"{host}:/repo:ro,z", *mounts) for word in ("-v", mount)]
+    return [*words, *NO_GIT] if bare else words
 
 
 def kind_command(name: str, settings: dict) -> list[tuple[str, str, str]]:
@@ -1504,7 +1513,8 @@ def check_container_scan(cfg: dict, name: str, s: dict) -> list[tuple[str, str, 
     podman mounts the built image read-only at /scan -- no export, no daemon,
     no registry -- and `sdlc scan-rootfs` scans that. The repo is mounted too,
     read-only, so its own `.grype.yaml` ignore rules apply: what a repo has
-    accepted is the repo's to say, in a file a reviewer sees.
+    accepted is the repo's to say, in a file a reviewer sees. Its `.git` is not
+    the clone's, whose credentials this container's network could carry (a3045).
 
     The default fails on a Critical that has a fix, which is the line the
     fleet's scheduled CVE check pages on. A finding with no fix is reported and
@@ -1530,8 +1540,7 @@ def check_container_scan(cfg: dict, name: str, s: dict) -> list[tuple[str, str, 
         f"type=image,source={image},destination=/scan,rw=false",
         "-v",
         f"{volume}:/cache",
-        "-v",
-        f"{host}:/repo:ro,z",
+        *repo_mounts(name, host, needs_git=False),
         "-w",
         "/repo",
         "--tmpfs",

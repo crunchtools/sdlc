@@ -1544,6 +1544,31 @@ with tempfile.TemporaryDirectory() as root:
         msg,
     )
 
+# container-scan has the network too, but runs no git, so where there is no launcher
+# (the image job plans it itself) it gets an empty directory and not a refusal (a3045).
+for where, git_env in (("a plain clone", CLONE_ENV), ("a linked worktree", WT_ENV)):
+    rows = [r for r in container_plan("ci", **git_env) if r[0] == "container-scan"]
+    words = rows[0][3].split(S.UNIT_SEPARATOR)
+    check(
+        f"container-scan in {where} mounts the launcher's git directory over the clone's",
+        mounts_of(words)[1].endswith(":/repo:ro,z")
+        and mounts_of(words)[2:] == [*git_env.values()]
+        and S.NO_GIT[1] not in words,
+        str(words),
+    )
+with tempfile.TemporaryDirectory() as root:
+    S.REPO = Path(root)
+    only_repo = ["-v", f"{root}:/repo:ro,z"]
+    words = S.repo_mounts("t", root, needs_git=False)
+    check("with no .git directory a check that runs no git hides nothing", words == only_repo)
+    Path(root, ".git").mkdir()
+    words = S.repo_mounts("t", root, needs_git=False)
+    check(
+        "with no launcher a check that runs no git sees an empty .git, not the clone's",
+        words == [*only_repo, "--tmpfs", "/repo/.git:ro,notmpcopyup"],
+        str(words),
+    )
+
 words = command_words(
     'kind = "command"\nargv = ["uv", "run", "pytest"]\nnetwork = true\n'
     'image = "ghcr.io/astral-sh/uv:0.13.7-python3.11-bookworm-slim"\n'

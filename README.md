@@ -624,9 +624,9 @@ lane, which is how a test gets a runtime the gate image does not carry (another
 Python, a browser).
 
 The clone's own `.git` is not in the container, nor in that of any built-in check
-that runs the repo's code or its dependencies' (pytest, the node checks), because
-it can hold a credential (an `http.extraheader`, a token in a remote's URL) and
-the check may have the network. The check gets a read-only git directory made for the run:
+given the checkout (pytest, the node checks, `container-scan`), because it can
+hold a credential (an `http.extraheader`, a token in a remote's URL) and the check
+may have the network. The check gets a read-only git directory made for the run:
 HEAD, the refs, the index, the objects, the ignore rules, and the config keys
 that `git log`, `git status` and the like need, with any user, password or query
 taken out of a URL. Hooks, reflogs, submodules' git directories and every other
