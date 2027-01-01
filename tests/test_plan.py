@@ -28,6 +28,7 @@ import errno
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shutil
@@ -1486,6 +1487,27 @@ check(
 )
 check("command tells test runners they are in CI", "CI=true" in words, str(words))
 check("command trusts the checkout for git", "GIT_CONFIG_VALUE_0=*" in words, str(words))
+check("command in a plain clone mounts the repo and nothing else", words.count("-v") == 1)
+
+# In a linked worktree the launcher hands over two more mounts, and without them
+# git in the container has no repository (a3011).
+WT_ENV = {
+    "SDLC_HOST_GIT_MOUNT": "/c/.git:/run/sdlc/git:ro,z",
+    "SDLC_HOST_GITFILE_MOUNT": "/c/.git/worktrees/w/sdlc/gitfile:/repo/.git:ro,z",
+}
+
+
+def mounts_of(run: list[str]) -> list[str]:
+    options = run[: run.index("--")]
+    return [value for word, value in itertools.pairwise(options) if word == "-v"]
+
+
+words = command_words('kind = "command"\nargv = ["git", "log"]\n', **WT_ENV)
+check(
+    "command in a linked worktree mounts the clone's git directory too",
+    mounts_of(words)[0].endswith(":/repo:ro,z") and mounts_of(words)[1:] == [*WT_ENV.values()],
+    str(words),
+)
 
 words = command_words(
     'kind = "command"\nargv = ["uv", "run", "pytest"]\nnetwork = true\n'
@@ -1596,6 +1618,12 @@ check(
     and set(opts[2::2]) == {"-e"}
     and {"CI=true", "PYTHONPYCACHEPREFIX=/tmp/pycache", "PGPASSWORD=x"} <= set(opts[3::2]),
     str(opts),
+)
+_, wt_groups = systemd_groups(SD + 'argv = ["git", "log"]\n', **WT_ENV)
+check(
+    "a systemd command in a linked worktree mounts the clone's git directory too",
+    mounts_of(wt_groups[0])[1:] == [*WT_ENV.values()],
+    str(wt_groups[0]),
 )
 check("systemd polls the repo's probe", ready == ["curl", "-sf", "http://localhost:8080/"])
 check(

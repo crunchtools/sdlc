@@ -1244,6 +1244,22 @@ def command_context(name: str, settings: dict) -> tuple[str, str, dict[str, str]
     return host, "/repo" if workdir == "." else f"/repo/{workdir}", env, network
 
 
+def repo_mounts(host: str) -> list[str]:
+    """The checkout read-only at /repo, with the git directory a linked worktree needs.
+
+    A linked worktree's `.git` is a file naming a directory in the main clone,
+    outside the /repo mount, so git found no repository (a3011). bin/sdlc works
+    out the two mounts that fix it, as `-v` values, and sets neither for a
+    plain clone. They are passed on unchanged: the launcher refuses a systemd
+    run whose mounts are not exactly its own.
+    """
+    out = ["-v", f"{host}:/repo:ro,z"]
+    for key in ("SDLC_HOST_GIT_MOUNT", "SDLC_HOST_GITFILE_MOUNT"):
+        if mount := os.environ.get(key):
+            out += ["-v", mount]
+    return out
+
+
 def kind_command(name: str, settings: dict) -> list[tuple[str, str, str]]:
     """Run one argv in a nested container, with the repo mounted read-only at /repo.
 
@@ -1277,8 +1293,7 @@ def kind_command(name: str, settings: dict) -> list[tuple[str, str, str]]:
         "podman",
         "run",
         "--rm",
-        "-v",
-        f"{host}:/repo:ro,z",
+        *repo_mounts(host),
         "-w",
         workdir,
         "--tmpfs",
@@ -1328,7 +1343,7 @@ def systemd_steps(name: str, settings: dict, argv: list[str]) -> list[tuple[str,
         or not 1 <= timeout <= SYSTEMD_TIMEOUT_MAX
     ):
         cannot(f"{name}: timeout must be a whole number of seconds from 1 to {SYSTEMD_TIMEOUT_MAX}")
-    run = ["podman", "run", "-v", f"{host}:/repo:ro,z"]
+    run = ["podman", "run", *repo_mounts(host)]
     if not network:
         run += ["--network", "none"]
     run += ["--", image]
