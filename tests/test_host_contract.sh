@@ -547,8 +547,11 @@ seen_git() {           # repo git-args -> git as the container would run it ther
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git --git-dir="$SHIM/seen" --work-tree="$_sg" "$@"
 }
-for case_ in gv-main:main:gv-command gv-main:main:gv-systemd gv-side:side:gv-command gv-side:side:gv-systemd; do
+# The last is a detached HEAD, which is what a CI checkout has; git calls it HEAD.
+for case_ in gv-main:main:gv-command gv-main:main:gv-systemd gv-side:side:gv-command gv-side:side:gv-systemd \
+             gv-main:HEAD:gv-command; do
   name=${case_##*:}; repo=$RUN/${case_%%:*}; branch=${case_#*:}; branch=${branch%:*}
+  [ "$branch" != HEAD ] || git -C "$repo" checkout -q --detach
   rm -rf "$SHIM/seen" "$SHIM/seen-gitfile"
   rc=0
   ( cd "$repo" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" "$name" ) > "$RUN/out" 2>&1 || rc=$?
@@ -577,7 +580,7 @@ for case_ in gv-main:main:gv-command gv-main:main:gv-systemd gv-side:side:gv-com
     bad "$what has a git that does not answer as the clone's: $(seen_git "$repo" status 2>&1 | head -5)"
   fi
   case "$branch:$(cat "$SHIM/seen-gitfile" 2>/dev/null)" in
-    main:|side:"gitdir: /run/sdlc/git") ok "$what reaches it by the right .git" ;;
+    main:|HEAD:|side:"gitdir: /run/sdlc/git") ok "$what reaches it by the right .git" ;;
     *) bad "$what was given the .git file '$(cat "$SHIM/seen-gitfile" 2>/dev/null)'" ;;
   esac
 done
