@@ -92,6 +92,36 @@ PROJECT=$(basename "$REPO")
 # host path of the workspace, because a nested container mounts host paths.
 HOST_REPO=${SDLC_HOST_REPO:-$REPO}
 
+# A linked worktree's `.git` is a file naming a directory in the main clone,
+# which the /repo mount does not hold, so git inside the image answered "gitfile
+# does not point to a valid repository" and secret-scan could not run (a3008).
+# run_in_image mounts the clone's git directory, read-only, at WT_MOUNT and lays
+# a `.git` file that names it there over the worktree's own. That file is kept
+# in the worktree's git directory, and the worktree's own is never touched.
+WT_MOUNT=/run/sdlc/git
+WT_NAME=               # a linked worktree's name in its clone, or empty
+WT_COMMON=             # the clone's git directory, or empty to mount nothing
+WT_GITFILE=            # the `.git` file the containers see
+
+worktree_init() {
+  [ -f "$REPO/.git" ] || return 0
+  _wtdir=$(git rev-parse --git-dir 2>/dev/null) && _wtdir=$(cd "$_wtdir" && pwd -P) || return 0
+  _wtcommon=$(git rev-parse --git-common-dir 2>/dev/null) \
+    && _wtcommon=$(cd "$_wtcommon" && pwd -P) || return 0
+  # A submodule's `.git` is a file too, but it has no clone to share.
+  [ "$_wtdir" != "$_wtcommon" ] || return 0
+  WT_NAME=$(basename "$_wtdir")
+  # Podman on another machine's paths: where the clone is there is not known.
+  [ "$HOST_REPO" = "$REPO" ] || return 0
+  _wtfile=$_wtdir/sdlc/gitfile
+  _wtline="gitdir: $WT_MOUNT/worktrees/$WT_NAME"
+  if [ "$(cat "$_wtfile" 2>/dev/null)" != "$_wtline" ]; then
+    { mkdir -p "$_wtdir/sdlc" && printf '%s\n' "$_wtline" > "$_wtfile"; } 2>/dev/null || return 0
+  fi
+  WT_COMMON=$_wtcommon WT_GITFILE=$_wtfile
+}
+worktree_init
+
 # ------------------------------------------------------------- an image override
 #
 # The inner loop: run what has merged to main before a release carries it,
@@ -433,6 +463,8 @@ run_in_image() {
     --cap-drop=all ${NNP:+"$NNP"} \
     --cpus "$GATE_CPUS" --memory "$GATE_MEMORY" --cpu-shares 256 \
     -v "$HOST_REPO:/repo:$_mode,z" -w /repo \
+    ${WT_COMMON:+-v "$WT_COMMON:$WT_MOUNT:ro,z"} \
+    ${WT_COMMON:+-v "$WT_GITFILE:/repo/.git:ro,z"} \
     ${CACHE_VOLUME:+-v "$CACHE_VOLUME:/cache"} \
     --tmpfs /tmp:rw,exec,size=4g,mode=1777 \
     -e HOME=/tmp \
@@ -1961,10 +1993,12 @@ lane_memory() {        # lanes available-MB budget-MB -> MB per lane, or 0 to ta
 # tree makes them reachable until the gate is done.
 #
 # A shared ref, not refs/worktree/: gc run from a linked worktree does not walk
-# another worktree's refs/worktree/. One name is enough because this cannot gate
-# a linked worktree at all, so two hooks never hold it at once. A run killed
-# before it unpins leaves a ref the next one overwrites.
+# another worktree's refs/worktree/. So each linked worktree has its own name:
+# two can commit at once, and one's unpin must not drop the other's tree. A run
+# killed before it unpins leaves a ref the next one overwrites. The name is
+# hashed: git lets a worktree's end in a dot or run to 255 bytes, a ref's not.
 HOOK_PIN=refs/sdlc/hook-index
+[ -z "$WT_NAME" ] || HOOK_PIN=$HOOK_PIN-$(printf '%s' "$WT_NAME" | git hash-object --stdin)
 
 pin_hook_index() {
   [ -n "${GIT_INDEX_FILE:-}" ] || return 0

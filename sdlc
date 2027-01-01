@@ -3724,8 +3724,8 @@ def codeql_source_root(db: Path) -> Path:
     judges. Paths inside the copy are the repo's own, so SARIF URIs, line
     hashes, `paths-ignore` and the baseline are unchanged.
 
-    A tree git cannot list (not a checkout, or a linked worktree whose `.git`
-    points outside the mount) is extracted whole, as before, and says so.
+    A tree git cannot list (not a checkout, or a submodule, whose `.git` points
+    outside the mount) is extracted whole, as before, and says so.
     """
     try:
         proc = subprocess.run(

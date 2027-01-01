@@ -97,8 +97,8 @@ everything under the worktree, gitignored or not: a 2.9 GB `build/uvcache` in
 a trentina clone left the analysis at 2 of 55 queries after ten minutes. CI's
 checkout never has those files, so the local database should not either. The
 copy keeps the repo's own paths, so nothing downstream of the SARIF changes.
-A tree git cannot list, such as a linked worktree whose `.git` is outside the
-mount, is extracted whole, as before.
+A linked worktree is copied the same way: the launcher mounts its clone's git
+directory beside it. A tree git cannot list is extracted whole, as before.
 
 ## The config file
 
