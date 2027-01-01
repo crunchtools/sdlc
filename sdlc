@@ -1244,20 +1244,27 @@ def command_context(name: str, settings: dict) -> tuple[str, str, dict[str, str]
     return host, "/repo" if workdir == "." else f"/repo/{workdir}", env, network
 
 
-def repo_mounts(host: str) -> list[str]:
-    """The checkout read-only at /repo, with the git directory a linked worktree needs.
+# The launcher's `-v` values for a `command`: its git directory, the clone's
+# objects inside that, and the `.git` file a linked worktree needs.
+GIT_MOUNTS = ("SDLC_HOST_GIT_MOUNT", "SDLC_HOST_GIT_OBJECTS_MOUNT", "SDLC_HOST_GITFILE_MOUNT")
 
-    A linked worktree's `.git` is a file naming a directory in the main clone,
-    outside the /repo mount, so git found no repository (a3011). bin/sdlc works
-    out the two mounts that fix it, as `-v` values, and sets neither for a
-    plain clone. They are passed on unchanged: the launcher refuses a systemd
-    run whose mounts are not exactly its own.
+
+def repo_mounts(name: str, host: str) -> list[str]:
+    """The checkout read-only at /repo, with the launcher's git directory over its own.
+
+    The clone's `.git` can hold a credential, and a command may have the network,
+    so bin/sdlc makes a git directory without one and names its mounts (a3025).
+    They are passed on unchanged: the launcher refuses a systemd run whose mounts
+    are not exactly its own. With none, a `.git` directory would be readable
+    through /repo, so the check does not run; a `.git` file shows nothing.
     """
-    out = ["-v", f"{host}:/repo:ro,z"]
-    for key in ("SDLC_HOST_GIT_MOUNT", "SDLC_HOST_GITFILE_MOUNT"):
-        if mount := os.environ.get(key):
-            out += ["-v", mount]
-    return out
+    mounts = [os.environ[key] for key in GIT_MOUNTS if os.environ.get(key)]
+    if not mounts and (REPO / ".git").is_dir():
+        cannot(
+            f"{name}: this bin/sdlc does not hide the clone's git credentials from a "
+            "command check; update the sdlc hook's rev"
+        )
+    return [word for mount in (f"{host}:/repo:ro,z", *mounts) for word in ("-v", mount)]
 
 
 def kind_command(name: str, settings: dict) -> list[tuple[str, str, str]]:
@@ -1293,7 +1300,7 @@ def kind_command(name: str, settings: dict) -> list[tuple[str, str, str]]:
         "podman",
         "run",
         "--rm",
-        *repo_mounts(host),
+        *repo_mounts(name, host),
         "-w",
         workdir,
         "--tmpfs",
@@ -1343,7 +1350,7 @@ def systemd_steps(name: str, settings: dict, argv: list[str]) -> list[tuple[str,
         or not 1 <= timeout <= SYSTEMD_TIMEOUT_MAX
     ):
         cannot(f"{name}: timeout must be a whole number of seconds from 1 to {SYSTEMD_TIMEOUT_MAX}")
-    run = ["podman", "run", *repo_mounts(host)]
+    run = ["podman", "run", *repo_mounts(name, host)]
     if not network:
         run += ["--network", "none"]
     run += ["--", image]

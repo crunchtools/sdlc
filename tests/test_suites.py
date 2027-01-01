@@ -28,13 +28,14 @@ SUITES = sorted(p for p in HERE.glob("test_*.py") if p.name != Path(__file__).na
 # leak in from the caller's environment: `SDLC_SKIP=gatehouse git push` would
 # otherwise reach the pytest hook and make test_plan.py assert on a plan with
 # gatehouse already dropped. The git mounts are the same: the launcher sets them
-# when the gate itself runs in a linked worktree, and a suite plans for its own.
+# for the repo the gate itself runs in, and a suite plans for its own.
 # Stripped from each suite's environment here, where they are spawned.
 AMBIENT_RUN_CONTROLS = (
     "SDLC_SKIP",
     "SDLC_SKIP_IMAGES",
     "SDLC_ARGS",
     "SDLC_HOST_GIT_MOUNT",
+    "SDLC_HOST_GIT_OBJECTS_MOUNT",
     "SDLC_HOST_GITFILE_MOUNT",
 )
 

@@ -98,8 +98,6 @@ HOST_REPO=${SDLC_HOST_REPO:-$REPO}
 # run_in_image mounts the clone's git directory, read-only, at WT_MOUNT and lays
 # a `.git` file that names it there over the worktree's own. That file is kept
 # in the worktree's git directory, and the worktree's own is never touched.
-# The planner is handed the same two mounts for a repo's own `command` checks,
-# which run in a container beside this one and not inside it (a3011).
 WT_MOUNT=/run/sdlc/git
 WT_NAME=               # a linked worktree's name in its clone, or empty
 WT_COMMON=             # the clone's git directory, or empty to mount nothing
@@ -126,6 +124,115 @@ worktree_init() {
   WT_GIT_V=$WT_COMMON:$WT_MOUNT:ro,z WT_GITFILE_V=$WT_GITFILE:/repo/.git:ro,z
 }
 worktree_init
+
+# ------------------------------------------- the git directory a `command` sees
+#
+# A repo's own `command` check may have the network, and the clone's git
+# directory can hold a credential: an http.extraheader, a token in a remote's
+# URL, the same again in a submodule's config or a file the config includes. So
+# the check never sees that directory (a3025). It gets one made for the run,
+# mounted over the whole of `.git`, holding what history and status need and
+# nothing else: HEAD, the refs, the index, the ignore rules, the config keys
+# named in gitview_config, and the clone's objects, mounted read-only.
+#
+# Not a clean file mounted over .git/config: git replaces that file by rename,
+# and the kernel drops a mount whose target is renamed over, so a `git config`
+# on the host while a check ran would show it the real one.
+#
+# gitview_init names the mounts, for the planner; gitview_build makes the
+# directory, once a plan uses them. A linked worktree's `.git` is a file, so
+# there the directory goes to WT_MOUNT and a `.git` naming it is laid over.
+GV_DIR=                # the directory made for this run, or empty
+GV_GIT_V=              # its podman -v value, or empty when there is none
+GV_OBJECTS_V=          # the clone's objects, inside it
+GV_FILE_V=             # a linked worktree's `.git` file, or empty
+
+host_path() {          # path -> the same on the machine podman runs on, or 1
+  case "$1" in
+    "$REPO"/*) printf '%s%s' "$HOST_REPO" "${1#"$REPO"}" ;;
+    *) [ "$HOST_REPO" = "$REPO" ] && printf '%s' "$1" ;;
+  esac
+}
+
+gitview_init() {
+  _gvgit=$(git rev-parse --git-dir 2>/dev/null) && _gvgit=$(cd "$_gvgit" && pwd -P) || return 0
+  _gvobj=$(git rev-parse --git-path objects 2>/dev/null) \
+    && _gvobj=$(cd "$_gvobj" && pwd -P) && _gvobj=$(host_path "$_gvobj") || return 0
+  _gvdir=$_gvgit/$(unique_name sdlc/view)
+  _gvhost=$(host_path "$_gvdir") || return 0
+  _gvat=/repo/.git
+  if [ -f "$REPO/.git" ]; then
+    _gvat=$WT_MOUNT
+    GV_FILE_V=$_gvhost/gitfile:/repo/.git:ro,z
+  fi
+  GV_DIR=$_gvdir GV_GIT_V=$_gvhost:$_gvat:ro,z GV_OBJECTS_V=$_gvobj:$_gvat/objects:ro,z
+}
+
+gitview_drop() {
+  [ -z "$GV_DIR" ] || rm -rf "$GV_DIR"
+}
+
+gitview_build() {      # -> GV_DIR made, or 1
+  mkdir -p "$GV_DIR/objects" "$GV_DIR/refs" "$GV_DIR/info" || return 1
+  if _gvhead=$(git symbolic-ref -q HEAD); then
+    _gvhead="ref: $_gvhead"
+  else
+    _gvhead=$(git rev-parse --verify HEAD) || return 1
+  fi
+  printf '%s\n' "$_gvhead" > "$GV_DIR/HEAD" || return 1
+  [ -z "$GV_FILE_V" ] || printf 'gitdir: %s\n' "$WT_MOUNT" > "$GV_DIR/gitfile" || return 1
+  # A snapshot, in the format every git reads, whatever the clone keeps its refs in.
+  git for-each-ref --format='%(objectname) %(refname)' > "$GV_DIR/packed-refs" || return 1
+  git for-each-ref --format='%(symref) %(refname)' refs/remotes | while read -r _gvto _gvref; do
+    [ -n "$_gvref" ] || continue       # not symbolic: the one field is the name
+    mkdir -p "$GV_DIR/${_gvref%/*}" && printf 'ref: %s\n' "$_gvto" > "$GV_DIR/$_gvref" || exit 1
+  done || return 1
+  # The clone's own index, not the one a commit hook is handed. `-p` because
+  # git compares a file's time with the index's to know when to look again.
+  for _gvf in index shallow info/exclude info/attributes info/sparse-checkout; do
+    _gvsrc=$(unset GIT_INDEX_FILE; git rev-parse --git-path "$_gvf") || return 1
+    [ ! -f "$_gvsrc" ] || cp -p "$_gvsrc" "$GV_DIR/$_gvf" || return 1
+  done
+  _gvsrc=$(unset GIT_INDEX_FILE; git rev-parse --shared-index-path) || return 1
+  [ -z "$_gvsrc" ] || cp -p "$_gvsrc" "$GV_DIR/" || return 1
+  gitview_config
+}
+
+# An allowlist, so a key nobody thought of is left out. A value that is a URL
+# loses its user, password and query; a name that is one is left out, as is a
+# remote helper's `helper::address`.
+gitview_config() {     # -> GV_DIR/config, or 1
+  _gvhead=$(git symbolic-ref -q HEAD) || _gvhead=
+  _gvhead=${_gvhead#refs/heads/}
+  git config --file "$GV_DIR/config" core.bare false || return 1
+  # A submodule's git directory is not in the view, and status fails on one it
+  # cannot open.
+  [ ! -f "$REPO/.gitmodules" ] \
+    || git config --file "$GV_DIR/config" diff.ignoreSubmodules all || return 1
+  _gvscopes=--local
+  [ "$(git config --local --type=bool extensions.worktreeConfig 2>/dev/null)" != true ] \
+    || _gvscopes='--local --worktree'
+  for _gvscope in $_gvscopes; do
+    git config "$_gvscope" --name-only --list | awk '!seen[$0]++' | while IFS= read -r _gvkey; do
+      case "$_gvkey" in
+        *://*|*::*) continue ;;
+        core.repositoryformatversion|core.filemode|core.symlinks|core.ignorecase) ;;
+        core.precomposeunicode|core.autocrlf|core.eol|core.abbrev|core.quotepath) ;;
+        core.sparsecheckout|core.sparsecheckoutcone|index.sparse) ;;
+        extensions.objectformat|extensions.compatobjectformat|extensions.partialclone) ;;
+        remote.*.url|remote.*.fetch|remote.*.promisor|remote.*.partialclonefilter) ;;
+        "branch.$_gvhead.remote"|"branch.$_gvhead.merge") ;;
+        *) continue ;;
+      esac
+      git config "$_gvscope" --get-all "$_gvkey" \
+        | sed -e '/::/d' -e 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
+              -e '/:\/\//s/[?#].*//' \
+        | while IFS= read -r _gvval; do
+            git config --file "$GV_DIR/config" --add "$_gvkey" "$_gvval" || exit 1
+          done || exit 1
+    done || return 1
+  done
+}
 
 # ------------------------------------------------------------- an image override
 #
@@ -484,7 +591,8 @@ run_in_image() {
     -e "SDLC_DEFAULT_BRANCH=$(default_branch 2>/dev/null || :)" \
     ${SDLC_TIER:+-e SDLC_TIER} \
     -e "SDLC_HOST_REPO=$HOST_REPO" \
-    ${WT_GIT_V:+-e "SDLC_HOST_GIT_MOUNT=$WT_GIT_V" -e "SDLC_HOST_GITFILE_MOUNT=$WT_GITFILE_V"} \
+    ${GV_GIT_V:+-e "SDLC_HOST_GIT_MOUNT=$GV_GIT_V" -e "SDLC_HOST_GIT_OBJECTS_MOUNT=$GV_OBJECTS_V"} \
+    ${GV_FILE_V:+-e "SDLC_HOST_GITFILE_MOUNT=$GV_FILE_V"} \
     ${CACHE_VOLUME:+-e "SDLC_CACHE_VOLUME=$CACHE_VOLUME"} \
     ${SDLC_SKIP:+-e SDLC_SKIP} \
     ${SDLC_SKIP_IMAGES:+-e SDLC_SKIP_IMAGES} \
@@ -1257,8 +1365,8 @@ run_systemd() {        # timeout payload -> the step's verdict
   case " $* " in *" -- "*) ;; *) die "a host-systemd run must name its image after '--'" ;; esac
   check_image_word "$@"
   # Before the image, only the options the planner writes: the checkout
-  # read-only at /repo, a linked worktree's two git mounts exactly as this
-  # script made them, and no network. After it, nothing: systemd is PID 1.
+  # read-only at /repo, the git mounts exactly as gitview_init named them, and
+  # no network. After it, nothing: systemd is PID 1.
   _sdimg=
   _sdafter=
   _sdprev=
@@ -1268,8 +1376,8 @@ run_systemd() {        # timeout payload -> the step's verdict
       _sdimg=$_w
       continue
     fi
-    if [ "$_sdprev" = -v ] && [ -n "$WT_GIT_V" ]; then
-      case "$_w" in "$WT_GIT_V"|"$WT_GITFILE_V") _sdprev=; continue ;; esac
+    if [ "$_sdprev" = -v ] && [ -n "$GV_GIT_V" ]; then
+      case "$_w" in "$GV_GIT_V"|"$GV_OBJECTS_V"|"${GV_FILE_V:-$GV_GIT_V}") _sdprev=; continue ;; esac
     fi
     case "$_sdprev:$_w" in
       :--) _sdafter=yes ;;
@@ -1800,7 +1908,7 @@ run_split() {          # the plan -> the worst status, one lane streaming
   # -- and the others run beside it, buffered, and are printed whole after it.
   OUT=$(mktemp -d) || die "cannot create a scratch directory for the lane logs"
   # shellcheck disable=SC2016  # expanded when the trap runs
-  on_exit 'rm -rf "$OUT"; record_finish 2; unpin_hook_index'
+  on_exit 'rm -rf "$OUT"; record_finish 2; plan_drop'
 
   printf '%s\n' "$1" | cut -f1 | awk '!seen[$0]++' > "$OUT/order"
   printf '%s\n' "$1" | cut -f2 | awk '!seen[$0]++' > "$OUT/lanes"
@@ -1866,7 +1974,7 @@ run_split() {          # the plan -> the worst status, one lane streaming
 run_lanes() {          # the plan -> the worst status of every lane
   OUT=$(mktemp -d) || die "cannot create a scratch directory for the lane logs"
   # shellcheck disable=SC2016  # expanded when the trap runs
-  on_exit 'rm -rf "$OUT"; record_finish 2; unpin_hook_index'
+  on_exit 'rm -rf "$OUT"; record_finish 2; plan_drop'
 
   # The checks in plan order, first appearance: the order blocks are printed in.
   printf '%s\n' "$1" | cut -f1 | awk '!seen[$0]++' > "$OUT/order"
@@ -2020,10 +2128,16 @@ unpin_hook_index() {
   git update-ref -d "$HOOK_PIN" 2>/dev/null || :
 }
 
+plan_drop() {          # -> what run_plan made in the clone's git directory, gone
+  unpin_hook_index
+  gitview_drop
+}
+
 run_plan() {           # commit | push | ci | <check>
   [ "$1" != push ] || refuse_vibe_push
   pin_hook_index
-  on_exit 'unpin_hook_index'
+  on_exit 'plan_drop'
+  gitview_init
   # The image asks this to decide whether CodeQL may defer to CI.
   SDLC_TIER=$1
   export SDLC_TIER
@@ -2040,11 +2154,18 @@ run_plan() {           # commit | push | ci | <check>
     die "the image planned nothing for '$1'"
   fi
 
+  if [ -n "$GV_GIT_V" ]; then
+    case "$_plan" in
+      *"$GV_GIT_V"*) gitview_build \
+        || die "could not make the git directory a command check is given; nothing was checked" ;;
+    esac
+  fi
+
   state_init "$1"
   # However this ends -- a step's `die`, a signal -- the record is rendered from
   # whatever was finished. 2 because the only way out through here is a gate
   # that could not run; every ordinary ending goes through the call below.
-  on_exit 'record_finish 2; unpin_hook_index'
+  on_exit 'record_finish 2; plan_drop'
 
   _n=$(printf '%s\n' "$_plan" | awk -F"$TAB" '!seen[$2]++ {n++} END {print n + 0}')
   # How many of those lanes run a container, which decides which executor can
@@ -2076,7 +2197,7 @@ run_plan() {           # commit | push | ci | <check>
   trap - EXIT HUP INT TERM
   [ "$_plan_rc" -eq 0 ] || failed_summary
   record_finish "$_plan_rc"
-  unpin_hook_index
+  plan_drop
   return "$_plan_rc"
 }
 

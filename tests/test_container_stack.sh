@@ -159,6 +159,58 @@ else
 fi
 podman rmi -f localhost/extras-broken:sdlc > /dev/null 2>&1 || true
 
+# A repo's own `command` check, with the network and a credential stored in every
+# place git keeps one, in a plain clone and in a linked worktree (a3025). Inside
+# the real container git still answers and no file shows the credential, even
+# after git on the host rewrites the clone's config while the check runs.
+SECRET=a3025-do-not-show
+git -C "$WORK" init -q lib
+git -C "$WORK/lib" -c user.email=t@t -c user.name=t commit -q --allow-empty -m lib
+fixture creds '["true"]'
+cat > "$WORK/creds/probe.sh" <<'EOF'
+set -u
+echo "PROBE STARTED"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e /repo/wait-for-host ] || break; sleep 1; done
+[ -e /repo/wait-for-host ] || { echo "the host never rewrote the config"; exit 1; }
+if git config --get http.extraheader; then echo "READ: http.extraheader"; exit 1; fi
+# In two words, so that this file is not itself a match.
+if grep -rl "a3025-do""-not-show" /repo /run/sdlc 2>/dev/null; then echo "READ: a file"; exit 1; fi
+if touch /repo/.git/x 2>/dev/null; then echo "WROTE: .git"; exit 1; fi
+[ "$(git log -1 --format=%s)" = creds ] || { echo "git log failed"; exit 1; }
+git fsck --no-progress --no-dangling || { echo "git fsck failed"; exit 1; }
+status=$(git status --porcelain) || { echo "git status failed"; exit 1; }
+[ "$status" = '?? wait-for-host' ] || { echo "git status said: $status"; exit 1; }
+echo "PROBE ENDED"
+EOF
+printf '[tool.sdlc.ci]\nchecks = ["probe"]\n[tool.sdlc.ci.probe]\nkind = "command"\nargv = ["bash", "probe.sh"]\nnetwork = true\n' \
+  >> "$WORK/creds/sdlc.toml"
+git -C "$WORK/creds" -c protocol.file.allow=always submodule --quiet add "$WORK/lib" lib
+git -C "$WORK/creds" add -A
+git -C "$WORK/creds" -c user.email=t@t -c user.name=t commit -qm creds
+git -C "$WORK/creds" worktree add -q -b side "$WORK/creds-side"
+git -C "$WORK/creds" config remote.origin.url "https://x:$SECRET@github.com/o/r"
+git -C "$WORK/creds/lib" config http.extraheader "AUTHORIZATION: basic $SECRET"
+for name in creds creds-side; do
+  git -C "$WORK/creds" config http.extraheader "AUTHORIZATION: basic $SECRET"
+  (cd "$WORK/$name" && SDLC_IMAGE=$IMAGE exec "$HERE/bin/sdlc" probe) > "$WORK/creds.out" 2>&1 &
+  gate=$!
+  _i=0
+  until grep -q 'PROBE STARTED' "$WORK/creds.out" || [ "$_i" -ge 60 ] || ! kill -0 "$gate" 2>/dev/null; do
+    sleep 1; _i=$((_i + 1))
+  done
+  git -C "$WORK/creds" config http.extraheader "AUTHORIZATION: basic $SECRET again"
+  touch "$WORK/$name/wait-for-host"
+  rc=0
+  wait "$gate" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'PROBE ENDED' "$WORK/creds.out"; then
+    ok "a command check in $name runs git and cannot read a stored credential"
+  else
+    bad "the credential probe in $name exited $rc"
+    tail -20 "$WORK/creds.out" | sed 's/^/       /'
+  fi
+  rm -f "$WORK/$name/wait-for-host"
+done
+
 printf '\n'
 [ "$FAILED" -eq 0 ] && { printf 'container stack PASSED\n'; exit 0; }
 printf 'container stack FAILED: %s check(s)\n' "$FAILED"; exit 1

@@ -74,7 +74,7 @@ done
 # stops checking for, and checking for them is the whole job. What this file's
 # own helpers use is irrelevant: they run with the real PATH, not the shim's.
 POSIX_UTILS="sh awk sed tr grep basename dirname nproc cat mktemp rm ln head id
-             cut sleep date wc mkdir tee mkfifo"
+             cut sleep date wc mkdir tee mkfifo cp"
 for prog in $POSIX_UTILS; do
   if full=$(command -v "$prog" 2>/dev/null); then ln -sf "$full" "$SHIM/$prog"; fi
 done
@@ -105,6 +105,18 @@ case " \$* " in
     [ ! -e "$SHIM/unsigned-sdlc" ] || { echo 'Error: no signatures found' >&2; exit 10; } ;;
 esac
 for _last in "\$@"; do :; done
+# The git directory a command check is given is gone when the gate ends, so what
+# the container would have seen is kept, its objects as a link.
+for _a in "\$@"; do
+  case "\$_a" in
+    -*|SDLC_*) ;;
+    */sdlc/view-*/gitfile:/repo/.git:ro,z) cp "\${_a%%:*}" "$SHIM/seen-gitfile" ;;
+    */sdlc/view-*:/repo/.git:ro,z|*/sdlc/view-*:/run/sdlc/git:ro,z)
+      rm -rf "$SHIM/seen"; cp -R "\${_a%%:*}" "$SHIM/seen" ;;
+    */objects:/repo/.git/objects:ro,z|*/objects:/run/sdlc/git/objects:ro,z)
+      rm -rf "$SHIM/seen/objects"; ln -s "\${_a%%:*}" "$SHIM/seen/objects" ;;
+  esac
+done
 # container-smoke: a detached run records which case it is, and inspect
 # answers that case's state as: Running ExitCode OOMKilled.
 # The image's own entrypoint and command, for the systemd PID 1 check: an
@@ -284,23 +296,25 @@ case " \$* " in
     printf 'prune-race${TAB}main${TAB}image-ro${TAB}prune-now\n' ;;
   *" plan sd-pass "*)
     printf 'sd-pass${TAB}main${TAB}host-systemd${TAB}5${US}${SDRUN}${SS}${SDOPTS}${SS}ready-ok${SS}step-one${SS}npm${US}test${US}quiet-ok\n' ;;
-  # A linked worktree: the run mounts what the launcher handed the planner.
-  # wt-forged asks for the clone's git directory writable instead.
-  *" plan wt-command "*|*" plan wt-systemd "*|*" plan wt-forged "*)
-    _repo= _git= _file=
+  # The run mounts what the launcher handed the planner. gv-forged asks for the
+  # git directory writable instead, and gv-raw for the clone's own.
+  *" plan gv-command "*|*" plan gv-systemd "*|*" plan gv-forged "*|*" plan gv-raw "*)
+    _repo= _git= _objects= _file=
     for _a in "\$@"; do
       case "\$_a" in
         SDLC_HOST_REPO=*) _repo=\${_a#*=} ;;
         SDLC_HOST_GIT_MOUNT=*) _git=\${_a#*=} ;;
-        SDLC_HOST_GITFILE_MOUNT=*) _file=\${_a#*=} ;;
+        SDLC_HOST_GIT_OBJECTS_MOUNT=*) _objects=\${_a#*=} ;;
+        SDLC_HOST_GITFILE_MOUNT=*) _file=${US}-v${US}\${_a#*=} ;;
       esac
     done
     _pyc=
-    [ "\$_last" != wt-command ] || _pyc="-e${US}PYTHONPYCACHEPREFIX=/tmp/pycache${US}"
-    [ "\$_last" != wt-forged ] || _git=\${_git%:ro,z}:rw,z
-    _run="podman${US}run${US}\$_pyc-v${US}\$_repo:/repo:ro,z${US}-v${US}\$_git${US}-v${US}\$_file${US}--${US}localhost/svc:sdlc"
+    [ "\$_last" != gv-command ] || _pyc="-e${US}PYTHONPYCACHEPREFIX=/tmp/pycache${US}"
+    [ "\$_last" != gv-forged ] || _git=\${_git%:ro,z}:rw,z
+    [ "\$_last" != gv-raw ] || _git=\${_git%%/sdlc/view-*}:\${_git#*:}
+    _run="podman${US}run${US}\$_pyc-v${US}\$_repo:/repo:ro,z${US}-v${US}\$_git${US}-v${US}\$_objects\$_file${US}--${US}localhost/svc:sdlc"
     case "\$_last" in
-      wt-command) printf '%s${TAB}main${TAB}host${TAB}%s${US}git${US}log\n' "\$_last" "\$_run" ;;
+      gv-command) printf '%s${TAB}main${TAB}host${TAB}%s${US}git${US}log\n' "\$_last" "\$_run" ;;
       *) printf '%s${TAB}main${TAB}host-systemd${TAB}5${US}%s${SS}${SDOPTS}${SS}ready-ok${SS}step-one\n' "\$_last" "\$_run" ;;
     esac ;;
   *" plan sd-fail "*)
@@ -491,6 +505,103 @@ for case_ in rc-five evil; do
   fi
 done
 
+printf '\n== the git directory a command check is given\n\n'
+
+# A `command` runs the repo's own code and may have the network, so no credential
+# the clone's git directory holds may be in the one it is given (a3025): not the
+# header, nor a token in a URL, a submodule's config, a worktree's or an included
+# file. git must still answer there as it does in the clone.
+GV=$RUN/gv-main
+GVSECRET=a3025-do-not-show
+git init -q -b main "$GV"
+git -C "$GV" config user.email a3025@test
+git -C "$GV" config user.name a3025
+printf 'one\n' > "$GV/f"
+printf 'junk\n' > "$GV/.gitignore"
+git -C "$GV" add -A
+git -C "$GV" commit -q -m one
+git -C "$GV" tag v1
+git -C "$GV" update-ref refs/remotes/origin/main HEAD
+git -C "$GV" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$GV" config extensions.worktreeConfig true
+git -C "$GV" worktree add -q -b side "$RUN/gv-side"
+for repo in "$GV" "$RUN/gv-side"; do
+  git -C "$repo" config --worktree http.extraheader "AUTHORIZATION: basic $GVSECRET"
+done
+git -C "$GV" config http.extraheader "AUTHORIZATION: basic $GVSECRET"
+git -C "$GV" config http.https://github.com/.extraheader "AUTHORIZATION: basic $GVSECRET"
+git -C "$GV" config "url.https://x:$GVSECRET@github.com/.insteadOf" gh:
+git -C "$GV" config remote.origin.url "https://x:$GVSECRET@github.com/o/r.git?t=$GVSECRET"
+git -C "$GV" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+for name in main side; do
+  git -C "$GV" config "branch.$name.remote" "https://x:$GVSECRET@github.com/o/r.git"
+done
+git -C "$GV" config include.path creds.inc
+printf '[http]\n\textraheader = %s\n' "$GVSECRET" > "$GV/.git/creds.inc"
+mkdir -p "$GV/.git/modules/sub"
+cp "$GV/.git/creds.inc" "$GV/.git/modules/sub/config"
+touch "$GV/junk" "$RUN/gv-side/junk" "$GV/new" "$RUN/gv-side/new"
+
+seen_git() {           # repo git-args -> git as the container would run it there
+  _sg=$1; shift
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    git --git-dir="$SHIM/seen" --work-tree="$_sg" "$@"
+}
+for case_ in gv-main:main:gv-command gv-main:main:gv-systemd gv-side:side:gv-command gv-side:side:gv-systemd; do
+  name=${case_##*:}; repo=$RUN/${case_%%:*}; branch=${case_#*:}; branch=${branch%:*}
+  rm -rf "$SHIM/seen" "$SHIM/seen-gitfile"
+  rc=0
+  ( cd "$repo" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" "$name" ) > "$RUN/out" 2>&1 || rc=$?
+  what="$name on $branch"
+  if [ "$rc" -eq 0 ] && [ -f "$SHIM/seen/HEAD" ]; then
+    ok "$what runs, with a git directory of its own"
+  else
+    bad "$what exited $rc, or was given no git directory: $(tail -3 "$RUN/out")"
+    continue
+  fi
+  hrc=0
+  header=$(seen_git "$repo" config --get http.extraheader) || hrc=$?
+  if [ "$hrc" -eq 1 ] && [ -z "$header" ] && ! grep -rq "$GVSECRET" "$SHIM/seen/"; then
+    ok "$what cannot read http.extraheader, or any stored credential"
+  else
+    bad "$what can read a credential: $(grep -rl "$GVSECRET" "$SHIM/seen/" | tr '\n' ' ')"
+  fi
+  if [ "$(seen_git "$repo" log -1 --format=%s:%H)" = "one:$(git -C "$GV" rev-parse HEAD)" ] \
+     && [ "$(seen_git "$repo" status --porcelain)" = '?? new' ] \
+     && [ "$(seen_git "$repo" rev-parse --abbrev-ref HEAD)" = "$branch" ] \
+     && [ "$(seen_git "$repo" describe --tags)" = v1 ] \
+     && [ "$(seen_git "$repo" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ] \
+     && [ "$(seen_git "$repo" config --get remote.origin.url)" = https://github.com/o/r.git ]; then
+    ok "$what still has log, status, its branch, tags and origin"
+  else
+    bad "$what has a git that does not answer as the clone's: $(seen_git "$repo" status 2>&1 | head -5)"
+  fi
+  case "$branch:$(cat "$SHIM/seen-gitfile" 2>/dev/null)" in
+    main:|side:"gitdir: /run/sdlc/git") ok "$what reaches it by the right .git" ;;
+    *) bad "$what was given the .git file '$(cat "$SHIM/seen-gitfile" 2>/dev/null)'" ;;
+  esac
+done
+if [ -z "$(find "$GV/.git" -name 'view-*')" ]; then
+  ok "the git directory made for a run is gone when the gate ends"
+else
+  bad "a run left its git directory behind: $(find "$GV/.git" -name 'view-*' | head -3)"
+fi
+# A systemd run may carry those mounts only as the launcher made them.
+for name in gv-forged gv-raw; do
+  for repo in "$GV" "$RUN/gv-side"; do
+    log_mark
+    rc=0
+    ( cd "$repo" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" "$name" ) > "$RUN/out" 2>&1 || rc=$?
+    log_since
+    if [ "$rc" -eq 2 ] && ! grep -q ' run -d ' "$RUN/podman.log" \
+       && grep -q 'may only mount the checkout read-only' "$RUN/out"; then
+      ok "$name in $(basename "$repo") is refused (exit 2)"
+    else
+      bad "$name in $(basename "$repo") exited $rc: $(tail -3 "$RUN/out")"
+    fi
+  done
+done
+
 printf '\n== a linked worktree\n\n'
 
 # Its `.git` is a file naming a directory outside the worktree, so the /repo
@@ -527,31 +638,8 @@ if [ "$(git -C "$RUN/wt-side." rev-parse --abbrev-ref HEAD)" = side ] \
 else
   bad "gating a linked worktree changed it: $(git -C "$RUN/wt-side." status --porcelain 2>&1)"
 fi
-# A repo's own `command` check runs in a container beside the gate's, so it needs
-# the same two mounts: handed to the planner, and let through for a systemd run
-# only as the launcher made them (a3011).
-WTSIDE=$(cd "$RUN/wt-side." && pwd -P)
-wt_mounts="-v $WTSIDE:/repo:ro,z -v $WTREAL:/run/sdlc/git:ro,z -v $WTFILE:/repo/.git:ro,z -- localhost/svc:sdlc"
-for case_ in wt-command:0 wt-systemd:0 wt-forged:2; do
-  name=${case_%:*}; want=${case_#*:}
-  log_mark
-  rc=0
-  ( cd "$RUN/wt-side." && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" "$name" ) > "$RUN/out" 2>&1 || rc=$?
-  log_since
-  ran=no
-  ! grep -q -- " $wt_mounts" "$RUN/podman.log" || ran=yes
-  case "$name:$ran" in
-    wt-forged:no) grep -q 'may only mount the checkout read-only' "$RUN/out" \
-                    && ! grep -q ' run -d ' "$RUN/podman.log" && ran=yes ;;
-  esac
-  if [ "$rc" -eq "$want" ] && [ "$ran" = yes ]; then
-    ok "$name in a linked worktree exits $want"
-  else
-    bad "$name in a linked worktree exited $rc, want $want: $(tail -3 "$RUN/out")"
-  fi
-done
 wt_scan "$WT"
-if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git\|SDLC_HOST_GIT' "$RUN/podman.log"; then
+if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git' "$RUN/podman.log"; then
   ok "a plain clone gets no second mount"
 else
   bad "a plain clone was given a worktree's mounts: $(head -1 "$RUN/podman.log")"
