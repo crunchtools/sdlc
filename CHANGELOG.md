@@ -6,6 +6,42 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.5] - 2027-01-01
+
+### Fixed
+
+- Two copies of the launcher's own test suite can now run at the same time on one
+  machine. The case that checks no process is left behind searched the whole
+  machine, so each copy failed on the other's; it now checks only the process its
+  own run started.
+- `sdlc gatehouse -- ...` now hands Gatehouse the flags that show more of the
+  review: --verbose, --report-votes, --samples and --agents. Every argument after
+  `--` used to be dropped without a word, so a run asked to print the models'
+  replies printed the usual short verdict instead. Any other flag is now refused
+  by name, not ignored.
+
+### Security
+
+- A repo's own `command` check can no longer read a credential stored in the
+  clone's git directory. It saw the whole `.git` through `/repo`, so an
+  `http.extraheader` or a token in a remote's URL was readable, and could be sent
+  out by a check with `network = true`. It now gets a read-only git directory made
+  for the run, with the history, refs and index but only the config keys git needs
+  to read them. `git log` and `git status` work as before, in a plain clone and in
+  a linked worktree. Reflogs, hooks and submodules' git directories are not in it.
+- The built-in checks can no longer read a credential stored in the clone's git
+  directory. A repo's own tests under `sdlc pytest`, and its dependencies' install
+  scripts under `npm-install`, saw the whole `.git` with the network on, so an
+  `http.extraheader` or a token in a remote's URL was readable and could be sent
+  out. Every container the gate gives the checkout for pytest, the node checks and
+  its other built-in checks now gets the same read-only git directory a `command`
+  check does. The node checks also work in a linked worktree now, where git had
+  found no repository. A git directory sdlc cannot write to is now exit 2.
+- The `container-scan` check can no longer read a credential stored in the clone's
+  git directory. Its container has the network and was given the whole checkout,
+  `.git` included. It now gets the same read-only git directory the other checks
+  do, or an empty one in the release's image job, which plans the scan itself.
+
 ## [0.37.4] - 2027-01-01
 
 ### Fixed
