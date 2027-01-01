@@ -284,6 +284,25 @@ case " \$* " in
     printf 'prune-race${TAB}main${TAB}image-ro${TAB}prune-now\n' ;;
   *" plan sd-pass "*)
     printf 'sd-pass${TAB}main${TAB}host-systemd${TAB}5${US}${SDRUN}${SS}${SDOPTS}${SS}ready-ok${SS}step-one${SS}npm${US}test${US}quiet-ok\n' ;;
+  # A linked worktree: the run mounts what the launcher handed the planner.
+  # wt-forged asks for the clone's git directory writable instead.
+  *" plan wt-command "*|*" plan wt-systemd "*|*" plan wt-forged "*)
+    _repo= _git= _file=
+    for _a in "\$@"; do
+      case "\$_a" in
+        SDLC_HOST_REPO=*) _repo=\${_a#*=} ;;
+        SDLC_HOST_GIT_MOUNT=*) _git=\${_a#*=} ;;
+        SDLC_HOST_GITFILE_MOUNT=*) _file=\${_a#*=} ;;
+      esac
+    done
+    _pyc=
+    [ "\$_last" != wt-command ] || _pyc="-e${US}PYTHONPYCACHEPREFIX=/tmp/pycache${US}"
+    [ "\$_last" != wt-forged ] || _git=\${_git%:ro,z}:rw,z
+    _run="podman${US}run${US}\$_pyc-v${US}\$_repo:/repo:ro,z${US}-v${US}\$_git${US}-v${US}\$_file${US}--${US}localhost/svc:sdlc"
+    case "\$_last" in
+      wt-command) printf '%s${TAB}main${TAB}host${TAB}%s${US}git${US}log\n' "\$_last" "\$_run" ;;
+      *) printf '%s${TAB}main${TAB}host-systemd${TAB}5${US}%s${SS}${SDOPTS}${SS}ready-ok${SS}step-one\n' "\$_last" "\$_run" ;;
+    esac ;;
   *" plan sd-fail "*)
     printf 'sd-fail${TAB}main${TAB}host-systemd${TAB}5${US}${SDRUN}${SS}${SDOPTS}${SS}ready-ok${SS}step-one${SS}rc-one${SS}must-not-run\n' ;;
   *" plan sd-two "*)
@@ -507,8 +526,31 @@ if [ "$(git -C "$RUN/wt-side" rev-parse --abbrev-ref HEAD)" = side ] \
 else
   bad "gating a linked worktree changed it: $(git -C "$RUN/wt-side" status --porcelain 2>&1)"
 fi
+# A repo's own `command` check runs in a container beside the gate's, so it needs
+# the same two mounts: handed to the planner, and let through for a systemd run
+# only as the launcher made them (a3011).
+WTSIDE=$(cd "$RUN/wt-side" && pwd -P)
+wt_mounts="-v $WTSIDE:/repo:ro,z -v $WTREAL:/run/sdlc/git:ro,z -v $WTFILE:/repo/.git:ro,z -- localhost/svc:sdlc"
+for case_ in wt-command:0 wt-systemd:0 wt-forged:2; do
+  name=${case_%:*}; want=${case_#*:}
+  log_mark
+  rc=0
+  ( cd "$RUN/wt-side" && PATH="$SHIM" sh "$OLDPWD/bin/sdlc" "$name" ) > "$RUN/out" 2>&1 || rc=$?
+  log_since
+  ran=no
+  ! grep -q -- " $wt_mounts" "$RUN/podman.log" || ran=yes
+  case "$name:$ran" in
+    wt-forged:no) grep -q 'may only mount the checkout read-only' "$RUN/out" \
+                    && ! grep -q ' run -d ' "$RUN/podman.log" && ran=yes ;;
+  esac
+  if [ "$rc" -eq "$want" ] && [ "$ran" = yes ]; then
+    ok "$name in a linked worktree exits $want"
+  else
+    bad "$name in a linked worktree exited $rc, want $want: $(tail -3 "$RUN/out")"
+  fi
+done
 wt_scan "$WT"
-if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git' "$RUN/podman.log"; then
+if [ -s "$RUN/podman.log" ] && ! grep -q '/run/sdlc/git\|SDLC_HOST_GIT' "$RUN/podman.log"; then
   ok "a plain clone gets no second mount"
 else
   bad "a plain clone was given a worktree's mounts: $(head -1 "$RUN/podman.log")"

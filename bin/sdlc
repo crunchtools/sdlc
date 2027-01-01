@@ -98,10 +98,14 @@ HOST_REPO=${SDLC_HOST_REPO:-$REPO}
 # run_in_image mounts the clone's git directory, read-only, at WT_MOUNT and lays
 # a `.git` file that names it there over the worktree's own. That file is kept
 # in the worktree's git directory, and the worktree's own is never touched.
+# The planner is handed the same two mounts for a repo's own `command` checks,
+# which run in a container beside this one and not inside it (a3011).
 WT_MOUNT=/run/sdlc/git
 WT_NAME=               # a linked worktree's name in its clone, or empty
 WT_COMMON=             # the clone's git directory, or empty to mount nothing
 WT_GITFILE=            # the `.git` file the containers see
+WT_GIT_V=              # those two as podman -v values, or empty
+WT_GITFILE_V=
 
 worktree_init() {
   [ -f "$REPO/.git" ] || return 0
@@ -119,6 +123,7 @@ worktree_init() {
     { mkdir -p "$_wtdir/sdlc" && printf '%s\n' "$_wtline" > "$_wtfile"; } 2>/dev/null || return 0
   fi
   WT_COMMON=$_wtcommon WT_GITFILE=$_wtfile
+  WT_GIT_V=$WT_COMMON:$WT_MOUNT:ro,z WT_GITFILE_V=$WT_GITFILE:/repo/.git:ro,z
 }
 worktree_init
 
@@ -463,8 +468,7 @@ run_in_image() {
     --cap-drop=all ${NNP:+"$NNP"} \
     --cpus "$GATE_CPUS" --memory "$GATE_MEMORY" --cpu-shares 256 \
     -v "$HOST_REPO:/repo:$_mode,z" -w /repo \
-    ${WT_COMMON:+-v "$WT_COMMON:$WT_MOUNT:ro,z"} \
-    ${WT_COMMON:+-v "$WT_GITFILE:/repo/.git:ro,z"} \
+    ${WT_GIT_V:+-v "$WT_GIT_V" -v "$WT_GITFILE_V"} \
     ${CACHE_VOLUME:+-v "$CACHE_VOLUME:/cache"} \
     --tmpfs /tmp:rw,exec,size=4g,mode=1777 \
     -e HOME=/tmp \
@@ -480,6 +484,7 @@ run_in_image() {
     -e "SDLC_DEFAULT_BRANCH=$(default_branch 2>/dev/null || :)" \
     ${SDLC_TIER:+-e SDLC_TIER} \
     -e "SDLC_HOST_REPO=$HOST_REPO" \
+    ${WT_GIT_V:+-e "SDLC_HOST_GIT_MOUNT=$WT_GIT_V" -e "SDLC_HOST_GITFILE_MOUNT=$WT_GITFILE_V"} \
     ${CACHE_VOLUME:+-e "SDLC_CACHE_VOLUME=$CACHE_VOLUME"} \
     ${SDLC_SKIP:+-e SDLC_SKIP} \
     ${SDLC_SKIP_IMAGES:+-e SDLC_SKIP_IMAGES} \
@@ -1251,8 +1256,9 @@ run_systemd() {        # timeout payload -> the step's verdict
   shift 2
   case " $* " in *" -- "*) ;; *) die "a host-systemd run must name its image after '--'" ;; esac
   check_image_word "$@"
-  # Before the image, only the two options the planner writes: the checkout
-  # read-only at /repo, and no network. After it, nothing: systemd is PID 1.
+  # Before the image, only the options the planner writes: the checkout
+  # read-only at /repo, a linked worktree's two git mounts exactly as this
+  # script made them, and no network. After it, nothing: systemd is PID 1.
   _sdimg=
   _sdafter=
   _sdprev=
@@ -1261,6 +1267,9 @@ run_systemd() {        # timeout payload -> the step's verdict
       [ -z "$_sdimg" ] || die "a host-systemd run passes nothing after its image: systemd is PID 1"
       _sdimg=$_w
       continue
+    fi
+    if [ "$_sdprev" = -v ] && [ -n "$WT_GIT_V" ]; then
+      case "$_w" in "$WT_GIT_V"|"$WT_GITFILE_V") _sdprev=; continue ;; esac
     fi
     case "$_sdprev:$_w" in
       :--) _sdafter=yes ;;
